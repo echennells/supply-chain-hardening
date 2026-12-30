@@ -43,7 +43,7 @@ start `harden.sh` while one is in place.
 | `15-agent-shell.bats` | 39 | `harden.sh --home-only`, run the way an agent's runner with no startup files runs commands (`bash --norc --noprofile -c "umask 0007; ..."`, the `agent_sh` and `harden_agent` helpers): nothing written, moved or deleted outside HOME (`TMPDIR` included), no sudo, a wrapper only for a tool under HOME, no env file, nothing for Gradle and Maven when HOME is not the passwd home, uv's span and pip's cutoff at midnight, and a second run that changes nothing; where a normal run would differ, that run is the control. |
 | `16-verify-reach.bats` | 30 | Tool discovery and the environment inherited by the calling shell. |
 | `17-host-differences.bats` | 2 | The settings the Action writes against those of `sch`, for current versions of the tools. A difference needs a line in [`host-settings/differences.tsv`](host-settings/differences.tsv) and a reason in [the document](../../docs/v3/action-and-host.md). |
-| `18-release.bats` | 1 | The step of `release.yml` that moves the major tag, read from the file and run in a repository of its own. |
+| `18-release.bats` | 8 | Which tag starts `release.yml` or `release-sch.yml`, what they refuse and publish, and which release moves `v2` or `v3`. Their scripts, read from the files, run with a git repository of their own and stubs for `gh` and `go`. |
 | `19-upgrade-tools.bats` | 11 | `upgrade_tools`, with stub tools: off by default, only for a tool without the wait, only the pinned file, and what is said when it cannot be done. Its real npm and pip are in the smoke job `action-upgrade-tools`. |
 
 ## `agent-shell/run.sh`: the same scripts in containers

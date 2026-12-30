@@ -14,7 +14,7 @@ const goosWindows = true
 // Python, and envBin the folder of an environment that has its programs.
 const pipConf, pythonCmd, envBin = "pip.ini", "python", "Scripts"
 
-const composerSkipNeeds = "sch does not set variables on Windows"
+const composerSkipNeeds = "sch does not set this variable on Windows"
 
 const (
 	orWrapper     = ""

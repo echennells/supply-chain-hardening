@@ -18,9 +18,11 @@ name: release
 # (v2.1.0-rc.1) get a GitHub Release but do NOT move `v2` — a consumer pinned
 # to @v2 must never be handed a release candidate.
 #
-# All v3 releases (both prereleases like v3.0.0-rc.1 and stable releases like
-# v3.0.0) are unified in release-sch.yml, which builds and attests the sch
-# binaries AND moves the floating v3 Action tag for stable releases.
+# The tags of v3 belong to release-sch.yml, which builds the program sch for them
+# and moves `v3`.
+#
+# GitHub reads a workflow from the commit that the tag is on. So a push of a v2 tag
+# on `main` runs the copy of this file on `main`, not this one.
 
 on:
   push:
@@ -61,18 +63,23 @@ jobs:
         run: |
           set -euo pipefail
           tag="${INPUT_TAG:-$REF_NAME}"
-          semver='^v([0-9]+)\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
           [[ "$tag" =~ $semver ]] || {
             echo "::error::'$tag' is not a vX.Y.Z tag"; exit 1
           }
           major="v${BASH_REMATCH[1]}"               # v2.1.0 -> v2
           if [ "$major" = v3 ]; then
-            echo "::error::release-sch.yml publishes '$tag' (unified v3 release for sch and the Action)"
-            exit 1
+            echo "::error::release-sch.yml publishes '$tag'"; exit 1
           fi
           git rev-parse -q --verify "refs/tags/$tag" >/dev/null || {
             echo "::error::tag '$tag' does not exist in this repo"; exit 1
           }
+          # A v2 tag on a commit of v3 would give everybody on @v2 the Action of v3.
+          case "$major" in v0|v1|v2)
+            if git cat-file -e "$tag:cmd/sch/main.go" 2>/dev/null; then
+              echo "::error::'$tag' is on a commit of v3"; exit 1
+            fi ;;
+          esac
           prerelease=false
           case "$tag" in *-*) prerelease=true ;; esac
           {
@@ -103,13 +110,12 @@ jobs:
           TAG: ${{ steps.tag.outputs.tag }}
           MAJOR: ${{ steps.tag.outputs.major }}
           GH_TOKEN: ${{ github.token }}
-          GITHUB_SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
           # Only the newest release of a major moves its tag. A fix for an older
           # one (v2.1.2 after v2.2.0), or a second run for an older tag, would
           # take everybody on @v2 back.
-          newest=$(git tag -l "$MAJOR.*" --sort=v:refname | { grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' || true; } | tail -n 1)
+          newest=$(git tag -l "$MAJOR.*" --sort=v:refname | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | tail -n 1)
           if [ "$newest" != "$TAG" ]; then
             echo "::notice::$newest is newer than $TAG, so $MAJOR was left where it was."
             exit 0
@@ -119,18 +125,9 @@ jobs:
           # Annotated, so `git describe` and the Marketplace both show
           # something meaningful rather than a bare lightweight ref.
           git tag -f -a "$MAJOR" -m "$MAJOR -> $TAG" "$TAG^{commit}"
-          # Pass the token via GIT_CONFIG_* env vars so persist-credentials: false
-          # stays in effect (nothing written to .git/config and nothing on argv).
-          if [ -n "${GH_TOKEN:-}" ]; then
-            server="${GITHUB_SERVER_URL:-https://github.com}"
-            auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
-            GIT_CONFIG_COUNT=1 \
-            GIT_CONFIG_KEY_0="http.${server%/}/.extraheader" \
-            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
-              git push -f origin "refs/tags/$MAJOR"
-          else
-            git push -f origin "refs/tags/$MAJOR"
-          fi
+          # The checkout keeps no token: gh hands git this one for the push.
+          gh auth setup-git
+          git push -f origin "refs/tags/$MAJOR"
           echo "$MAJOR now points at $TAG"
 
       - name: Skipped major tag (pre-release)

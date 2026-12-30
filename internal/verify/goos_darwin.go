@@ -17,6 +17,6 @@ const pipConf, pythonCmd, envBin = "pip.conf", "python3", "bin"
 const composerSkipNeeds = "needs login shell env layer" + orWrapper
 
 const (
-	orWrapper     = " or a personal wrapper"
+	orWrapper     = " or the wrapper of sch apply --agent-host"
 	wrapperAdvice = "Use sch apply --wrappers and activate the private PATH directory."
 )

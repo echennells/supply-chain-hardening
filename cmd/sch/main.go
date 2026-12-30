@@ -80,12 +80,26 @@ func main() {
 
 // mainWith is main: first, nothing this process inherited may reach a child
 // it starts (M2), then the command.
+//
+// A wrapper and sch exec run no tool of their own. They become the one program
+// that the person asked for, and it gets what they inherited: a pipe, the
+// sockets of a service, a job server. Both refuse root.
 func mainWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if err := proc.SanitizeFDs(); err != nil {
-		fmt.Fprintln(stderr, "sch: inherited descriptors cannot be closed on exec: "+err.Error())
-		return 1
+	if !becomesAnother(args) {
+		if err := proc.SanitizeFDs(); err != nil {
+			fmt.Fprintln(stderr, "sch: inherited descriptors cannot be closed on exec: "+err.Error())
+			return 1
+		}
 	}
 	return run(args, stdin, written(stdout), written(stderr))
+}
+
+func becomesAnother(args []string) bool {
+	if len(args) == 0 || unix.Geteuid() == 0 {
+		return false
+	}
+	_, wrapped := wrapper.Name(args[0])
+	return wrapped || len(args) > 1 && args[1] == "exec"
 }
 
 func defaultNowUTC() time.Time { return time.Now().UTC() }
@@ -117,7 +131,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if name, ok := wrapper.Name(argv0); ok {
 		self, _ := selfPath()
-		return wrapper.Run(name, args[1:], self, probe.UserEnv(), stderr)
+		return wrapper.Run(name, args[1:], self, probe.UserWorkDir(), probe.UserEnv(), stderr)
 	}
 	if base := calledAs(argv0); !schName.MatchString(base) {
 		// I1: a link or copy under some other name must not become the CLI.
@@ -1728,7 +1742,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		configNotes = append(configNotes, "no settings for "+strings.Join(away, ", ")+": APPDATA or LOCALAPPDATA is no folder on a drive of this machine, and sch does not write to a network share yet")
 	}
 
-	extra, wrapperNotes, err := wrapperPlan(r, pol, home, own, f)
+	extra, wrapperNotes, err := wrapperPlan(r, pol, home, own, f, pr)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -69,6 +69,33 @@ jobs:
           sudo grep -q "ignore-scripts=true" /etc/npmrc
           sudo grep -q "only-binary = :all:" /etc/pip.conf
 
+  action-in-container:
+    name: 'Action: in a job with a container'
+    runs-on: ubuntu-24.04
+    container: node:22-slim
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: ./action
+        with:
+          ecosystems: npm
+
+      - name: A postinstall is blocked # zizmor: ignore[adhoc-packages] -- local malicious fixture install under test
+        shell: bash
+        run: |
+          rm -f /tmp/postinstall-marker
+          mkdir -p /tmp/smoke && cd /tmp/smoke
+          npm init -y >/dev/null
+          npm install "${GITHUB_WORKSPACE}/tests/fixtures/npm-postinstall-pkg"
+          test ! -f /tmp/postinstall-marker
+
+      - uses: ./action/verify
+        with:
+          fail-on: config
+
   action-blocks-postinstall:
     name: 'Action: blocks npm postinstall (the actual attack)'
     runs-on: ubuntu-24.04
@@ -1554,7 +1581,7 @@ jobs:
 
       - name: Ensure npm implements the age gate (>= 11.10.0) # zizmor: ignore[adhoc-packages] -- pinned npm upgrade for clean-run test, scripts disabled
         run: |
-          npm install -g --ignore-scripts npm@11.19.1
+          npm install -g --ignore-scripts npm@12.2.3
           echo "npm now $(npm --version)"
 
       # Same for pip. The runner's stock python3 has pip 24.0, where

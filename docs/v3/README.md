@@ -1965,7 +1965,8 @@ against the tool in the current session.
   gap if that copy is in a project directory.
 - Under a supported tool's name, a private copy of `sch` dispatches to
   [that tool's wrapper](wrappers.md). An invalid invocation, an unsupported
-  reserved name such as `pip` or a failed trust check exits 126. Only
+  reserved name such as `pip` or a failed trust check exits 126, and a tool that is
+  not installed 127. Only
   `sch`, `sch-*`, `sch_*` and `sch.*` can reach the main CLI.
 
 ## Packages
@@ -1976,7 +1977,7 @@ against the tool in the current session.
 | `internal/sys` | The system calls of the other packages. On Linux and macOS each one is the call of the same name. On Windows it is made of handles, owners and access lists, and paths are written `/C/Users/ann` (see [sch on Windows](windows.md)). |
 | `internal/winvars` | The variables of an account in the registry of Windows, as bytes with their type. Linux and macOS have none |
 | `internal/safefs` | Changes inside trusted directory handles only: create or replace by a 0600 temporary file and `renameat2(RENAME_NOREPLACE)` (macOS `renameatx_np`), move-aside, a 0600 copy beside the original, a directory maker that never follows a link, the hard-link rule, a sweep of leftover temporary files, and (for the user's own files only) an in-place fallback where a rename is impossible. |
-| `internal/proc` | The only way root starts a child: a just-judged native binary (executed through its descriptor on Linux), fixed environment, `/`, stdin `/dev/null`, a new session, a parent-death signal, a timeout. `main` first marks every inherited descriptor close-on-exec. |
+| `internal/proc` | The only way root starts a child: a just-judged native binary (executed through its descriptor on Linux), fixed environment, `/`, stdin `/dev/null`, a new session, a parent-death signal, a timeout. `main` first marks every inherited descriptor close-on-exec, except where it becomes the one program the person asked for (a wrapper, `sch exec`; never root). |
 | `internal/root` | The root half: `Options`, the allowlist, the template, facts, the record, and the executor. |
 | `internal/plan` | The user half: the plan of a user's own files and its executor. |
 | `internal/report` | One line of printable ASCII per step; content is never printed. |
@@ -2006,10 +2007,16 @@ location and records each copy for removal. It leaves system tools in place.
 A tag such as `v3.0.0-rc.1` starts `.github/workflows/release-sch.yml`. It builds
 all six programs on Linux and again on Windows, stops if one byte differs, writes
 `SHA256SUMS`, signs the files with a GitHub attestation and puts them into a
-prerelease. For `v3.0.0` it does the same as a normal release, and then moves the tag
-`v3`, which projects with `uses: .../action@v3` follow, if no newer version is
-there. For a pull request that changes the workflow it only builds and compares. After its first run, or once the file is in the default branch,
-`gh workflow run release-sch.yml --ref BRANCH` does the same for a branch.
+prerelease.
+
+The tag of a stable version, such as `v3.0.0`, is only built and compared.
+`gh workflow run release-sch.yml --ref v3.0.0 -f stable=true` publishes it and then
+moves the tag `v3`, which projects with `uses: .../action@v3` follow, unless a newer
+stable version has a tag.
+
+For a pull request that changes the workflow it only builds and compares. After its
+first run, or once the file is in the default branch, `gh workflow run release-sch.yml
+--ref BRANCH` does the same for a branch.
 
 To build the same file yourself, take the tag, any system and
 

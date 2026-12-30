@@ -843,7 +843,8 @@ func (c *runCtx) readersOf(name string) ([]string, bool) {
 	}
 	if envKey(name) == "npm registry" {
 		tools := c.registryReaders(c.env[name])
-		if name == "NPM_CONFIG_REGISTRY" && c.readerFound("deno") { // this spelling alone (MEASURED, 2.8.0 and 2.9.10)
+		// This spelling alone (MEASURED, 2.8.0 and 2.9.10), but Windows finds a name in any letters.
+		if (name == "NPM_CONFIG_REGISTRY" || goosWindows && strings.EqualFold(name, "NPM_CONFIG_REGISTRY")) && c.readerFound("deno") {
 			tools = append(tools, "deno")
 			slices.Sort(tools)
 		}

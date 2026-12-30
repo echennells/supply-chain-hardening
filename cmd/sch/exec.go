@@ -21,13 +21,13 @@ func cmdExec(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: sch exec -- COMMAND [ARG...]")
 		return 2
 	}
-	if err := execWithWrappers(args[1:]); err != nil {
+	if err := execWithWrappers(args[1:], stderr); err != nil {
 		fmt.Fprintln(stderr, "sch exec: refused: "+trust.Quote(err.Error()))
 	}
 	return wrapper.ExitRefused
 }
 
-func execWithWrappers(args []string) error {
+func execWithWrappers(args []string, stderr io.Writer) error {
 	if onWindows {
 		return errors.New("there are no wrappers on Windows")
 	}
@@ -46,12 +46,15 @@ func execWithWrappers(args []string) error {
 	defer r.Close()
 	pol, _ := trust.PrivateGroup(r, uid, unix.Getegid())
 	env := probe.UserEnv()
-	path, err := verify.WrapperPath(verify.Options{
+	path, notes, err := verify.WrapperPath(verify.Options{
 		Resolver: r, Policy: pol, EUID: uid, Home: hs.dir,
 		WorkDir: probe.UserWorkDir(), Env: env,
 	})
 	if err != nil {
 		return err
+	}
+	for _, n := range notes {
+		fmt.Fprintln(stderr, "sch exec: "+n)
 	}
 	env["PATH"] = path
 	return wrapper.Exec(r, pol, hs.dir, env, args)

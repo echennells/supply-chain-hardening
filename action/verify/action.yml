@@ -118,7 +118,7 @@ runs:
         export VERIFY_OUTPUT_FILE
 
         set +e
-        "${{ github.action_path }}/../verify.sh" "${args[@]}"
+        "$GITHUB_ACTION_PATH/../verify.sh" "${args[@]}"
         rc=$?
         set -e
 

@@ -101,8 +101,7 @@ type Report struct {
 
 	meta []rowMeta // unexported parallel slice for --fail-on=config & tools_seen
 
-	noSource bool // --block-source-builds is recorded
-	fixedCut bool // --fixed-cutoff is recorded
+	options string // those of the recorded apply that another one does not remember
 }
 
 // FormatOptions configures human-readable table formatting.
@@ -332,18 +331,8 @@ func FormatJSON(w io.Writer, r Report) error {
 	return err
 }
 
-// again is the command that repeats the recorded apply. The options that it
-// names are not remembered by sch apply itself.
-func (r Report) again() string {
-	cmd := "sch apply"
-	if r.noSource {
-		cmd += " --block-source-builds"
-	}
-	if r.fixedCut {
-		cmd += " --fixed-cutoff"
-	}
-	return cmd
-}
+// again is the command that repeats the recorded apply.
+func (r Report) again() string { return "sch apply" + r.options }
 
 // FormatTable prints the scannable table and footer matching docs/verify.md.
 func FormatTable(w io.Writer, r Report, opts FormatOptions) {

@@ -136,6 +136,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 			opts.JVMHome = hs.jvm
 			opts.WorkDir = probe.UserWorkDir()
 			opts.Variables = variableStore()
+			opts.Self, _ = selfPath()
 			if host, herr := os.Hostname(); herr == nil {
 				opts.Hostname = host
 			}

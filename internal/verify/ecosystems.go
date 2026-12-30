@@ -24,6 +24,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
+	"github.com/echennells/supply-chain-hardening/internal/wrapper"
 )
 
 // findTool returns the copy of name verify asks (decision 66: the one the
@@ -190,7 +191,7 @@ func (c *runCtx) checkNpm() {
 			"npm reports ignore-scripts=true", rowMeta{})
 	case hasIgnore && !ignoreScripts:
 		c.report.add(StatusGAP, EvidenceParsed, "npm lifecycle scripts blocked",
-			"npm reports ignore-scripts=false; "+c.npmFix("npm_config_ignore_scripts", "re-run sch apply or check higher-precedence npmrc/env overrides"),
+			"npm reports ignore-scripts=false; "+c.npmFix("npm_config_ignore_scripts", "re-run "+c.report.again()+" or check higher-precedence npmrc/env overrides"),
 			rowMeta{class: ClassConfig})
 	default:
 		c.report.add(StatusGAP, EvidenceParsed, "npm lifecycle scripts blocked",
@@ -296,7 +297,7 @@ func (c *runCtx) checkNpm() {
 				fmt.Sprintf("npm %s user wait of %d day(s) is below the required %d", verStr, userDays, wantDays), rowMeta{class: ClassConfig})
 		} else if !hasDays || days < float64(wantDays) {
 			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
-				fmt.Sprintf("npm %s reports min-release-age below required %d day(s) (%dh window); %s", verStr, wantDays, c.wantHours, c.npmFix("npm_config_min_release_age", "re-run sch apply")),
+				fmt.Sprintf("npm %s reports min-release-age below required %d day(s) (%dh window); %s", verStr, wantDays, c.wantHours, c.npmFix("npm_config_min_release_age", "re-run "+c.report.again())),
 				rowMeta{class: ClassConfig})
 		} else if !beforeChecked {
 			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate",
@@ -822,14 +823,21 @@ func (c *runCtx) checkPnpmApprovals(bin, verStr string) {
 
 func (c *runCtx) checkBun() {
 	virt, bin, ok := c.findTool("bun")
+	var verOut string
+	var verOK bool
+	if ok {
+		verOut, verOK = c.runTool(bin, c.childEnv, "--version")
+	}
+	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
+	if verOK && hasVer {
+		c.bunVer = ver
+	}
 	c.checkBunRuntime(virt, ok)
 	if !ok {
 		c.absRow("bun install scripts blocked", "bun not installed")
 		c.absRow("bun install age gate", "bun not installed")
 		return
 	}
-	verOut, verOK := c.runTool(bin, c.childEnv, "--version")
-	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
 	bunPath := filepath.Join(c.opts.Home, ".bunfig.toml")
 	if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
 		bunPath = filepath.Join(x, ".bunfig.toml")
@@ -876,31 +884,34 @@ func (c *runCtx) checkBun() {
 // Runtime imports and bunx need their own checks even with an install age gate.
 func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 	bunxVirt, _, hasBunx := c.findTool("bunx")
-	wrapper := wrapperAdvice
+	advice := wrapperAdvice
 	if hasBun && c.wrapped["bun"] {
 		c.report.add(StatusOK, EvidenceStatic, "bun runtime auto-install blocked", "recorded bun wrapper injects --no-install on PATH; direct invocations and cached packages remain outside this check", rowMeta{})
 	} else if hasBun {
 		c.report.add(StatusGAP, EvidencePresent, "bun runtime auto-install blocked",
-			fmt.Sprintf("bun at %s: cannot confirm a wrapper blocks runtime auto-install. Without one, `bun run` can fetch missing imports regardless of bunfig. %s", trust.Quote(bunVirt), wrapper),
+			fmt.Sprintf("bun at %s: cannot confirm a wrapper blocks runtime auto-install. Without one, `bun run` can fetch missing imports regardless of bunfig. %s", trust.Quote(bunVirt), advice),
 			rowMeta{class: ClassToolchain})
 	} else if why := c.d66["bun"]; why != "" {
 		c.report.add(StatusGAP, EvidencePresent, "bun runtime auto-install blocked", why, rowMeta{class: ClassConfig})
 	} else {
 		c.absRow("bun runtime auto-install blocked", "bun not installed")
 	}
+	active := (hasBun || hasBunx) && (!hasBunx || c.wrapped["bunx"]) && (!hasBun || c.wrapped["bun"]) && c.d66["bun"] == "" && c.d66["bunx"] == ""
 	switch {
-	case (hasBun || hasBunx) && (!hasBunx || c.wrapped["bunx"]) && (!hasBun || c.wrapped["bun"]) && c.d66["bun"] == "" && c.d66["bunx"] == "":
-		c.report.add(StatusOK, EvidenceStatic, "bunx fetch-and-execute blocked", "recorded wrappers inject --no-install for available bunx and bun x commands on PATH", rowMeta{skipTools: !hasBunx})
+	case active && !wrapper.BunxTakesFlag(c.bunVer):
+		c.report.add(StatusGAP, EvidenceStatic, "bunx fetch-and-execute blocked", "bunx and bun x ignore --no-install before bun 1.1.44, and sch found no newer version, so the wrappers do not stop them", rowMeta{class: ClassToolchain, skipTools: !hasBunx})
+	case active:
+		c.report.add(StatusOK, EvidenceStatic, "bunx fetch-and-execute blocked", "recorded wrappers inject --no-install for available bunx and bun x commands on PATH. bun create NAME still fetches the package it names", rowMeta{skipTools: !hasBunx})
 	case hasBunx:
 		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked",
-			fmt.Sprintf("bunx at %s: cannot confirm a wrapper blocks `bunx <pkg>` from fetching and running a package. %s", trust.Quote(bunxVirt), wrapper),
+			fmt.Sprintf("bunx at %s: cannot confirm a wrapper blocks `bunx <pkg>` from fetching and running a package. %s", trust.Quote(bunxVirt), advice),
 			rowMeta{class: ClassToolchain})
 	case c.d66["bunx"] != "":
 		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked", c.d66["bunx"],
 			rowMeta{class: ClassConfig})
 	case hasBun:
 		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked",
-			fmt.Sprintf("bunx is not on PATH, but bun at %s supports `bun x <pkg>`. sch cannot confirm a wrapper blocks fetching and running a package. %s", trust.Quote(bunVirt), wrapper),
+			fmt.Sprintf("bunx is not on PATH, but bun at %s supports `bun x <pkg>`. sch cannot confirm a wrapper blocks fetching and running a package. %s", trust.Quote(bunVirt), advice),
 			rowMeta{class: ClassToolchain, skipTools: true})
 	case c.d66["bun"] != "":
 		// The shell could still run bun x through the skipped Bun.
@@ -1866,7 +1877,7 @@ func (c *runCtx) checkGo() {
 			}
 		}
 		if len(set) == 0 {
-			return "re-run sch apply"
+			return "re-run " + c.report.again()
 		}
 		return fmt.Sprintf("%s sets %s there; sch apply keeps a value set in that file (decision 39), so change it there", trust.Quote(envFile), strings.Join(set, ", "))
 	}
@@ -2170,7 +2181,7 @@ func (c *runCtx) gradeComposerSettings(ver policy.Version, fileSettings composer
 				rowMeta{class: ClassConfig})
 		case sec < wantSec:
 			c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
-				fmt.Sprintf("composer %s has policy.cooldown.period=%s from %s, below declared %ds (%dh); re-run sch apply", verStr, secShown, cpsrc, wantSec, c.wantHours),
+				fmt.Sprintf("composer %s has policy.cooldown.period=%s from %s, below declared %ds (%dh); re-run %s", verStr, secShown, cpsrc, wantSec, c.wantHours, c.report.again()),
 				rowMeta{class: ClassConfig})
 		case ignCount > 0:
 			c.report.add(StatusWEAK, EvidenceStatic, "composer publish-age gate",
@@ -2907,7 +2918,8 @@ func parsePosFloat(s string) (float64, error) {
 	return f, nil
 }
 
-func parseYAMLKeyVal(body, key string) string {
+// parseYAMLKeyVal: of a key that stands twice, Bundler takes the last one.
+func parseYAMLKeyVal(body, key string) (val string) {
 	for _, line := range strings.Split(body, "\n") {
 		t := strings.TrimSpace(line)
 		if t == "" || t[0] == '#' || t == "---" {
@@ -2917,9 +2929,9 @@ func parseYAMLKeyVal(body, key string) string {
 		if !ok || strings.TrimSpace(k) != key {
 			continue
 		}
-		return strings.Trim(strings.TrimSpace(v), `"'`)
+		val = strings.Trim(strings.TrimSpace(v), `"'`)
 	}
-	return ""
+	return val
 }
 
 func parseIniSectionVal(body, section, key string) string {
@@ -2937,9 +2949,9 @@ func parseIniSectionVal(body, section, key string) string {
 		if cur != strings.ToLower(section) {
 			continue
 		}
-		k, v, ok := strings.Cut(t, "=")
-		if ok && strings.EqualFold(strings.TrimSpace(k), key) {
-			val = strings.TrimSpace(v)
+		at := strings.IndexAny(t, "=:")
+		if at > 0 && strings.EqualFold(strings.TrimSpace(t[:at]), key) {
+			val = strings.TrimSpace(t[at+1:])
 		}
 	}
 	return val

@@ -452,6 +452,17 @@ SHIM
   chmod +x "${TEST_BIN}/date"
 }
 
+@test "uv: a wait of 48 hours alone is a config in effect" {
+  stub_bin uv 'case "$*" in
+  --version*|-V*) echo "uv 0.13.9" ;;
+  "pip list --show-settings") printf "%s\n" "PipSettings {" "    no_build: None," "    exclude_newer: ExcludeNewer {" "        global: Some(" "            Relative(" "                ExcludeNewerSpan(" "                    48h," "                )," "            )," "        )," "    }," "}" ;;
+  *) echo /tmp ;;
+esac'
+  run verify_sourced --emit=plain
+  [[ "$output" == *"OK     FUNCTIONAL  uv config in effect"* ]]
+  [[ "$output" == *"GAP    PARSED      uv sdist builds blocked"* ]]
+}
+
 @test "uv age gate: a cutoff weeks old reads as a freeze, not as OK" {
   uv_reporting 2026-01-01T00:00:00Z
   harden ECOSYSTEMS=uv -- --emit=plain >/dev/null
@@ -2088,6 +2099,54 @@ pnpm_row() { grep -E "pnpm $1 " <<<"$output"; }
     "config get dangerously-allow-all-builds") echo true ;; "config get minimum-release-age") echo 2880 ;; *) echo undefined ;; esac'
   run verify_sourced --emit=plain
   [[ "$(pnpm_row 'lifecycle scripts blocked')" == "GAP    PARSED      "*"dangerously-allow-all-builds=true"* ]] || { echo "$output" | grep pnpm; false; }
+}
+
+@test "pnpm: what the project says about install scripts lowers the row, and only what this pnpm reads" {
+  # pnpm|ignore-scripts it reports|file|its text|grade|words of the row
+  local host says file text want words n=0 w="$BATS_TEST_TMPDIR/checkout"
+  while IFS='|' read -r host says file text want words; do
+    n=$((n + 1)); rm -rf "$w"; mkdir -p "$w/sub"; printf '%b' "$text" > "$w/$file"
+    pnpm_says "$host" "$says" 2880
+    harden GITHUB_WORKSPACE="$TEST_TMP" ECOSYSTEMS=pnpm -- --emit=plain >/dev/null
+    cd "$w"
+    run verify_sourced --emit=plain
+    [[ "$(pnpm_row 'lifecycle scripts blocked')" == "$want "*" PARSED "*"$words"* ]] || { echo "$host $file $text: expected $want $words"; echo "$output" | grep pnpm; return 1; }
+  done <<'EOF'
+10.34.10|false|package.json|{"packageManager": "pnpm@9.15.9"}|GAP|package.json names pnpm 9.15.9
+10.34.10|true|package.json|{"packageManager": "pnpm@9.15.9"}|OK|reports ignore-scripts=true
+10.34.10|false|package.json|{"packageManager": "pnpm@10.28.0"}|OK|only if the project approves it
+10.34.10|false|package.json|{"packageManager": "pnpm@9"}|OK|only if the project approves it
+10.34.10|false|package.json|{"devEngines": {"packageManager": {"name": "pnpm", "version": "9.15.9"}}}|OK|only if the project approves it
+10.34.10|false|pnpm-workspace.yaml|dangerouslyAllowAllBuilds: true\n|GAP|sets dangerouslyAllowAllBuilds
+12.31.0|false|pnpm-workspace.yaml|"dangerouslyAllowAllBuilds": "true"\n|GAP|sets dangerouslyAllowAllBuilds
+10.34.10|false|pnpm-workspace.yaml|dangerouslyAllowAllBuilds: false\n|OK|only if the project approves it
+10.34.10|false|pnpm-workspace.yaml|neverBuiltDependencies: [other]\n|GAP|sets neverBuiltDependencies
+11.29.1|false|pnpm-workspace.yaml|neverBuiltDependencies: [other]\n|OK|only if the project approves it
+10.34.10|false|package.json|{"pnpm": {"neverBuiltDependencies": []}}|GAP|sets pnpm.neverBuiltDependencies
+10.34.10|false|.npmrc|dangerously-allow-all-builds=true\n|GAP|sets dangerously-allow-all-builds
+11.29.1|false|.npmrc|dangerously-allow-all-builds=true\n|OK|only if the project approves it
+EOF
+  [ "$n" -eq 13 ]
+  # The root of a workspace decides for a folder in it, and without one pnpm looks no higher.
+  pnpm_says 10.34.10 false 2880
+  echo '{"packageManager": "pnpm@9.15.9"}' > "$w/package.json"; rm -f "$w/.npmrc"; cd "$w/sub"
+  run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'lifecycle scripts blocked')" == "OK "* ]] || { echo "$output" | grep pnpm; false; }
+  echo 'packages: [sub]' > "$w/pnpm-workspace.yaml"
+  run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'lifecycle scripts blocked')" == "GAP "*"names pnpm 9.15.9"* ]] || { echo "$output" | grep pnpm; false; }
+  # pnpm 11 and 12 say nothing about the rc that the older one reads.
+  pnpm_says 12.31.0 false 2880
+  run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'lifecycle scripts blocked')" == "OK "* ]] || { echo "$output" | grep pnpm; false; }
+  # Its scripts are blocked. It has no waiting period, before 10.16 no pnpm has.
+  [[ "$(pnpm_row 'age gate')" == "GAP "*"names pnpm 9.15.9"*"no waiting period"* ]] || { echo "$output" | grep pnpm; false; }
+  sed -i.old 's/^ignore-scripts=.*/ignore-scripts=false/' "$PNPM_DIR/rc"
+  run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'lifecycle scripts blocked')" == "GAP "*"names pnpm 9.15.9"* ]] || { echo "$output" | grep pnpm; false; }
+  echo '{"packageManager": "pnpm@10.20.0"}' > "$w/package.json"
+  run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'age gate')" == "OK "* ]] || { echo "$output" | grep pnpm; false; }
 }
 
 # npm_12 <version> <dangerously-allow-all-scripts>: an npm that knows the settings, with

@@ -483,19 +483,19 @@ func writeAndRename(dir *trust.Handle, name string, content []byte, o Options, r
 // after a 0600 copy beside it that is kept if anything goes wrong. Only for a
 // user's own file (Options.InPlace).
 func writeInPlace(dir *trust.Handle, name string, content []byte, o Options, prev trust.Info) error {
-	backup, err := CopyBeside(dir, name)
-	if err != nil {
-		return err
-	}
 	fd, err := unix.Openat(dir.Fd(), name, unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
 	if err != nil {
-		return refusal(dir, name, "cannot be opened to write in place (as it was, it is at "+backup+")", err)
+		return refusal(dir, name, "is a mount point and cannot be opened to write in place", err)
 	}
 	f := os.NewFile(uintptr(fd), name)
 	defer f.Close()
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil || !trust.StatInfo(&st).IsRegular() || !trust.StatInfo(&st).SameFile(prev) {
-		return refusal(dir, name, "changed before it could be written in place (as it was, it is at "+backup+")", err)
+		return refusal(dir, name, "changed before it could be written in place", err)
+	}
+	backup, err := CopyBeside(dir, name)
+	if err != nil {
+		return err
 	}
 	// 2dpol2-1: these errors were assigned to an err scoped to an if
 	// statement, so a truncate, write or sync that failed was taken for

@@ -178,8 +178,12 @@ func TestDenoWait(t *testing.T) {
 // (MEASURED, 2.8.0 and 2.9.10). A session's age and another npmrc do not go
 // before the line in ~/.npmrc.
 func TestDenoVariables(t *testing.T) {
+	small := []string(nil)
+	if goosWindows { // it finds a variable in any letters
+		small = denoRows
+	}
 	for name, tools := range map[string][]string{"NPM_CONFIG_REGISTRY": denoRows, "JSR_URL": denoRows, "DENO_CERT": denoRows, "LD_PRELOAD": denoRows,
-		"npm_config_registry": nil, "DENO_NO_UPDATE_CHECK": nil, "DENO_VERSION": nil} {
+		"npm_config_registry": small, "DENO_NO_UPDATE_CHECK": nil, "DENO_VERSION": nil} {
 		s := d631Setup{tools: map[string]map[string]string{"deno": {"--version": "deno 2.9.10\n"}}, files: map[string]string{"/home/u/.npmrc": "min-release-age=2\n"}, env: map[string]string{name: "/zzv"}}
 		rep, _ := d631Run(t, s)
 		named := slices.ContainsFunc(rep.Rows, func(r Row) bool { return r.Protection == "env unvouched variables" && strings.Contains(r.Detail, name) })

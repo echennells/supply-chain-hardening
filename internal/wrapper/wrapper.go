@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	filepath "path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,6 +37,8 @@ type Policy struct {
 	Hours    int    `json:"release_age_hours"`
 	Intel    string `json:"intel"`
 	Firewall string `json:"firewall,omitempty"`
+	Deno     string `json:"deno,omitempty"`     // the versions that apply found, "" if not known
+	Composer string `json:"composer,omitempty"` // which decide on the flags
 }
 
 func (p Policy) Marshal() string {
@@ -50,6 +53,11 @@ func Parse(data []byte) (Policy, error) {
 	if len(data) > MaxPolicyBytes || json.Unmarshal(data, &p) != nil ||
 		policy.CheckHours(p.Hours) != nil || p.Marshal() != string(data) {
 		return Policy{}, errors.New("invalid wrapper policy")
+	}
+	for _, v := range []string{p.Deno, p.Composer} {
+		if got, err := policy.ParseVersion(v); v != "" && (err != nil || got.String() != v) {
+			return Policy{}, errors.New("invalid version in the wrapper policy")
+		}
 	}
 	switch p.Intel {
 	case "none":
@@ -78,40 +86,53 @@ func Unwrapped(raw, home string) string {
 	}), ":")
 }
 
-// Target refuses an ambiguous search instead of silently choosing another
-// version. Preserve the visible name of a symlink (rustup and bunx require it).
+// errNoTool: no program of that name on PATH.
+var errNoTool = errors.New("not installed: only its wrapper is left in ~/.sch/bin")
+
+// Target finds the program that PATH names, and keeps the visible name of a
+// link (rustup and bunx need it). An error next to a path says why that program
+// is not to be started: it or its folder is not safe, or an entry before it
+// is one that sch does not follow. An error without a path is only about such an
+// entry, and there is no program behind it.
 func Target(r *trust.Resolver, pol trust.Policy, raw, name string) (string, error) {
 	return lookup(r, pol, raw, name, "")
 }
 
 func lookup(r *trust.Resolver, pol trust.Policy, raw, name, active string) (string, error) {
+	var odd error // the first such entry
 	for _, dir := range strings.Split(raw, ":") {
 		if !strings.HasPrefix(dir, "/") || slices.Contains(strings.Split(dir, "/"), "..") {
-			return "", errors.New("use only absolute PATH entries before " + name)
+			if odd == nil {
+				odd = errors.New("use only absolute PATH entries before " + name)
+			}
+			continue
 		}
 		path := filepath.Join(dir, name)
 		_, ok, err := r.Look(path)
 		if err != nil {
-			if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
-				continue
+			if odd == nil && !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ENOTDIR) {
+				odd = fmt.Errorf("cannot inspect %s: %w", trust.Quote(path), err)
 			}
-			return "", fmt.Errorf("cannot inspect %s: %w", trust.Quote(path), err)
+			continue
 		}
 		if !ok {
 			continue
 		}
+		if odd != nil {
+			return path, odd
+		}
 		h, err := r.OpenFile(path, pol)
 		if err != nil {
-			return "", err
+			return path, err
 		}
 		target := h.Path()
 		h.Close()
 		if dir != active && strings.HasSuffix(filepath.Dir(target), "/.sch/bin") {
-			return "", errors.New("another wrapper is in the tool search path")
+			return path, errors.New("another wrapper is in the tool search path")
 		}
 		return path, nil
 	}
-	return "", nil
+	return "", odd
 }
 
 // ReadPolicy loads only private, account-owned settings.
@@ -133,14 +154,41 @@ func ReadPolicy(r *trust.Resolver, pol trust.Policy, home string, uid int) (Poli
 
 // Run is entered by name only. A renamed sch, root, a missing helper or
 // a damaged policy must never cause an unprotected retry.
-func Run(name string, args []string, self string, env map[string]string, stderr io.Writer) int {
-	if err := launch(name, args, self, env); err != nil {
-		fmt.Fprintf(stderr, "sch: %s: refused: %s\n", name, trust.Quote(err.Error()))
+func Run(name string, args []string, self, work string, env map[string]string, stderr io.Writer) int {
+	say := func(s string) { fmt.Fprintf(stderr, "sch: %s: %s\n", name, s) }
+	err := launch(name, args, self, work, env, say)
+	if errors.Is(err, errNoTool) {
+		say(err.Error())
+		return 127 // what a shell answers for a command it does not find
+	}
+	if err != nil {
+		say("refused: " + trust.Quote(err.Error()))
 	}
 	return ExitRefused
 }
 
-func launch(name string, args []string, self string, env map[string]string) error {
+// withoutOwn is raw without the entries that lead to our own folder, also by
+// another way: a home may be reached through a link.
+func withoutOwn(r *trust.Resolver, pol trust.Policy, raw, home string) string {
+	own, err := r.OpenDir(Dir(home), pol)
+	if err != nil {
+		return raw
+	}
+	defer own.Close()
+	return strings.Join(slices.DeleteFunc(strings.Split(raw, ":"), func(d string) bool {
+		if !strings.HasSuffix(filepath.Clean(d), "/.sch/bin") {
+			return false
+		}
+		h, err := r.OpenDir(d, pol)
+		if err != nil {
+			return false
+		}
+		defer h.Close()
+		return h.Info().SameFile(own.Info())
+	}), ":")
+}
+
+func launch(name string, args []string, self, work string, env map[string]string, say func(string)) error {
 	uid := unix.Geteuid()
 	if uid == 0 || !strings.HasPrefix(self, "/") || filepath.Base(self) != name || filepath.Base(filepath.Dir(self)) != "bin" ||
 		filepath.Base(filepath.Dir(filepath.Dir(self))) != ".sch" {
@@ -162,15 +210,19 @@ func launch(name string, args []string, self string, env map[string]string) erro
 		return errors.New("recursive tool invocation")
 	}
 	env["SCH_WRAPPER_DEPTH"] = strconv.Itoa(depth + 1)
-	path := Unwrapped(env["PATH"], home)
+	path := withoutOwn(r, pol, env["PATH"], home)
 	tool, err := Target(r, pol, path, name)
 	if err != nil {
 		return err
 	}
 	if tool == "" {
-		return errors.New("no underlying " + name + " on PATH")
+		return errNoTool
 	}
-	a, intel, err := p.arguments(name, args)
+	at := place{r: r, work: work, home: home, env: env, say: say}
+	if name == "deno" {
+		at.npmrcDays = npmrcDays(r, pol, home)
+	}
+	a, intel, err := p.arguments(name, args, at)
 	if err != nil {
 		return err
 	}
@@ -236,16 +288,16 @@ var Tools = []string{"bun", "bunx", "cargo", "composer", "deno", "npm"}
 func Description(name string, p Policy) string {
 	switch name {
 	case "bun", "bunx":
-		return name + ": --no-install for runtime fetches"
+		return name + ": --no-install for runtime fetches (not for bun create)"
 	case "deno":
 		return "deno: minimum dependency age for resolution and --ignore-scripts for x"
 	case "composer":
 		return "composer: disable plugins and automatic scripts"
 	case "cargo":
 		if p.Intel == "sfw" {
-			return "cargo: --locked and Socket Firewall"
+			return "cargo: --locked where there is a Cargo.lock, and Socket Firewall"
 		}
-		return "cargo: --locked for builds and installs"
+		return "cargo: --locked where there is a Cargo.lock"
 	case "npm":
 		if p.Intel == "sfw" {
 			return "npm: Socket Firewall"
@@ -254,6 +306,9 @@ func Description(name string, p Policy) string {
 	}
 	return ""
 }
+
+// unfinished is what an apply that was killed leaves (safefs.CreateOrReplace).
+var unfinished = regexp.MustCompile(`^\.sch-tmp-[0-9a-f]{16}$`)
 
 // CheckDir prevents activation advice from putting unrelated executables or
 // links ahead of the user's PATH. Only the dedicated private directory may
@@ -270,12 +325,16 @@ func CheckDir(r *trust.Resolver, pol trust.Policy, home string, uid int) error {
 		return errors.New("missing or untrusted wrapper directory")
 	}
 	defer d.Close()
-	listing, err := r.Peek(dir, len(Tools)+2)
-	if err != nil || listing.Names == nil || !listing.Info.SameFile(d.Info()) ||
+	const most = 64
+	listing, err := r.Peek(dir, most)
+	if err != nil || listing.Names == nil || len(listing.Names) == most || !listing.Info.SameFile(d.Info()) ||
 		d.Path() != Dir(h.Path()) || d.Info().Perm() != 0700 || int(d.Info().UID) != uid {
 		return errors.New("use a private, unlinked ~/.sch/bin directory owned by this account (0700)")
 	}
 	for _, n := range listing.Names {
+		if unfinished.MatchString(n) {
+			continue // no name that anybody calls
+		}
 		if n != PolicyFile && !slices.Contains(Tools, n) {
 			return errors.New("unrelated entry in ~/.sch/bin; review the directory before adding it to PATH")
 		}

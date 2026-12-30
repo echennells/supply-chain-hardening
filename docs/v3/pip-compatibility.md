@@ -50,12 +50,11 @@ See the [existing pip tests](../../tests/pip/README.md) for additional cases.
 
 ## What to use
 
-For pip 26.1 or newer, prefer the native rolling wait where supported.
-For 26.0.x, including deployments constrained to Python 3.9, use a fixed
-cutoff and refresh it. The existing sch detection and `--fixed-cutoff`
-option cover this case. For older pip, keep the verification gap visible.
-Use a compatible current pip in a managed environment when possible, or
-adopt `uv pip` explicitly after reviewing its index and interpreter settings.
+pip 26.1 and newer have the native rolling wait where supported.
+26.0.x, including deployments constrained to Python 3.9, takes a fixed
+cutoff that has to be refreshed. The existing sch detection and `--fixed-cutoff`
+option cover this case. For older pip there is no wait, and verify keeps
+naming that gap.
 `--block-source-builds` can independently reduce source build exposure.
 It does not filter new wheels by age. sch never upgrades the interpreter
 or installer to fix this gap.

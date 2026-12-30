@@ -46,6 +46,7 @@ type Options struct {
 	JVMHome         string
 	WorkDir         string
 	Hostname        string
+	Self            string // the running sch, to compare wrappers with
 	Now             time.Time
 	Surface         string // "role" (default) or "ci"
 	ApplyRun        bool
@@ -101,6 +102,7 @@ type runCtx struct {
 	yarnModern       bool              // Yarn reported version 2 or later
 	pnpmVer          policy.Version    // the pnpm found, when it reported a version (decision 58)
 	denoVer          policy.Version    // reuse the existing version probe for the wrapper row
+	bunVer           policy.Version    // the bun found, when it reported a version
 	composerVer      policy.Version    // matched Composer archive, nil when unconfirmed
 	uvUserFile       bool              // a user uv.toml was present or could not be ruled out
 	uvVer            policy.Version    // UV_NO_SYSTEM_CONFIG requires uv 0.11.16 or newer
@@ -117,6 +119,8 @@ type runCtx struct {
 	otherWrapperRecord    *root.Record
 	wrapperFirst, wrapped map[string]bool
 	wrapperGaps           map[string]string
+	wrapperless           map[string]string // a tool that apply gave no wrapper, and why
+	wrapperOld            map[string]bool   // a copy of another build
 	policyGap             string
 	wrapperPolicy         wrapper.Policy
 
@@ -368,7 +372,6 @@ func (c *runCtx) loadRecords() {
 		c.wantEnvLayer = c.intent.EnvLayer
 		c.wantPnpmRC = c.intent.PnpmBlockExoticSubdeps
 		c.wantNoSource = c.intent.BlockSourceBuilds
-		c.report.fixedCut = c.intent.FixedCutoff
 	} else {
 		// No recorded intent yet: check the env layer if sch's file (the
 		// profile.d script, or its block in /etc/zshenv) is there.
@@ -376,12 +379,43 @@ func (c *runCtx) loadRecords() {
 	}
 
 	c.wantNoSource = c.wantNoSource || c.opts.blockSource
-	c.report.noSource = c.wantNoSource
 	if c.opts.ReleaseAgeHours > 0 && policy.CheckHours(c.opts.ReleaseAgeHours) == nil {
 		c.wantHours = c.opts.ReleaseAgeHours
 		h := c.opts.ReleaseAgeHours
 		c.report.MinAgeHours = &h
 	}
+	c.report.options = c.applyOptions()
+}
+
+// applyOptions are the options of the recorded apply that sch apply does not remember
+// itself. Without them the advice to run it again would shorten a longer wait, or
+// change nothing for an account that has its own files only.
+func (c *runCtx) applyOptions() (options string) {
+	in := c.intent
+	if in == nil {
+		in = &root.Intent{}
+	}
+	hours := ""
+	if c.wantHours != defaultAgeHours {
+		hours = fmt.Sprintf(" --release-age-hours=%d", c.wantHours)
+	}
+	for _, o := range []struct {
+		on   bool
+		text string
+	}{
+		{c.homeOnly, " --home-only"},
+		{hours != "", hours},
+		{in.AgentHost && !c.homeOnly, " --agent-host"},
+		{in.Podman && !c.homeOnly, " --podman"},
+		{in.PnpmBlockExoticSubdeps, " --pnpm-block-exotic-subdeps"},
+		{c.wantNoSource, " --block-source-builds"},
+		{in.FixedCutoff, " --fixed-cutoff"},
+	} {
+		if o.on {
+			options += o.text
+		}
+	}
+	return options
 }
 
 // Records accept the same RFC3339 and calendar date formats as cutoffs.
@@ -890,12 +924,12 @@ func (c *runCtx) checkEnvLayerPropagation() {
 			why, again = c.zshenvWhyNot()
 		}
 		if c.wantEnvLayer {
-			detail := name + " is missing despite env_layer=true in declared intent; re-run sch apply"
+			detail := name + " is missing despite env_layer=true in declared intent; re-run " + c.report.again()
 			if zshenvLayer() {
 				// Decision 36 and ZSH1-4: why, and whether applying again helps.
 				detail = why
 				if again {
-					detail += "; re-run sch apply"
+					detail += "; re-run " + c.report.again()
 				}
 				detail += "; config files still apply"
 			}
@@ -1885,7 +1919,7 @@ func (c *runCtx) readTrustedRootFile(dir, name string) ([]byte, bool) {
 }
 
 func (c *runCtx) readTrustedRootFileMode(dir, name string) ([]byte, uint32, bool) {
-	return c.readTrustedRootFileCap(dir, name, maxConfigBytes)
+	return c.readTrustedRootFileCap(dir, name, root.MaxZshenvBytes) // what root's half merges into
 }
 
 // readTrustedRootFileCap is readTrustedRootFileMode reading up to limit bytes.

@@ -124,7 +124,7 @@ machines that are thrown away. Do not run these scripts anywhere else.
 |---|---|
 | [Package selection](.github/workflows/selection.yml) | [Offline fixtures](tests/offline/README.md) for uv, pip and Composer, the [Linux version matrix](tests/offline/matrix/README.md) and native uv on macOS |
 | [Go](.github/workflows/go.yml) | Dependencies, formatting, vet, race tests, native macOS and reproducible builds |
-| [Release](.github/workflows/release-sch.yml) | On a branch a dry run: all six programs, built on Linux and on Windows and compared. It signs and publishes only for a tag of v3 |
+| [Release](.github/workflows/release-sch.yml) | On a branch a dry run: all six programs, built on Linux and on Windows and compared. It signs and publishes for the tag of a v3 prerelease, and for a stable v3 only when it is started by hand with `stable` |
 | [Installation and removal](.github/workflows/endstate.yml) | State after application and removal on Linux and macOS |
 | [Windows](.github/workflows/windows.yml) | Personal installation on Windows Server 2025 (x64) and Windows 11 (ARM) |
 | [Privilege separation](.github/workflows/privsep.yml) | Privileged operations, harness checks and the [environment scenarios](tests/env/README.md) |

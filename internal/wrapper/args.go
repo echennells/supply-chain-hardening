@@ -44,7 +44,7 @@ func insert(args []string, at int, flag string) []string {
 
 // Return the exact argv tail and whether to place the Socket Firewall in
 // front of the tool. Never interpolate arguments into shell source.
-func (p Policy) arguments(name string, args []string) ([]string, bool, error) {
+func (p Policy) arguments(name string, args []string, at place) ([]string, bool, error) {
 	i, cmd := command(name, args)
 	intel := p.Intel == "sfw"
 	switch name {
@@ -62,20 +62,36 @@ func (p Policy) arguments(name string, args []string) ([]string, bool, error) {
 		}
 		return insert(args, 0, "--no-install"), false, nil
 	case "composer":
-		return composerArgs(args, i, cmd)
+		return p.composerArgs(args, i, cmd, at)
 	case "deno":
+		hours := max(p.Hours, at.npmrcDays*24)
 		switch cmd {
-		case "x", "run", "cache", "install", "test", "compile", "eval", "bench",
-			"info", "check", "serve", "watch", "repl", "outdated", "update":
-			return denoArgs(args, i, cmd, p.Hours)
+		case "x":
+			if p.Deno == "" {
+				return nil, false, errors.New("sch does not know the version of this Deno, and before 2.8.3 it cannot leave out install scripts for x")
+			}
+			if before(p.Deno, denoAll) {
+				return nil, false, errors.New("Deno " + p.Deno + " cannot leave out install scripts for x")
+			}
+			return p.denoArgs(args, i, cmd, hours)
+		case "run", "cache", "install", "i", "test", "compile", "eval", "bench":
+			if oldDeno(p.Deno, denoAge) {
+				return args, false, nil
+			}
+			return p.denoArgs(args, i, cmd, hours)
+		case "info", "check", "serve", "watch", "repl", "outdated", "update":
+			if oldDeno(p.Deno, denoAll) {
+				return args, false, nil
+			}
+			return p.denoArgs(args, i, cmd, hours)
 		}
 		// Shorthand for "deno run". Its flags precede the script.
-		if strings.ContainsAny(cmd, "./:") {
-			return denoArgs(args, -1, "run", p.Hours)
+		if strings.ContainsAny(cmd, "./:") && !oldDeno(p.Deno, denoAge) {
+			return p.denoArgs(args, -1, "run", hours)
 		}
 	case "cargo":
 		switch cmd {
-		case "build", "b", "check", "c", "test", "t", "run", "r", "bench", "doc", "d", "rustc", "rustdoc", "tree", "fetch", "package", "publish", "clippy", "install":
+		case "build", "b", "check", "c", "test", "t", "run", "r", "bench", "doc", "d", "rustc", "rustdoc", "tree", "fetch", "package", "publish", "clippy", "fix", "install":
 			if cmd == "install" && len(args) == i+2 && args[i+1] == "--list" {
 				return args, false, nil
 			}
@@ -83,8 +99,19 @@ func (p Policy) arguments(name string, args []string) ([]string, bool, error) {
 				if arg == "--" {
 					break
 				}
-				if arg == "--locked" || arg == "--frozen" {
+				if arg == "--locked" || arg == "--frozen" || arg == "--offline" {
 					return args, intel, nil
+				}
+			}
+			// A crate from the registry brings its own lock file. Elsewhere the
+			// flag stops a project that has none, such as a new one.
+			if cmd != "install" {
+				locked, stale := at.cargoLock(args)
+				if !locked {
+					return args, intel, nil
+				}
+				if stale {
+					at.say("this wrapper adds --locked because the project has a Cargo.lock, and Cargo.toml is newer than that. If Cargo stops because of the flag, record the change with: cargo update --workspace")
 				}
 			}
 			return insert(args, i+1, "--locked"), intel, nil
@@ -106,31 +133,33 @@ func (p Policy) arguments(name string, args []string) ([]string, bool, error) {
 	return args, false, nil
 }
 
-// --no-scripts makes a named script silently succeed without running.
-// Route explicit names through run-script. Never turn an abbreviation
-// for a built-in (e.g. "req") into a project script.
-func composerArgs(args []string, i int, cmd string) ([]string, bool, error) {
-	const builtins = "_complete about archive audit browse bump cc check-platform-reqs clear-cache clearcache completion config create-project depends diagnose dump-autoload dumpautoload exec fund global help home i info init install licenses list outdated policy prohibits r reinstall remove repo repository require rm run run-script search self-update selfupdate show status suggests u uninstall update upgrade validate why why-not"
-	flags := []string{"--no-plugins"}
-	if cmd != "run" && cmd != "run-script" {
-		names := strings.Fields(builtins)
-		if i < 0 || slices.Contains(names, cmd) {
-			flags = append(flags, "--no-scripts")
-		} else {
-			for _, name := range names {
-				if strings.HasPrefix(name, cmd) {
-					return nil, false, errors.New("ambiguous Composer command; spell out the built-in or use composer run-script NAME")
-				}
-			}
-			args = insert(args, i, "run-script")
-		}
+// --no-scripts makes a named script end well without running, so a script that
+// the person calls by its name goes without it. Which it is depends on the
+// project: Composer runs a script "req" for "composer req". The rules are those
+// of action/harden.sh.
+func (p Policy) composerArgs(args []string, i int, cmd string, at place) ([]string, bool, error) {
+	builtin, several := composerBuiltin(cmd)
+	_, exact := composerBuiltins[cmd]
+	defined := ""
+	if i >= 0 {
+		defined = at.composerScript(args, cmd)
 	}
-	return append(flags, args...), false, nil
+	switch {
+	case defined == "alias" && exact, defined != "" && !exact && (builtin != "" || several):
+		return nil, false, errComposerName
+	case i >= 0 && builtin == "" && !several, builtin == "run-script":
+		// A script of the project, or nothing that Composer knows.
+	case !before(p.Composer, composerAll):
+		return append([]string{"--no-plugins", "--no-scripts"}, args...), false, nil
+	case slices.Contains([]string{"install", "update", "require", "remove", "dump-autoload", "create-project", "reinstall"}, builtin):
+		args = insert(args, i+1, "--no-scripts")
+	}
+	return append([]string{"--no-plugins"}, args...), false, nil
 }
 
 // Only inspect the option prefix. A flag belonging to the executed program
 // must never satisfy Deno's waiting period or suppress the script block.
-func denoArgs(args []string, i int, cmd string, hours int) ([]string, bool, error) {
+func (p Policy) denoArgs(args []string, i int, cmd string, hours int) ([]string, bool, error) {
 	const age = "--minimum-dependency-age"
 	haveWait, haveIgnore := false, false
 	for j := i + 1; j < len(args); j++ {
@@ -148,11 +177,11 @@ func denoArgs(args []string, i int, cmd string, hours int) ([]string, bool, erro
 			n, err := strconv.Atoi(value)
 			if strings.HasPrefix(value, "P") && strings.HasSuffix(value, "D") {
 				n, err = strconv.Atoi(value[1 : len(value)-1])
-				if err == nil && n >= policy.NpmMinReleaseAgeDays(hours) {
+				if err == nil && n >= policy.NpmMinReleaseAgeDays(p.Hours) {
 					haveWait = true
 					continue
 				}
-			} else if err == nil && n >= hours*60 {
+			} else if err == nil && n >= p.Hours*60 {
 				haveWait = true
 				continue
 			}

@@ -6,8 +6,10 @@ It exercises the installer, launcher, verifier and remover in a temporary
 home. It exercises the agent default without system writes by disabling
 both system exports and selecting `--home-only`. A local agent launches a
 second command to check PATH ordering and argument preservation. Direct
-and symlinked project tools must stop activation. The local `sfw` stand-in records calls and delegates to the selected
-executable without contacting Socket. The [Go cases](../../internal/wrapper/args_test.go)
+and symlinked project tools must stop activation. The local `sfw` stand-in records
+calls and delegates to the selected executable without contacting Socket. It also
+covers a tool that is uninstalled, an apply that was cut off, a home behind a
+link, an inherited descriptor, old versions of Bun and Deno and another build of sch. The [Go cases](../../internal/wrapper/args_test.go)
 cover subcommands, aliases, flag values, passthrough arguments and policy
 parsing. Run them with `go test ./internal/wrapper`.
 
@@ -27,7 +29,6 @@ for package fetches.
 | Deno 2.9.2 | `deno x npm:sch-fixture` for a seven-day-old package with a CLI and a postinstall marker | CLI ran and marker appeared | CLI ran and marker was absent |
 | Deno 2.9.2 | Same package advertised as one day old | CLI ran and marker appeared | Only metadata requested, tarball never fetched |
 | Composer 2.11.4, PHP 8.3.6 | `dump-autoload` with a `post-autoload-dump` marker, and `composer test` with a separate marker | Automatic hook ran | Automatic hook skipped, explicit test ran |
-| Cargo 1.75.0 | Offline build of a local crate without dependencies | The explicit `generate-lockfile --offline` operation remained available | Missing lockfile stopped the build, then the build passed with the generated lockfile |
 
 After refresh, a home-only dry run and removal left the original tools
 in place. The fixture separately checks preservation of an edited copy.

@@ -197,6 +197,9 @@ needs:
   `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION`. Set the variable
   `pnpm_config_minimum_release_age_exclude` of your account to a list of your own,
   for example `["my-package", "company-*"]`. `sch` keeps it, for all projects.
+- **A project's own `.npm-extension.cjs`**, which npm 12 runs at each install, does not
+  run, also where its `.npmrc` has `ignore-extension=false`. For one command use
+  `npm install --ignore-extension=false`.
 - **npm's `allow-git=all`** does not count, so npm stops at a dependency from Git
   with `EALLOWGIT`. `npm install --allow-git=all` lets it in for one command. If a
   project always needs one, use `sch apply --env-layer=false`.
@@ -318,7 +321,8 @@ saves its record. If it is ended from the Task Manager, each file is still the
 old one or the new one, but the record is not complete. The file
 `.sch-apply-pending` in your home folder then stays, and `apply` and `remove`
 refuse until you have
-[put things in order](README.md#design-principle-for-safe-removal). The old files are
+[put things in order](README.md#design-principle-for-safe-removal). It also stays if
+`remove` has put files back and then cannot save its record. The old files are
 in the private copies beside the new ones. Unfinished files have names that start
 with `.sch-tmp-`. The next `apply` that works deletes them. One can hold your whole
 `.npmrc`, so if you do not run `apply` again, delete them yourself.

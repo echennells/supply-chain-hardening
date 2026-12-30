@@ -937,6 +937,82 @@ scv_pnpm_get() { # <kebab-case key> -> the value pnpm reports from its files
       -u npm_config_minimum_release_age -u NPM_CONFIG_MINIMUM_RELEASE_AGE \
       pnpm config get "$1" 2>/dev/null </dev/null) | head -1 | tr -d '\r '
 }
+# scv_pnpm_project <pnpm version>: what the project here says about install scripts that
+# the host's settings do not show, one line: "names<TAB>version<TAB>file" for a pnpm
+# before 10.26, which this pnpm downloads and starts, or "all<TAB>setting<TAB>file".
+# MEASURED with 10.26.0, 10.34.10, 11.29.1 and 12.31.0: a complete version in
+# packageManager counts in all, devEngines from 11 on. dangerouslyAllowAllBuilds counts in
+# pnpm-workspace.yaml in all, and in .npmrc in 10. neverBuiltDependencies, even an empty
+# one, makes 10 run all others. pnpm looks at the root of the workspace, and without one
+# at the working directory. The files are read, pnpm is not started here.
+scv_pnpm_project() {
+  local at=$PWD d=$PWD major=${1%%.*} v f
+  [ "$PWD" != / ] || return 0
+  while [ -n "$d" ]; do
+    if [ -f "$d/pnpm-workspace.yaml" ]; then at=$d; break; fi
+    d=${d%/*}
+  done
+  f="$at/package.json"
+  if [ -f "$f" ]; then
+    v=$(run_bounded 20 python3 -I -c '
+import json, re, sys
+try:
+    with open(sys.argv[1], encoding="utf-8-sig") as f:
+        d = json.load(f)
+except Exception:
+    sys.exit(0)
+if not isinstance(d, dict):
+    sys.exit(0)
+new = int(sys.argv[2]) >= 11
+v = d.get("packageManager")
+m = re.match(r"pnpm@(\d+\.\d+\.\d+)", v) if isinstance(v, str) else None
+e = d.get("devEngines") if new else None
+e = e.get("packageManager") if isinstance(e, dict) else None
+for p in e if isinstance(e, list) else [e]:
+    if not m and isinstance(p, dict) and p.get("name") == "pnpm" and isinstance(p.get("version"), str):
+        m = re.search(r"(\d+(?:\.\d+)*)", p["version"])
+if m:
+    print("names\t" + m.group(1))
+n = d.get("pnpm")
+if not new and isinstance(n, dict) and isinstance(n.get("neverBuiltDependencies"), list):
+    print("never")
+' "$f" "$major" 2>/dev/null) \
+      || v=$(scv_cfg_text "$f" | sed -n 's/.*"packageManager"[[:space:]]*:[[:space:]]*"pnpm@\([0-9]*\.[0-9]*\.[0-9]*\).*/names	\1/p; s/.*"neverBuiltDependencies"[[:space:]]*:.*/never/p')
+    d=$(printf '%s\n' "$v" | sed -n 's/^names	//p' | head -1)
+    if [ -n "$d" ] && ! scv_ver_ge "$d" 10.26; then printf 'names\t%s\t%s\n' "$d" "$f"; return 0; fi
+    case "$major$v" in 10*never*) printf 'all\tpnpm.neverBuiltDependencies\t%s\n' "$f"; return 0 ;; esac
+  fi
+  f="$at/pnpm-workspace.yaml"
+  if [ -f "$f" ]; then
+    if [ -n "$(scv_cfg_text "$f" | grep -E "^[\"']?dangerouslyAllowAllBuilds[\"']?[[:space:]]*:[[:space:]]*[\"']?(true|True|TRUE)")" ]; then
+      printf 'all\tdangerouslyAllowAllBuilds\t%s\n' "$f"; return 0
+    fi
+    if [ "$major" = 10 ] && [ -n "$(scv_cfg_text "$f" | grep -E "^[\"']?neverBuiltDependencies[\"']?[[:space:]]*:")" ]; then
+      printf 'all\tneverBuiltDependencies\t%s\n' "$f"; return 0
+    fi
+  fi
+  if [ "$major" = 10 ]; then
+    for f in "$PWD/.npmrc" "$at/.npmrc"; do
+      if [ -f "$f" ] && [ -n "$(scv_cfg_text "$f" | grep -E "^[[:space:]]*[\"']?dangerously-allow-all-builds[\"']?[[:space:]]*=[[:space:]]*[\"']?true")" ]; then
+        printf 'all\tdangerously-allow-all-builds\t%s\n' "$f"; return 0
+      fi
+    done
+  fi
+  return 0
+}
+# scv_pnpm_old_blocked <pnpm version> <ignore-scripts as it reports it>: whether the files
+# of this account block the scripts of a pnpm 10 or older. pnpm 10 has answered that. 11
+# and 12 do not read those files: ~/.npmrc goes first, then the rc.
+scv_pnpm_old_blocked() {
+  local f v
+  if [ "${1%%.*}" = 10 ]; then [ "$2" = true ]; return; fi
+  for f in "$HOME/.npmrc" "$(scv_pnpm_dir)/rc"; do
+    [ -f "$f" ] || continue
+    v=$(scv_cfg_text "$f" | sed -n 's/^[[:space:]]*ignore-scripts[[:space:]]*=[[:space:]]*\([a-z]*\).*/\1/p' | tail -1)
+    if [ -n "$v" ]; then [ "$v" = true ]; return; fi
+  done
+  return 1
+}
 if ! have pnpm; then
   row "N/A" - "pnpm" "pnpm not installed"
 elif command -v requested >/dev/null 2>&1 && ! requested pnpm; then
@@ -970,7 +1046,15 @@ else
     esac
   else
     pns=$(scv_pnpm_get ignore-scripts)
+    pnproj=$(scv_pnpm_project "$pnv")
+    pnpv=$(printf '%s' "$pnproj" | cut -f2); pnpf=$(printf '%s' "$pnproj" | cut -f3-)
+    pnnamed=""
+    case "$pnproj" in
+      names*) pnnamed=$pnpv; if scv_pnpm_old_blocked "$pnv" "$pns"; then pnproj=""; else pns=named; fi ;;
+    esac
     case "$pns" in
+      named)
+        row GAP PARSED "pnpm lifecycle scripts blocked" "$pnpf names pnpm $pnpv, which pnpm $pnv starts in its place. Before 10.26 pnpm does not leave all install scripts to the project's approvals, and before 10 it runs every one. Nothing blocks them here. Run the hardening again now that the project is there. $pnwhere" ;;
       true)
         row OK PARSED "pnpm lifecycle scripts blocked" "pnpm $pnv reports ignore-scripts=true" ;;
       false)
@@ -980,6 +1064,8 @@ else
           pnall=$(scv_pnpm_get dangerously-allow-all-builds)
           if [ "$pnall" = true ]; then
             row GAP PARSED "pnpm lifecycle scripts blocked" "pnpm $pnv reports dangerously-allow-all-builds=true, so every install script runs. $pnwhere"
+          elif [ -n "$pnproj" ]; then
+            row GAP PARSED "pnpm lifecycle scripts blocked" "$pnpf sets $pnpv, so pnpm $pnv runs install scripts that nobody approved by name"
           else
             row OK PARSED "pnpm lifecycle scripts blocked" "pnpm $pnv runs an install script of a dependency only if the project approves it"
           fi
@@ -998,6 +1084,9 @@ else
     if [ "$pnM" -lt 10 ] 2>/dev/null || { [ "$pnM" = 10 ] && [ "$pnm" -lt 16 ] 2>/dev/null; }; then
       scv_toolchain_gap pnpm.age-gate FUNCTIONAL "pnpm age gate" \
         "pnpm $pnv does NOT implement minimumReleaseAge (added in pnpm 10.16.0): it prints the key back ('${pna:-<nothing>}') and enforces nothing. Only a pnpm upgrade closes this$(scv_where_cmd pnpm)"
+    elif [ -n "$pnnamed" ] && ! scv_ver_ge "$pnnamed" 10.16; then
+      scv_toolchain_gap pnpm.age-gate PARSED "pnpm age gate" \
+        "$pnpf names pnpm $pnnamed, which pnpm $pnv starts in its place, and which has no waiting period (added in pnpm 10.16.0). Only a newer pnpm in that file closes this"
     else
       case "$pna" in
         ''|undefined|null)
@@ -2780,7 +2869,7 @@ if have uv; then
       # actionable without the verifier guessing a path.
       case "$uvmode" in
         ok)
-          if [ "$uvnb" = "All" ] || [ -n "$uvcut" ]; then
+          if [ "$uvnb" = "All" ] || [ -n "$uvcut" ] || [ -n "$uvspan" ]; then
             row OK FUNCTIONAL "uv config in effect" \
               "uv $uvver started and reports non-default settings, so a config uv reads is live"
           else

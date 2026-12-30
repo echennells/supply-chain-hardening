@@ -635,8 +635,8 @@ NOT_A_VERSION='/home/u/.nvm/versions/node/v22.23.5/lib/node_modules/corepack/dis
 }
 
 @test "packaging: both scripts run by path, the way the action.yml files call them" {
-  # action/action.yml runs `${{ github.action_path }}/harden.sh` and
-  # action/verify/action.yml runs `"${{ github.action_path }}/../verify.sh"`:
+  # action/action.yml runs "$GITHUB_ACTION_PATH/harden.sh" and
+  # action/verify/action.yml runs "$GITHUB_ACTION_PATH/../verify.sh":
   # by path, with no interpreter in front. Everything else in this suite calls
   # them through `bash`, which never needs the execute bit, so commit 7f51aac
   # could drop it from verify.sh (100755 -> 100644) with every test still
@@ -644,8 +644,8 @@ NOT_A_VERSION='/home/u/.nvm/versions/node/v22.23.5/lib/node_modules/corepack/dis
   # denied" and no rows (MEASURED from a `git archive` of that tree).
   local root="$BATS_TEST_DIRNAME/../.." f mode
   # The premise: the action files still call the scripts by path.
-  grep -qF 'run: ${{ github.action_path }}/harden.sh' "$root/action/action.yml"
-  grep -qF '"${{ github.action_path }}/../verify.sh" "${args[@]}"' "$root/action/verify/action.yml"
+  grep -qF '"$GITHUB_ACTION_PATH/harden.sh"' "$root/action/action.yml"
+  grep -qF '"$GITHUB_ACTION_PATH/../verify.sh" "${args[@]}"' "$root/action/verify/action.yml"
   run env -i PATH="$PATH" HOME="$TEST_HOME" "$root/action/harden.sh" --help
   [ "$status" -eq 0 ]
   run env -i PATH="$PATH" HOME="$TEST_HOME" "$root/action/verify/../verify.sh" --help

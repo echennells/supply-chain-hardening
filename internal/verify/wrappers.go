@@ -9,22 +9,23 @@ import (
 	filepath "path"
 	"strings"
 
-	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/wrapper"
 )
 
 // WrapperPath validates the proposed child PATH using verify's static checks.
-// Never run a tool or an agent to decide whether activation is safe.
-func WrapperPath(opts Options) (string, error) {
+// Never run a tool or an agent to decide whether activation is safe. The notes
+// name tools that sch gave no wrapper, which the program can still start.
+func WrapperPath(opts Options) (string, []string, error) {
 	if opts.EUID == 0 || opts.Home == "" || strings.Contains(opts.Home, ":") || opts.Resolver == nil {
-		return "", errors.New("personal wrappers require an ordinary account with a usable home")
+		return "", nil, errors.New("personal wrappers require an ordinary account with a usable home")
 	}
 	inner := wrapper.Unwrapped(opts.Env["PATH"], opts.Home)
 	if inner == "" {
-		return "", errors.New("no underlying tool directories on PATH")
+		return "", nil, errors.New("no underlying tool directories on PATH")
 	}
 	path := wrapper.Dir(opts.Home) + ":" + inner
 	c := runCtx{opts: opts, env: maps.Clone(opts.Env), report: &Report{}}
@@ -32,7 +33,7 @@ func WrapperPath(opts Options) (string, error) {
 	c.xdg = c.resolveXDG()
 	c.loadUserRecords()
 	if len(c.userRecNotes) != 0 {
-		return "", errors.New(c.userRecNotes[0])
+		return "", nil, errors.New(c.userRecNotes[0])
 	}
 	for _, intent := range []*root.Intent{c.userRec.Intent, c.extraHome} {
 		if intent != nil {
@@ -44,17 +45,22 @@ func WrapperPath(opts Options) (string, error) {
 	c.unwrapSession()
 	c.inspectWrappers()
 	if c.policyGap != "" {
-		return "", errors.New(c.policyGap)
+		return "", nil, errors.New(c.policyGap)
 	}
+	var notes []string
 	for _, name := range wrapper.Tools {
+		if why := c.wrapperless[name]; why != "" {
+			notes = append(notes, why)
+			continue
+		}
 		if gap := c.wrapperGaps[name]; gap != "" {
-			return "", fmt.Errorf("%s: %s", name, gap)
+			return "", nil, fmt.Errorf("%s: %s", name, gap)
 		}
 	}
 	if len(c.wrapped) == 0 {
-		return "", errors.New("no active wrappers recorded for this account. Preview sch preflight --home-only --wrappers first")
+		return "", nil, errors.New("no active wrappers recorded for this account. Preview sch preflight --home-only --wrappers first")
 	}
-	return path, nil
+	return path, notes, nil
 }
 
 // Capture shell precedence before taking the private directory out of all
@@ -134,12 +140,26 @@ func (c *runCtx) inspectWrappers() {
 		return
 	}
 	c.wrapperPolicy = spec
+	c.wrapperless, c.wrapperOld = map[string]string{}, map[string]bool{}
+	self, selfErr := c.ownDigest()
 	for _, name := range wrapper.Tools {
-		enabled := name != "npm" || spec.Intel == "sfw"
 		_, tracked := rec.Files[filepath.Join(dir, name)]
+		// npm needs one only for the firewall. Composer has one on an agent's
+		// machine (decision 76).
+		enabled := tracked || name != "npm" && (name != "composer" || rec.Intent.AgentHost) || name == "npm" && spec.Intel == "sfw"
 		target, err := wrapper.Target(r, c.opts.Policy, c.env["PATH"], name)
-		if !tracked && !c.wrapperFirst[name] && (!enabled || (target == "" && err == nil)) {
-			continue
+		entry, entryErr := safefs.Inspect(d, name)
+		if target == "" && (entryErr == nil && entry.Kind == safefs.Missing || tracked && entryErr == nil && recorded(name, entry, 0700)) {
+			continue // no such tool, and nothing foreign in its place
+		}
+		if !tracked && !c.wrapperFirst[name] {
+			if !enabled {
+				continue
+			}
+			if err != nil || !c.projects.OutsideProject(target) {
+				c.wrapperless[name] = fmt.Sprintf("%s has no wrapper: sch does not take %s, or cannot tell which one PATH names", name, trust.Quote(target))
+				continue
+			}
 		}
 		var gap string
 		switch {
@@ -154,8 +174,7 @@ func (c *runCtx) inspectWrappers() {
 		case name == "deno" && spec.Hours < c.wantHours:
 			gap = "wrapper wait is shorter than the requested minimum"
 		default:
-			entry, e := safefs.Inspect(d, name)
-			if e != nil || !recorded(name, entry, 0700) {
+			if entryErr != nil || !recorded(name, entry, 0700) {
 				gap = "wrapper differs from the installation record"
 			} else if (name == "npm" || name == "cargo") && spec.Intel == "sfw" {
 				if sfw, e := wrapper.Target(r, c.opts.Policy, filepath.Dir(spec.Firewall), "sfw"); e != nil || sfw == "" || !c.projects.OutsideProject(sfw) {
@@ -165,15 +184,30 @@ func (c *runCtx) inspectWrappers() {
 		}
 		if gap != "" {
 			c.wrapperGaps[name] = gap
-		} else if enabled {
+		} else if name != "npm" || spec.Intel == "sfw" {
 			c.wrapped[name] = true
+			c.wrapperOld[name] = selfErr == nil && entry.SHA256 != self
 		}
 	}
 }
 
-// Deno 2.8.2 accepts the npmrc setting but rejects the flags on x and info.
-// See the real-tool checks in tests/wrappers/README.md.
-var denoWrapperFlags = policy.MustVersion("2.8.3")
+// ownDigest is that of the running sch. A wrapper is a copy of the one that
+// installed it, and stays that until the next apply with wrappers.
+func (c *runCtx) ownDigest() ([32]byte, error) {
+	if c.opts.Self == "" {
+		return [32]byte{}, errors.New("not known")
+	}
+	d, err := c.opts.Resolver.OpenDir(filepath.Dir(c.opts.Self), c.opts.Policy)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	defer d.Close()
+	e, err := safefs.Inspect(d, filepath.Base(c.opts.Self))
+	if err == nil && e.Kind != safefs.Regular {
+		err = errors.New(safefs.NotRegular(e.Kind))
+	}
+	return e.SHA256, err
+}
 
 func (c *runCtx) checkWrapperRows() {
 	if c.policyGap != "" {
@@ -182,11 +216,10 @@ func (c *runCtx) checkWrapperRows() {
 	for _, name := range wrapper.Names {
 		prot := name + " PATH wrapper"
 		switch {
-		case name == "deno" && c.wrapped[name] && c.denoVer == nil:
-			c.report.add(StatusWEAK, EvidenceStatic, prot, "Wrapper first on PATH. Could not confirm Deno version for x and info. Use Deno 2.8.3 or newer.", rowMeta{skipTools: true})
-		case name == "deno" && c.wrapped[name] && c.denoVer.Less(denoWrapperFlags):
-			detail := fmt.Sprintf("Wrapper first on PATH. Deno %s may reject --ignore-scripts on x and --minimum-dependency-age on info. Use Deno 2.8.3 or newer. No retry without these flags.", c.denoVer)
-			c.report.add(StatusWEAK, EvidenceStatic, prot, detail, rowMeta{skipTools: true})
+		case c.wrapped[name] && c.wrapperWeak(name) != "":
+			c.report.add(StatusWEAK, EvidenceStatic, prot, "First on PATH, but "+c.wrapperWeak(name), rowMeta{skipTools: true})
+		case c.wrapperless[name] != "":
+			c.report.add(StatusGAP, EvidencePresent, prot, c.wrapperless[name], rowMeta{class: ClassToolchain, skipTools: true})
 		case c.wrapped[name]:
 			detail := wrapper.Description(name, c.wrapperPolicy) + ". Recorded executable first on PATH; invocation not observed"
 			if c.wrapperPolicy.Intel == "sfw" && (name == "npm" || name == "cargo") {
@@ -201,4 +234,28 @@ func (c *runCtx) checkWrapperRows() {
 			c.report.add(StatusNA, EvidenceByDesign, prot, "no personal wrapper selected for this tool", rowMeta{skipTools: true})
 		}
 	}
+}
+
+// wrapperWeak is what keeps an active wrapper from doing all it is there for.
+func (c *runCtx) wrapperWeak(name string) string {
+	const again = ". Run sch apply --wrappers again"
+	made, now := c.wrapperPolicy.Deno, c.denoVer
+	if name == "composer" {
+		made, now = c.wrapperPolicy.Composer, c.composerVer
+	}
+	switch {
+	case c.wrapperOld[name]:
+		return "it is a copy of another build of sch" + again
+	case name == "bunx" && !wrapper.BunxTakesFlag(c.bunVer):
+		return "bunx before 1.1.44 ignores --no-install, and sch found no newer version"
+	case name == "deno" && now == nil:
+		return "sch could not confirm Deno's version. Without it the wrapper adds no flags, and refuses deno x"
+	case (name == "deno" || name == "composer") && now != nil && !wrapper.Fits(name, made, now):
+		return fmt.Sprintf("%s has another version now (%s) than when it was made", name, now) + again
+	case name == "deno" && !wrapper.Fits(name, "2.8.3", now):
+		return fmt.Sprintf("Deno %s takes a wait for few commands or none, and cannot leave out install scripts for x, which the wrapper refuses", now)
+	case name == "composer" && now != nil && !wrapper.Fits(name, "2.2.0", now):
+		return fmt.Sprintf("Composer %s takes --no-scripts only for commands such as install and update", now)
+	}
+	return ""
 }
