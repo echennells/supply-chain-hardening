@@ -163,6 +163,34 @@ func TestNamedGlobals(t *testing.T) {
 			t.Errorf("%s: %q, want %q", tc.line, got, tc.want)
 		}
 	}
+	// The environment goes before the file.
+	for _, tc := range []struct{ name, value, want string }{
+		{"npm_config_prefix", `C:\g`, "/C/g/etc/npmrc"},
+		{"NPM_CONFIG_PREFIX", `/g`, drive + "/g/etc/npmrc"},
+		{"npm_config_prefix", `~\g`, own + "/g/etc/npmrc"},
+		{"NPM_CONFIG_PREFIX", `//server/share/g`, ""},
+		{"NPM_CONFIG_GLOBALCONFIG", `C:\g\rc`, "/C/g/rc"},
+		{"npm_config_globalconfig", `${APPDATA}/rc`, own + "/data/rc"},
+		{"Prefix", `C:\g`, "/C/g/etc/npmrc"},
+	} {
+		put(t, filepath.Join(home, ".npmrc"), "fund=false\r\n")
+		env := ourEnv(map[string]string{"APPDATA": filepath.Join(home, "data"), tc.name: tc.value})
+		if got := strings.Join(search.namedGlobals(own, env), " "); got != tc.want {
+			t.Errorf("%s=%s: %q, want %q", tc.name, tc.value, got, tc.want)
+		}
+	}
+}
+
+// A folder with a ; in its name would be two others to a program that sch starts, and
+// every account could make the first.
+func TestFolderThatSplits(t *testing.T) {
+	dir := t.TempDir()
+	put(t, filepath.Join(dir, "dev;v2", "x"), "")
+	put(t, filepath.Join(dir, "dev", "x"), "")
+	own := unix.FromNative(dir)
+	if got, _ := filterTrustedDirs(system(t), trust.User(unix.Geteuid()), []string{own + "/dev;v2", own + "/dev"}); !slices.Equal(got, []string{own + "/dev"}) {
+		t.Errorf("handed on: %q", got)
+	}
 }
 
 // What sch cannot look at can be there all the same, but not everything is.
@@ -270,8 +298,8 @@ func TestEnvBothWays(t *testing.T) {
 	if got := SessionEnv()["Sch_Test_Letters"]; got != `C:\x` || UserEnv()["SCH_TEST_LETTERS"] != "/C/x" {
 		t.Errorf("as the session has it: %q", got)
 	}
-	back := childEnv([]string{"PATH=/C/Windows/system32:/dev/null", "HOME=/C/Users/ann", "COREPACK_HOME=/dev/null/x", "npm_config_userconfig=/dev/null", "A=/Cx/y", "B"})
-	if want := []string{`PATH=C:\Windows\system32;NUL`, `HOME=C:\Users\ann`, `COREPACK_HOME=NUL\x`, "npm_config_userconfig=NUL", "A=/Cx/y", "B="}; !slices.Equal(back, want) {
+	back := childEnv([]string{"PATH=/C/Windows/system32:/dev/null:/C/dev;v2", "HOME=/C/Users/ann", "COREPACK_HOME=/dev/null/x", "npm_config_userconfig=/dev/null", "A=/Cx/y", "B"})
+	if want := []string{`PATH=C:\Windows\system32;NUL;NUL`, `HOME=C:\Users\ann`, `COREPACK_HOME=NUL\x`, "npm_config_userconfig=NUL", "A=/Cx/y", "B="}; !slices.Equal(back, want) {
 		t.Errorf("got  %q\nwant %q", back, want)
 	}
 }
@@ -302,7 +330,8 @@ func TestOneSlash(t *testing.T) {
 		`"C:\Users"\x;C:\"Users"\x;"C:\Users\"x;" C:\Users\x"`: "/C/Users/x/.:/C/Users/x/.:/C/Users/x/.:/C/Users/x/.",
 		`"C:\x\s;t";C:\b`:                                      "/C/x/s;t/.:/C/x/s/.:t/.:/C/b",
 		`C:\x\"s;t";C:\b`:                                      "/C/x/s;t/.:/C/x/s/.:t/.:/C/b",
-		`C:\a";C:\b;C:\c`:                                      "/C/a/.:/C/b/.:/C/c/.",
+		`C:\a";C:\b;C:\c`:                                      "/C/a/.:/C/b:/C/c",
+		`"C:\p";C:\a";C:\b;C:\c`:                               "/C/p/.:/C/a/.:/C/b:/C/c",
 		`C:\a";C:\b";C:\c`:                                     "/C/a/.:/C/b/.:/C/c",
 		`"C:\a;C:\b";C:\c`:                                     "/C/a/.:/C/b/.:/C/c",
 		`C:\x::$INDEX_ALLOCATION;\??\C:\y`:                     "C/x??$INDEX_ALLOCATION:C/??/C?/y",
@@ -519,5 +548,31 @@ func TestProgramThatTakesLong(t *testing.T) {
 	short := put(t, filepath.Join(dir, "short.cmd"), "@echo %PATHEXT% %CD% %APPDATA% %1\r\n")
 	if err := runProgram(context.Background(), []string{short, "--x=/C/a"}, systemEnv("/C/Users/ann"), &out); err != nil || !strings.HasPrefix(strings.ToLower(out.String()), strings.ToLower(`.COM;.EXE;.BAT;.CMD `+unix.Native(systemFolder())+` C:\Users\ann\AppData\Roaming --x`)) {
 		t.Errorf("a short one: %v %q", err, out.String())
+	}
+}
+
+// The program that sch judged is the one that starts, whatever its folder is called.
+func TestStartsTheFileItself(t *testing.T) {
+	for _, folder := range []string{"a;b", "a&b", "a,b", "a=b", "a^b", "a(b", "a)b", "a!b", "a'b", "a@b", "a+b", "a~b", "a[b", "a{b", "a b", "a&b c", "a @b", "a^b c", "a (x86)", "a b;c", "\u00e4 \u6f22"} {
+		dir := t.TempDir()
+		for _, other := range []string{"a.cmd", "a b.cmd", folder + ".cmd"} {
+			put(t, filepath.Join(dir, other), "@echo another\r\n")
+		}
+		for _, name := range []string{"t.cmd", "t u.bat"} {
+			tool := put(t, filepath.Join(dir, folder, name), "@echo %*\r\n")
+			for _, args := range [][]string{{"--version"}, {"config", "--x=/C/" + folder}} {
+				var out strings.Builder
+				err := runProgram(context.Background(), append([]string{tool}, args...), systemEnv("/C/Users/ann"), &out)
+				got := strings.ReplaceAll(strings.TrimSpace(out.String()), `"`, "")
+				if want := strings.ReplaceAll(strings.Join(args, " "), "/C/", `C:\`); err != nil || got != want && folder != "\u00e4 \u6f22" || !strings.HasPrefix(got, args[0]) {
+					t.Errorf("%s in %s: %q, want %q: %v", name, folder, got, want, err)
+				}
+			}
+		}
+	}
+	for _, args := range [][]string{{`C:\Program Files\nodejs\npm.cmd`, "config", "get", "prefix"}, {"C:\\Users\\J\u00f6rg\\npm.CMD", "--version"}, {`C:\a;b\node.exe`, "a&b"}} {
+		if got := batchLine(args); got != "" {
+			t.Errorf("%q is written %q", args, got)
+		}
 	}
 }

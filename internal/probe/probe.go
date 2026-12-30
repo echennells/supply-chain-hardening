@@ -632,7 +632,7 @@ func filterTrustedDirs(r *trust.Resolver, pol trust.Policy, dirs []string) (relD
 		}
 		// A link can resolve to one directory whose name would split
 		// into multiple, unchecked entries in a serialized child PATH.
-		if strings.Contains(h.HostPath(), ":") {
+		if SplitsPath(h.HostPath()) {
 			h.Close()
 			continue
 		}

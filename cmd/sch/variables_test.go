@@ -31,7 +31,7 @@ type registry struct {
 	left             int // changes until the run is cut short, -1 for never
 	told, flushed    int
 	broken           error
-	stuck            string // a name that cannot be written or deleted
+	stuck            string // a name that cannot be written or deleted, "*" for all
 	record           func() // runs before the first change
 }
 
@@ -48,7 +48,7 @@ func (g *registry) step(name string) error {
 		g.record()
 		g.record = nil
 	}
-	if g.stuck != "" && strings.EqualFold(name, g.stuck) {
+	if g.stuck == "*" || g.stuck != "" && strings.EqualFold(name, g.stuck) {
 		return errors.New("access is denied")
 	}
 	if g.left == 0 {
@@ -438,10 +438,19 @@ func TestVariablesApplyAndRemove(t *testing.T) {
 	}
 	left("a file refused at the write", run(1, "apply"))
 	betweenCheckAndWrite = hook
+	for _, args := range [][]string{{"preflight"}, {"apply", "--dry-run"}} {
+		if out := run(1, args...); strings.Contains(out, sessionNote) {
+			t.Errorf("%s speaks of new variables although apply would leave them:\n%s", args, out)
+		}
+	}
 	run(0, "remove")
 	if err := os.Remove(tr.Path("/var/roothome/.npmrc")); err != nil {
 		t.Fatal(err)
 	}
+	g.stuck = "*"
+	left("no variable can be written", run(1, "apply"))
+	g.stuck = ""
+	run(0, "remove")
 	// remove cannot write one of them: the record keeps its old value for the
 	// next remove.
 	run(0, "apply")

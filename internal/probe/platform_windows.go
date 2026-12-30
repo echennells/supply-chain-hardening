@@ -342,7 +342,7 @@ func pathFolders(v string) (dirs []string) {
 			add(whole, true)
 		}
 		for _, e := range entries {
-			add(e, len(entries) > 1)
+			add(e, len(entries) > 1 && !quoted) // behind a quote without its pair the Command Prompt finds nothing
 		}
 	}
 	return dirs
@@ -432,7 +432,9 @@ func childEnv(env []string) []string {
 		case lists[k]:
 			dirs := strings.Split(v, ":")
 			for i, d := range dirs {
-				dirs[i] = native(d)
+				if dirs[i] = native(d); strings.Contains(dirs[i], ";") {
+					dirs[i] = noDirs // or it would be two other folders
+				}
 			}
 			v = strings.Join(dirs, ";")
 		default:
@@ -442,6 +444,11 @@ func childEnv(env []string) []string {
 	}
 	return out
 }
+
+// listSigns are the signs that end an entry of PATH: the one of sch and, for a
+// program that sch starts, the one of Windows. There a folder with it in its name
+// would be two others, and nobody has looked at those.
+const listSigns = ":;"
 
 // noDirs is the PATH of a program that is to find no other.
 const noDirs = "NUL"
@@ -466,6 +473,31 @@ func systemEnv(home string) []string {
 	return env
 }
 
+var ordinary = regexp.MustCompile(`^[\pL\pN\\/:._~+-]*$`)
+
+// batchLine is the command line for a .cmd or .bat with another sign than these in its
+// path or in an argument. cmd.exe, which runs it, takes away the first and the last
+// quote of most lines, and then ends the name at a sign: C:\a;b\npm.cmd started
+// C:\a.cmd, and "C:\R&D x\npm.cmd" C:\R.cmd. With one more pair around all of it each
+// name was right (MEASURED on Windows 10 and Server 2025). For all others it is "", and
+// Go writes the line.
+func batchLine(args []string) string {
+	odd := !ordinary.MatchString(strings.ReplaceAll(args[0], " ", ""))
+	line := `""` + args[0] + `"`
+	for _, a := range args[1:] {
+		odd = odd || !ordinary.MatchString(a)
+		q := syscall.EscapeArg(a)
+		if q == a && strings.ContainsAny(a, "&^()") {
+			q = `"` + a + `"`
+		}
+		line += " " + q
+	}
+	if e := strings.ToLower(filepath.Ext(unix.FromNative(args[0]))); e != ".cmd" && e != ".bat" || !odd {
+		return ""
+	}
+	return line + `"`
+}
+
 // runProgram starts a tool in the folder of Windows itself, where no other
 // account can put anything. It has no settings of a project above it. What the
 // tool started ends with it when its time is up: npm.cmd is a shell that
@@ -482,7 +514,7 @@ func runProgram(ctx context.Context, argv, env []string, out io.Writer) error {
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir = unix.Native(systemFolder())
 	cmd.Env = childEnv(env)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CmdLine: batchLine(args)}
 	cmd.Stdout = out
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = toolWaitDelay

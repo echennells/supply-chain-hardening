@@ -238,7 +238,7 @@ var npmVariable = regexp.MustCompile(`\$\{([^}?]+)\??\}`)
 // names of the file the measured answer is not the usual one, so both count.
 func (search *toolSearch) namedGlobals(home string, env map[string]string) []string {
 	named := map[string][]string{}
-	add := func(key, value string) {
+	add := func(key, value string) { // value as npm reads it
 		value = npmVariable.ReplaceAllStringFunc(value, func(v string) string {
 			name := npmVariable.FindStringSubmatch(v)[1]
 			if _, ok := env[name]; onWindows && !ok {
@@ -255,7 +255,7 @@ func (search *toolSearch) namedGlobals(home string, env map[string]string) []str
 	}
 	for _, k := range slices.Sorted(maps.Keys(env)) {
 		if l := strings.ToLower(k); l == "npm_config_globalconfig" || l == "npm_config_prefix" {
-			add(strings.TrimPrefix(l, "npm_config_"), env[k])
+			add(strings.TrimPrefix(l, "npm_config_"), unix.Native(env[k]))
 		}
 	}
 	asked := named["prefix"] != nil
@@ -274,7 +274,7 @@ func (search *toolSearch) namedGlobals(home string, env map[string]string) []str
 		return files
 	}
 	if named["prefix"] == nil {
-		add("prefix", env["PREFIX"])
+		add("prefix", unix.Native(env["PREFIX"]))
 	}
 	var files []string
 	for _, p := range named["prefix"] {

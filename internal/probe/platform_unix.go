@@ -20,6 +20,10 @@ const onWindows = false
 // OneShell is for Windows.
 const OneShell = ""
 
+// listSigns are the signs that end an entry of PATH, for a program that sch starts.
+// A folder with one of them in its name would be handed on as two others.
+const listSigns = ":"
+
 func hostGlob(pattern string) ([]string, error) { return hostpath.Glob(pattern) }
 
 // programFiles are the names under which a shell finds the program p.
