@@ -59,13 +59,38 @@ They differ in which tools they look at:
 |---|---|---|
 | npm | Every npm that the account can start. One before 12 keeps the block for all. | The npm that the job starts. A runner has an older npm behind the one of `setup-node`, which would keep the block for ever. |
 | pnpm | From 10.26. Before that pnpm ran the `prepare` script of a package from Git without asking (CVE-2025-69264). | The same. |
-| pnpm's `rc` file | Says `ignore-scripts=false` for every pnpm with a list. | Says so only for pnpm 10.26 to 10.x. pnpm 11 and later do not read this file, so the block in it is for an older pnpm that a later step installs. |
+| pnpm's `rc` file | Says `ignore-scripts=false` for every pnpm with a list. | Says so only for pnpm 10.26 to 10.x, and not if a `package.json` of the checkout names an older pnpm, which pnpm then starts. pnpm 11 and later do not read this file, so the block in it is for such an older one. |
 | `~/.npmrc` | Says `ignore-scripts=false` when the block goes. | Leaves the line out. pnpm 10 reads this file as well, and `false` here outranks `true` in pnpm's own `rc`. |
 
 In a job with npm 11 or older, npm's block stays. pnpm 10 and Bun read npm's settings
 as well, so there they do not run the scripts that a project approves either. The
 Action says so in its log. Use npm 12, or leave `npm` out of `ecosystems` if the job
 does not use it. pnpm 11 and later do not read them.
+
+Run the Action after every step that installs a tool, and after the checkout. If npm 12
+is there when it runs and a later step installs npm 11 or older, nothing blocks that
+one's install scripts. The same is true for a pnpm before 10.26 that a project names in
+`packageManager` if the Action ran before the checkout.
+
+<a id="project-switches"></a>
+### What a project can switch off in CI
+
+Since the project's settings win, whoever can change the project can also lift these
+protections. So look for these lines when you review a change that somebody sent you:
+
+| File | Line | What it does | Does `action/verify.sh` name it? |
+|---|---|---|---|
+| `.npmrc` | `dangerously-allow-all-scripts=true` | npm 12 runs every install script. | yes |
+| `package.json` | `allowScripts` | npm 12 runs the install scripts of the packages in it. | no |
+| `pnpm-workspace.yaml` | `dangerouslyAllowAllBuilds: true` | pnpm runs every install script. In pnpm 10 it also counts in `.npmrc`. | yes |
+| `pnpm-workspace.yaml`, `package.json` | `neverBuiltDependencies` | pnpm 10 runs the install scripts of all packages that are not in it. | yes |
+| `pnpm-workspace.yaml`, `package.json` | `allowBuilds`, `onlyBuiltDependencies` | pnpm runs the install scripts of the packages in it. | no |
+| `package.json` | `packageManager`, `devEngines` | pnpm starts the version that is named there, also an old one. | an old one that nothing blocks |
+| `package.json` | `trustedDependencies` | Bun runs the install scripts of the packages in it. | no |
+| `pnpm-workspace.yaml` | `minimumReleaseAge` | pnpm waits for a shorter time, or not at all. | yes |
+| `requirements.txt` | `--no-binary :all:`, `--no-binary NAME` | pip and uv build packages from source, which runs their `setup.py`. | no |
+
+Run `action/verify.sh` in the checkout. From another folder it cannot see the project.
 
 <a id="source-builds"></a>
 ### Python packages that are built from source
@@ -138,6 +163,10 @@ These are no choices. `sch` has them and the Action does not.
 
 ## Not compared by the test
 
+- **Windows and macOS, and the files in `/etc`.** The test compares what an ordinary
+  account gets on Linux: its files and its variables. On Windows `sch` sets
+  [variables of the account](windows.md), which the Action does not do. The Action does
+  not support Windows.
 - **The files for Maven, Gradle and NuGet.** They are no lists of settings. Both refuse
   addresses without HTTPS, a wrong checksum from Maven Central, and unsigned NuGet
   packages. The Action writes these files always, `sch` where it finds the tool.

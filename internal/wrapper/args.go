@@ -67,23 +67,26 @@ func (p Policy) arguments(name string, args []string, at place) ([]string, bool,
 		hours := max(p.Hours, at.npmrcDays*24)
 		switch cmd {
 		case "x":
+			if p.Deno == "" {
+				return nil, false, errors.New("sch does not know the version of this Deno, and before 2.8.3 it cannot leave out install scripts for x")
+			}
 			if before(p.Deno, denoAll) {
 				return nil, false, errors.New("Deno " + p.Deno + " cannot leave out install scripts for x")
 			}
 			return p.denoArgs(args, i, cmd, hours)
 		case "run", "cache", "install", "i", "test", "compile", "eval", "bench":
-			if before(p.Deno, denoAge) {
+			if oldDeno(p.Deno, denoAge) {
 				return args, false, nil
 			}
 			return p.denoArgs(args, i, cmd, hours)
 		case "info", "check", "serve", "watch", "repl", "outdated", "update":
-			if before(p.Deno, denoAll) {
+			if oldDeno(p.Deno, denoAll) {
 				return args, false, nil
 			}
 			return p.denoArgs(args, i, cmd, hours)
 		}
 		// Shorthand for "deno run". Its flags precede the script.
-		if strings.ContainsAny(cmd, "./:") && !before(p.Deno, denoAge) {
+		if strings.ContainsAny(cmd, "./:") && !oldDeno(p.Deno, denoAge) {
 			return p.denoArgs(args, -1, "run", hours)
 		}
 	case "cargo":

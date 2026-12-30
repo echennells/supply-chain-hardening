@@ -249,7 +249,7 @@ func (c *runCtx) wrapperWeak(name string) string {
 	case name == "bunx" && !wrapper.BunxTakesFlag(c.bunVer):
 		return "bunx before 1.1.44 ignores --no-install, and sch found no newer version"
 	case name == "deno" && now == nil:
-		return "sch could not confirm Deno's version, and older ones do not take its flags"
+		return "sch could not confirm Deno's version. Without it the wrapper adds no flags, and refuses deno x"
 	case (name == "deno" || name == "composer") && now != nil && !wrapper.Fits(name, made, now):
 		return fmt.Sprintf("%s has another version now (%s) than when it was made", name, now) + again
 	case name == "deno" && !wrapper.Fits(name, "2.8.3", now):

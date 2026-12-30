@@ -519,8 +519,10 @@ func (c *runCtx) pickedPython(name, bin string) (virt, real, where string) {
 }
 
 // activeEnv is the environment that VIRTUAL_ENV names, where it has a Python, and
-// whether verify may start that one. py takes a name without a drive from the
-// working folder, and C:.venv from the one of that drive.
+// whether verify may start that one: neither it nor the home of its Python, whose
+// library runs even with -S, lies in a project or on a network share. py takes a
+// name without a drive from the working folder, and C:.venv from the one of that
+// drive.
 func (c *runCtx) activeEnv() (dir string, ours bool) {
 	v := c.env["VIRTUAL_ENV"]
 	switch {
@@ -533,11 +535,13 @@ func (c *runCtx) activeEnv() (dir string, ours bool) {
 		v = c.opts.WorkDir + "/" + strings.ReplaceAll(v, `\`, "/")
 	}
 	v = filepath.Clean(v)
-	switch c.kindOnWindows(v + "/" + envBin + "/python.exe") {
+	py := v + "/" + envBin + "/python.exe"
+	switch c.kindOnWindows(py) {
 	case safefs.Missing:
 		return "", false
 	case safefs.Regular:
-		return v, !c.projectDir(v)
+		project, unclear := c.homePython(py)
+		return v, !c.projectDir(v) && !project && !unclear
 	}
 	return v, false
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -53,6 +54,7 @@ func TestPipWithoutStartFiles(t *testing.T) {
 	const editable = "import __editable___m_1_finder; __editable___m_1_finder.install()\n"
 	const finder = site + "__editable___m_1_finder.py"
 	const namespace = "import sys, types, os;has_mfs = sys.version_info > (3, 5);p = os.path.join(sys._getframe(1).f_locals['sitedir'], *('zope',));importlib = has_mfs and __import__('importlib.util');has_mfs and __import__('importlib.machinery');m = has_mfs and sys.modules.setdefault('zope', importlib.util.module_from_spec(importlib.machinery.PathFinder.find_spec('zope', [os.path.dirname(p)])));m = m or sys.modules.setdefault('zope', types.ModuleType('zope'));mp = (m or []) and m.__dict__.setdefault('__path__',[]);(p not in mp) and mp.append(p)\n"
+	const pywin32 = "# .pth file\r\nwin32\r\nwin32/lib\r\npythonwin\r\nimport pywin32_bootstrap\r\n"
 	type entries = map[string]string
 	for _, tc := range []struct {
 		name         string
@@ -124,6 +126,10 @@ func TestPipWithoutStartFiles(t *testing.T) {
 		{name: "a module before its own", files: entries{site + "_distutils_hack.py": hook, dist + "distutils-precedence.pth": setuptools, dist + "_distutils_hack/__init__.py": ""}, folders: all, note: "distutils-precedence.pth"},
 		{name: "a module in an added folder", files: entries{site + "a.pth": "/home/u/other\n", "/home/u/other/_virtualenv.py": hook, dist + "_virtualenv.pth": "import _virtualenv", dist + "_virtualenv.py": ""}, folders: all, note: "_virtualenv.pth"},
 		{name: "a module after its own", files: entries{site + "_virtualenv.pth": "import _virtualenv", site + "_virtualenv.py": "", dist + "_virtualenv.py": hook}, folders: all},
+		// The wheels for Windows end their lines as Windows does.
+		{name: "line ends of Windows", files: entries{site + "a1_coverage.pth": strings.TrimSuffix(coverage, "\n") + "\r\n", finder: strings.ReplaceAll(finderText, "\n", "\r\n"), site + "__editable__.m-1.pth": strings.ReplaceAll(editable, "\n", "\r\n")}, folders: all},
+		{name: "pywin32", files: entries{site + "pywin32.pth": pywin32, site + "win32/lib/pywin32_bootstrap.py": ""}, folders: all},
+		{name: "pywin32 and another module of that name", files: entries{site + "pywin32.pth": pywin32, site + "win32/lib/pywin32_bootstrap.py": "", site + "pywin32_bootstrap.py": hook}, folders: all, note: "pywin32.pth"},
 		{name: "path of a project", files: entries{site + "m.pth": "/home/u/proj/src\n", git: "", "/home/u/proj/src/sitecustomize.py": hook}, folders: all, note: "m.pth"},
 		{name: "file of a project", files: entries{git: "", "/home/u/proj/s.py": hook}, links: entries{site + "sitecustomize.py": "/home/u/proj/s.py"}, folders: all, note: "sitecustomize.py"},
 		{name: "folder of a project", files: entries{git: "", "/home/u/proj/site/a.pth": hook}, links: entries{"/home/u/site": "proj/site"}, folders: "/usr/lib/python3/dist-packages", note: "a.pth"},
@@ -349,6 +355,61 @@ func TestKnownStartTexts(t *testing.T) {
 	} {
 		if got := isEditableText(strings.Replace(finder, tc.from, tc.to, 1)); got != tc.want || !strings.Contains(finder, tc.from) {
 			t.Errorf("isEditableText %v, want %v: %s", got, tc.want, tc.to)
+		}
+	}
+}
+
+// The start files in the wheels for Windows, in real folders, there with the paths
+// and line ends of Windows. pywin32's has two folders in it, and its module lies in
+// the second one.
+func TestStartFilesOfWheels(t *testing.T) {
+	r, err := trust.System()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pywin32 := "# .pth file for the PyWin32 extensions\r\nwin32\r\nwin32" + string(os.PathSeparator) + "lib\r\npythonwin\r\nimport pywin32_bootstrap\r\n"
+	const coverage = "import sys; exec('import os\\n\\nif os.getenv(\"COVERAGE_PROCESS_START\") or os.getenv(\"COVERAGE_PROCESS_CONFIG\"):\\n try:\\n  import coverage\\n except:\\n  pass\\n else:\\n  coverage.process_startup(slug=\"pth\")')\r\n"
+	finder := strings.Replace(testText(t, "setuptools-finder.py.txt"), "'/home/u/proj/m'", `'C:\\Users\\ann\\proj\\m'`, 1)
+	for _, tc := range []struct {
+		name, start string
+		files       map[string]string
+		known       bool
+		replaced    string
+	}{
+		{"coverage", "a1_coverage.pth", map[string]string{"a1_coverage.pth": coverage}, true, ""},
+		{"pywin32", "pywin32.pth", map[string]string{"pywin32.pth": pywin32, "win32/x": "", "pythonwin/x": "", "win32/lib/pywin32_bootstrap.py": ""}, true, ""},
+		{"another bootstrap", "pywin32.pth", map[string]string{"pywin32.pth": pywin32, "win32/x": "", "pythonwin/x": "", "win32/lib/pywin32_bootstrap.py": "", "pywin32_bootstrap.py": ""}, true, "pywin32.pth"},
+		{"an environment", "_virtualenv.pth", map[string]string{"_virtualenv.pth": "import _virtualenv", "_virtualenv.py": ""}, true, ""},
+		{"editable", "__editable__.m-1.pth", map[string]string{"__editable__.m-1.pth": "import __editable___m_1_finder; __editable___m_1_finder.install()", "__editable___m_1_finder.py": finder}, true, ""},
+		{"editable with other line ends", "__editable__.m-1.pth", map[string]string{"__editable__.m-1.pth": "import __editable___m_1_finder; __editable___m_1_finder.install()", "__editable___m_1_finder.py": strings.ReplaceAll(finder, "\n", "\r\n")}, true, ""},
+		{"unknown", "a.pth", map[string]string{"a.pth": "import private_marker\r\n"}, false, ""},
+	} {
+		native := t.TempDir()
+		names := []string{}
+		for p, text := range tc.files {
+			p = filepath.Join(native, filepath.FromSlash(p))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		entries, err := os.ReadDir(native)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		c, dir := &runCtx{opts: Options{Resolver: r, Policy: trust.User(unix.Geteuid())}}, unix.FromNative(native)
+		path := startFolders{folders: []startFolder{{dir: dir, names: names}}}
+		if known := c.harmlessStart(dir, tc.start, true, &path); known != tc.known {
+			t.Errorf("%s: known %v, want %v", tc.name, known, tc.known)
+		}
+		// The tests can run as root, whose files count as the system's.
+		if got := strings.Join(c.replaced(path), " "); got != tc.replaced && !(got == "" && os.Geteuid() == 0) {
+			t.Errorf("%s: another module for %q, want %q", tc.name, got, tc.replaced)
 		}
 	}
 }

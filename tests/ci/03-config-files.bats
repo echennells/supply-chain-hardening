@@ -202,6 +202,58 @@ npm_keys() {
   done
 }
 
+@test "pnpm: a pnpm that a project of the checkout names decides about the rc as well" {
+  # host pnpm|file|its text|ignore-scripts in the rc
+  local c host file text want n=0 w="$BATS_TEST_TMPDIR/checkout"
+  while IFS='|' read -r host file text want; do
+    n=$((n + 1)); rm -rf "$PNPM_DIR" "$w"; mkdir -p "$w/$(dirname "$file")"; printf '%b' "$text" > "$w/$file"
+    stub_bin pnpm "case \"\$1\" in --version) echo $host ;; esac"
+    run harden GITHUB_WORKSPACE="$w" ECOSYSTEMS=pnpm -- --emit=plain
+    [ "$status" -eq 0 ] || { echo "$host $text: rc=$status"; echo "$output"; return 1; }
+    grep -qx "ignore-scripts=$want" "$PNPM_DIR/rc" || { echo "$host $file $text: expected $want"; cat "$PNPM_DIR/rc"; return 1; }
+    if [ "$want" = true ] && [ "$host" != 9.15.9 ] && [[ "$text" == *9.* ]]; then
+      [[ "$output" == *"names pnpm 9."* ]] || { echo "$text: not said"; echo "$output"; return 1; }
+    fi
+  done <<'EOF'
+10.34.10|package.json|{"packageManager": "pnpm@9.15.9"}|true
+10.34.10|package.json|{\n "packageManager":\n  "pnpm@9.15.9+sha512.68046141893c66fa"}|true
+10.34.10|apps/web/package.json|{"packageManager": "pnpm@8.15.9"}|true
+10.34.10|package.json|{"packageManager": "pnpm@10.25.0"}|true
+10.34.10|package.json|{"packageManager": "pnpm@10.28.0"}|false
+10.34.10|package.json|{"packageManager": "pnpm@9"}|false
+10.34.10|package.json|{"packageManager": "yarn@4.19.0"}|false
+10.34.10|node_modules/x/package.json|{"packageManager": "pnpm@9.15.9"}|false
+10.34.10|package.json|not JSON|false
+12.31.0|package.json|{"packageManager": "pnpm@10.34.10"}|false
+12.31.0|package.json|{"devEngines": {"packageManager": [{"name": "pnpm", "version": "^9.15.0"}]}}|true
+12.31.0|package.json|{"packageManager": "pnpm@11.29.1"}|true
+9.15.9|package.json|{"packageManager": "pnpm@10.34.10"}|true
+EOF
+  [ "$n" -eq 13 ]
+}
+
+@test "npm: with write_etc, the global file of the npm that sudo starts is written, and somebody else's stays" {
+  local g="$BATS_TEST_TMPDIR/usr/etc/npmrc"
+  bare_path
+  stub_npm 12.2.3
+  mkdir -p "$BATS_TEST_TMPDIR/sudo-bin"
+  printf '#!/bin/sh\ncase "$*" in --version) echo 10.9.9 ;; "config get globalconfig") echo "%s" ;; esac\n' "$g" > "$BATS_TEST_TMPDIR/sudo-bin/npm"
+  chmod +x "$BATS_TEST_TMPDIR/sudo-bin/npm"
+  # sudo has a PATH of its own, and writes nowhere but below this test's folder.
+  stub_bin sudo '[ "${1:-}" != -n ] || shift
+case "$*" in *"command -v npm"*) echo "'"$BATS_TEST_TMPDIR"'/sudo-bin/npm"; exit 0 ;; */etc/npmrc*) case "$*" in *"'"$BATS_TEST_TMPDIR"'"*) ;; *) cat >/dev/null 2>&1; exit 0 ;; esac ;; esac
+exec "$@"'
+  [ "$(id -u)" -ne 0 ] || skip "running as root: there is no sudo in between"
+  run harden PATH="$TEST_BIN:$BARE_PATH" WRITE_ETC=true ECOSYSTEMS=npm -- --emit=plain
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qx 'ignore-scripts=true' "$g" || { echo "$output"; cat "$g"; false; }
+  ! grep -q 'ignore-scripts' "$TEST_HOME/.npmrc"
+  printf 'registry=https://r.example/\n' > "$g"
+  run harden PATH="$TEST_BIN:$BARE_PATH" WRITE_ETC=true ECOSYSTEMS=npm -- --emit=plain
+  [ "$(cat "$g")" = 'registry=https://r.example/' ]
+  [[ "$output" == *"$g was there before and stays as it is"* ]]
+}
+
 @test "pnpm and bun: where npm's block stays, the log says that their lists do not count" {
   bare_path
   stub_npm 11.19.1

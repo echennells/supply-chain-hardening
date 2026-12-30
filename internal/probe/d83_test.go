@@ -215,3 +215,48 @@ echo "${NPM_CONFIG_PREFIX:-}/etc/npmrc"`, "/home/u/g/etc/npmrc": "ignore-scripts
 		})
 	}
 }
+
+// npm's older package of Deno is a script for Node, which sch does not start from
+// a folder that others can write to. The package says the version.
+func TestDenoVersion(t *testing.T) {
+	for want, tool := range map[string]string{
+		"2.9.10": `echo "deno 2.9.10 (stable, release, x86_64-unknown-linux-gnu)"`,
+		"2.5.6":  "exec no-node-here",
+		"":       "exit 1",
+	} {
+		root := t.TempDir()
+		dir := filepath.Join(root, "home/u/lib/deno")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(root, "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFakeTool(t, dir, "bin.cjs", tool)
+		if want != "" {
+			if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"deno","version":"2.5.6"}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink("../home/u/lib/deno/bin.cjs", filepath.Join(root, "bin/deno")); err != nil {
+			t.Fatal(err)
+		}
+		r, err := trust.Open(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		uid := os.Geteuid()
+		pol := trust.User(uid)
+		if uid == 0 {
+			pol = trust.Root()
+		}
+		got := ""
+		if v := runWith(r, pol, "/home/u", "/", uid, map[string]string{"PATH": "/bin"}, &sysDirs{binDirs: []string{"/bin"}}).DenoVersion; v != nil {
+			got = v.String()
+		}
+		if got != want {
+			t.Errorf("%s: version %q, want %q", tool, got, want)
+		}
+	}
+}

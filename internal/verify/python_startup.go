@@ -215,11 +215,11 @@ func (c *runCtx) pythonPathOverride(exe string) bool {
 // homePython looks at the folder that the record of an environment names as the
 // home of its Python. That one's library runs even with -S, so this is known
 // before the first question. Python up to 3.10 follows a link to its program
-// first, so the record there counts too. unclear: the folder has no full path,
-// and Python would start at the working directory.
+// first, so the record there counts too. unclear: the folder has no full path on
+// this machine: Python would start at the working directory, or at a network share.
 func (c *runCtx) homePython(py string) (project, unclear bool) {
 	at := []string{py}
-	if f, err := c.opts.Resolver.LookForChild(py); err == nil && f.Path != py {
+	if f, err := c.opts.Resolver.LookForChild(py); err == nil && !samePath(f.Path, py) {
 		at = append(at, f.Path)
 	}
 	for _, p := range at {
@@ -394,9 +394,13 @@ var coverageTexts = []string{
 var startModules = regexp.MustCompile(`\b(?:` + startNames + `)\b`)
 
 const (
-	startNames = `_virtualenv|_distutils_hack|apport_python_hook|abrt_exception_handler3(?:_container)?`
+	startNames = `_virtualenv|_distutils_hack|apport_python_hook|abrt_exception_handler3(?:_container)?|pywin32_bootstrap`
 	pipChanges = `pip|sitecustomize|usercustomize|` + startNames
 )
+
+// besideStart is where the packages with these modules have them, seen from the
+// folder of their start file. pywin32.pth adds win32/lib before it imports the one there.
+var besideStart = map[string]string{"_virtualenv": "", "_distutils_hack": "", "pywin32_bootstrap": "/win32/lib"}
 
 var pipChange = regexp.MustCompile(`^(?:` + pipChanges + `)$`)
 
@@ -423,10 +427,11 @@ func (s *startFolders) imported(dir, file, text string) {
 	}
 }
 
-// replaced are the start files that change a module of Python, and those whose module comes from another folder than
-// their own: it is neither one of the system nor one that lies beside its own
-// start file, as each environment and each setuptools has them. Its text is not
-// checked: a package that puts both there could replace pip itself in that folder.
+// replaced are the start files that change a module of Python, and those whose
+// module comes from another folder than their own: it is neither one of the system
+// nor one that lies beside its own start file, as each environment and each
+// setuptools has them, or where pywin32 has it. Its text is not checked: a package
+// that puts both there could replace pip itself in that folder.
 func (c *runCtx) replaced(s startFolders) (files []string) {
 	for _, i := range s.imports {
 		for _, f := range s.folders {
@@ -434,8 +439,8 @@ func (c *runCtx) replaced(s startFolders) (files []string) {
 			if at < 0 {
 				continue
 			}
-			own := (i.module == "_virtualenv" || i.module == "_distutils_hack") &&
-				slices.ContainsFunc(s.imports, func(o startImport) bool { return o.dir == f.dir && o.module == i.module })
+			place, known := besideStart[i.module]
+			own := known && slices.ContainsFunc(s.imports, func(o startImport) bool { return samePath(o.dir+place, f.dir) && o.module == i.module })
 			if !own && !(&pythonStartup{c: c}).systemModule(filepath.Join(f.dir, f.names[at])) {
 				files = append(files, i.file)
 			}
@@ -453,14 +458,16 @@ func (c *runCtx) replaced(s startFolders) (files []string) {
 	return files
 }
 
-// smallText is the text of a file that is small enough to look at whole.
+// smallText is the text of a file that is small enough to look at whole, with
+// the line ends that Python makes of it. The wheels of coverage for Windows have
+// other ones than those for Linux.
 func (c *runCtx) smallText(path string) (string, bool) {
 	const limit = 1 << 16
 	f, ok := c.shellFile(path, limit)
 	if !ok || !f.Info.IsRegular() || f.Info.Size > limit || int64(len(f.Head)) != f.Info.Size || !utf8.Valid(f.Head) {
 		return "", false
 	}
-	return strings.ReplaceAll(string(f.Head), "\r", "\n"), true
+	return strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(string(f.Head)), true
 }
 
 // harmlessStart says whether a start file in dir is one of those, or adds only

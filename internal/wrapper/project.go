@@ -192,7 +192,8 @@ func npmrcDays(r *trust.Resolver, pol trust.Policy, home string) int {
 }
 
 // What Deno and Composer take depends on their version, which sch asks at apply
-// and keeps in the policy. Without a version the tool counts as a current one.
+// and keeps in the policy. Without a version Composer counts as a current one,
+// and Deno as an old one: a flag that it does not know stops every command.
 var (
 	denoAge     = policy.MustVersion("2.5.5") // --minimum-dependency-age for run and other common commands
 	denoAll     = policy.MustVersion("2.8.3") // that flag for all below, and --ignore-scripts for x
@@ -205,11 +206,15 @@ func before(version string, first policy.Version) bool {
 	return err == nil && v.Less(first)
 }
 
+func oldDeno(version string, first policy.Version) bool {
+	return version == "" || before(version, first)
+}
+
 // Fits reports whether a policy made for one version of a tool gives another
 // one the same flags.
 func Fits(name, made string, now policy.Version) bool {
 	for _, first := range map[string][]policy.Version{"deno": {denoAge, denoAll}, "composer": {composerAll}}[name] {
-		if before(made, first) != now.Less(first) {
+		if old := before(made, first) || name == "deno" && made == ""; old != now.Less(first) {
 			return false
 		}
 	}

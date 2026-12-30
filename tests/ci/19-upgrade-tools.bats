@@ -31,7 +31,7 @@ cp "'"$PAYLOAD"'" "$o"'
   -p) case "$2" in *process.execPath*) [ -e "'"$BATS_TEST_TMPDIR"'/node18" ] || echo "$0" ;; *) echo 22 ;; esac ;;
   */package/bin/npm-cli.js)
     echo "npm-cli as=${AS_ROOT:-me} $*" >> "'"$CALLS"'"
-    [ ! -e "'"$BATS_TEST_TMPDIR"'/broken" ] || { echo "npm error EACCES"; exit 1; }
+    [ ! -e "'"$BATS_TEST_TMPDIR"'/broken" ] || { echo "npm error EACCES"; echo "npm error A complete log of this run can be found in: /tmp/x"; exit 1; }
     printf "#!/bin/sh\n[ \"\$1\" != --version ] || echo 11.21.3\n" > "'"$TEST_BIN"'/npm" ;;
 esac'
 }

@@ -93,8 +93,9 @@ inputs:
     default: ''
   python_source_packages:
     description: >-
-      Comma-separated names of Python packages that pip and uv may build from
-      source, which runs the package's own build code (setup.py). All others
+      Comma-separated names of Python packages that pip and uv build from
+      source, which runs the package's own build code (setup.py). They do so even
+      if the package has a wheel, so name only those without one. All others
       must come as a wheel. Default empty = none.
     required: false
     default: ''

@@ -3263,7 +3263,8 @@ upgrade_npm() {
      || ! out=$(cd / && run_bounded 180 $as sh -c 'umask 022; exec "$@"' sh \
                   "$node" "$tmp/package/bin/npm-cli.js" install -g --prefix "$prefix" --cache "$tmp/cache" \
                   --offline --ignore-scripts --no-audit --no-fund --no-update-notifier "$tmp/npm.tgz" 2>&1); then
-    warn "upgrade_tools: npm $UPGRADE_NPM_VERSION was not installed: $(printf '%s' "$out" | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-300)"
+    out=$(printf '%s' "$out" | grep -v '^[[:space:]]*$\|A complete log of this run' | tail -n 1 | cut -c1-300) || true
+    warn "upgrade_tools: npm $UPGRADE_NPM_VERSION was not installed: ${out:-it was stopped after three minutes, or said nothing}"
   else
     hash -r
     out=$(detect_version npm "npm --version")
@@ -3392,6 +3393,31 @@ upgrade_pip() {
   rm -rf -- "$tmp"
 }
 
+# npm_for_sudo: a later `sudo npm` starts the npm on sudo's own PATH, and one in /usr/local
+# reads /usr/local/etc/npmrc, never /etc/npmrc (MEASURED, npm 10.9.9). Someone else's
+# settings there, such as a company's registry, stay.
+npm_for_sudo() {
+  local npm global v="" blocks=true age=true git=true
+  [[ "$WRITE_ETC" == true && "$CAN_ESCALATE" == 1 ]] || return 0
+  npm=$(cd / && $SUDO sh -c 'command -v npm' 2>/dev/null) || return 0
+  [[ "$npm" == /* && -x "$npm" ]] && ! is_our_wrapper "$npm" || return 0
+  global=$(ucf_npm_global "$npm") || return 0
+  case "$global" in
+    /etc/npmrc|"$HOME"/*|*[[:cntrl:]]*) return 0 ;;
+    /*/etc/npmrc) ;;
+    *) return 0 ;;
+  esac
+  if [[ -e "$global" ]] && ! grep -q 'Managed by supply-chain-harden' "$global" 2>/dev/null; then
+    log "npm: $global was there before and stays as it is. A later 'sudo npm' reads it and not /etc/npmrc, so nothing of this action applies to that"
+    return 0
+  fi
+  v=$(cd / && "$npm" --version 2>/dev/null | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' | head -1) || true
+  if [[ -n "$v" ]] && version_ge "$v" "$NPM_HAS_APPROVALS"; then blocks=false; fi
+  npm_writes_key "$NPM_KNOWS_MIN_RELEASE_AGE" "$v" "$v" || age=false
+  npm_writes_key "$NPM_KNOWS_ALLOW_GIT" "$v" "$v" || git=false
+  npm_settings "$AGE_DAYS" "$age" "$git" "$blocks" | write_etc "$global"
+}
+
 harden_npm() {
   section "npm"
   if ! home_guard "$HOME/.npmrc"; then home_skip npm "$(outside "$HOME/.npmrc")"; end_section; return 0; fi
@@ -3448,13 +3474,14 @@ harden_npm() {
 
   # Merged, never replaced: it is where `npm login` keeps its token.
   put_user_cfg npmrc "$HOME/.npmrc" <<<"$content" || { end_section; return 0; }
-  # /etc/npmrc is for other npms (a later `sudo npm` starts the runner's own), so it keeps
-  # the block, unless it is the global file of the npm in use.
+  # /etc/npmrc is for other npms, so it keeps the block, unless it is the global file of
+  # the npm in use.
   if [[ "$NPM_BLOCKS" != true && "$WRITE_ETC" == true ]] \
      && [[ "$(ucf_npm_global "$(command -v npm)" || true)" != /etc/npmrc ]]; then
     content=$(npm_settings "$AGE_DAYS" "$npm_age" "$npm_git" true)
   fi
   echo "$content" | write_etc /etc/npmrc
+  npm_for_sudo
 
   HARDENED+=("npm")
   set_tool_version "npm" "$npm_v"
@@ -3475,7 +3502,7 @@ harden_npm() {
     log "npm: allow-git=none written, but npm $npm_v predates it (npm 11.9.0), so git dependencies still install"
   fi
   if [[ "$NPM_BLOCKS" != true ]]; then
-    log "npm: install scripts of a dependency run only if package.json approves it (allowScripts); npm $npm_v blocks the others itself. min-release-age=${AGE_DAYS}d"
+    log "npm: install scripts of a dependency run only if package.json approves it (allowScripts); npm $npm_v blocks the others itself. min-release-age=${AGE_DAYS}d. If a later step installs an npm before 12, run this action again after it: that one runs every install script unless it is told not to"
   elif [[ "$npm_age" != true ]]; then
     warn "npm $npm_v does NOT implement min-release-age (added in npm 11.10.0) and warns about it on every command, so the age gate is NOT written to the npmrc files or the environment and NOT enforced. Script blocking is unaffected. Upgrade npm to 11.10 or newer, then run this again, to get it."
     set_eco_status npm INERT "age gate not written: npm $npm_v does not implement min-release-age and warns about it on every command; script blocking still applies"
@@ -3491,6 +3518,49 @@ harden_npm() {
   fi
   end_section
 }
+
+# pnpm_named: the pnpm versions that the projects of this checkout name, one on a line.
+# pnpm from 10 on downloads that version, hands the command over to it, and it reads the
+# same rc. MEASURED on 10.26.0, 10.34.10, 11.29.1 and 12.31.0: with "pnpm@9.15.9" in
+# packageManager all four ran 9.15.9, and that runs every install script. 11 and 12 also
+# follow devEngines, where a range stands for its first number here. A version that is
+# not complete ("pnpm@9") changes nothing. The files are read as text, nothing starts.
+pnpm_named() (
+  root=${GITHUB_WORKSPACE:-$PWD}
+  deep=5
+  if [ "$root" -ef "$HOME" ] || [ "$root" -ef / ]; then deep=1; fi
+  cd "$root" 2>/dev/null || exit 0
+  list=$(find . -maxdepth "$deep" \( -name node_modules -o -name .git \) -prune -o -name package.json -type f -print 2>/dev/null | head -n 500) || true
+  [ -n "$list" ] || exit 0
+  if command -v python3 >/dev/null 2>&1; then
+    printf '%s\n' "$list" | python3 -I -S -c '
+import json, re, sys
+for name in sys.stdin.read().split("\n"):
+    try:
+        with open(name, encoding="utf-8-sig") as f:
+            d = json.load(f)
+    except Exception:
+        continue
+    if not isinstance(d, dict):
+        continue
+    v = d.get("packageManager")
+    m = re.match(r"pnpm@(\d+\.\d+\.\d+)", v) if isinstance(v, str) else None
+    if m:
+        print(m.group(1))
+    e = d.get("devEngines")
+    e = e.get("packageManager") if isinstance(e, dict) else None
+    for p in e if isinstance(e, list) else [e]:
+        if isinstance(p, dict) and p.get("name") == "pnpm" and isinstance(p.get("version"), str):
+            m = re.search(r"\d+(\.\d+)?(\.\d+)?", p["version"])
+            if m:
+                print(m.group(0) + (".0" * (2 - m.group(0).count("."))))
+' 2>/dev/null || true
+  else
+    printf '%s\n' "$list" | while IFS= read -r f; do
+      sed -n 's/.*"packageManager"[[:space:]]*:[[:space:]]*"pnpm@\([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p' "$f" 2>/dev/null
+    done || true
+  fi
+)
 
 harden_pnpm() {
   section "pnpm"
@@ -3576,15 +3646,21 @@ harden_pnpm() {
   put_user_cfg pnpm-yaml "$pnpm_dir/config.yaml" <<<"$(_pnpm_yaml)" || { end_section; return 0; }
 
   # pnpm 10 format (ini, kebab-case). Belt-and-suspenders so we cover
-  # both major versions; pnpm 10 and older read this file. The block goes only for
-  # a pnpm in use that is 10.26 or a later 10. With pnpm 11 or 12, or none, it
-  # stays: a project can ask for an older pnpm (packageManager), and that one reads this.
-  local pnpm_version pnpm_rc_blocks=true
+  # both major versions; pnpm 10 and older read this file. The block goes only where
+  # the pnpm that reads it is 10.26 or a later 10: the one in use, or one that a
+  # project here names. One older pnpm among them keeps it, and so does none at all.
+  local pnpm_version pnpm_rc_blocks=true pnpm_old="" v
   pnpm_version=$(detect_version pnpm "pnpm --version")
-  if [[ -n "$pnpm_version" ]] && version_ge "$pnpm_version" "$PNPM_HAS_APPROVALS" \
-     && ! version_ge "$pnpm_version" "11.0.0"; then
-    pnpm_rc_blocks=false
-  fi
+  while IFS= read -r v; do
+    if [[ -z "$v" ]] || version_ge "$v" "11.0.0"; then
+      continue # it does not read this file
+    elif version_ge "$v" "$PNPM_HAS_APPROVALS"; then
+      pnpm_rc_blocks=false
+    else
+      pnpm_old=$v
+    fi
+  done <<<"$pnpm_version"$'\n'"$(pnpm_named)"
+  [[ -z "$pnpm_old" ]] || pnpm_rc_blocks=true
   _pnpm_rc() {
     echo "; Managed by supply-chain-harden action"
     echo "minimum-release-age=$PNPM_AGE_MINUTES"
@@ -3639,6 +3715,8 @@ harden_pnpm() {
     if [[ -z "$pnpm_version" ]] || version_ge "$pnpm_version" "11.0.0"; then
       warn "pnpm_built_dependencies takes effect on pnpm 10 only. pnpm ${pnpm_version:-11+} has no global build allowlist: add the packages to the project's pnpm-workspace.yaml as allowBuilds (e.g. 'allowBuilds: {${pnpm_allowlist[0]}: true}'), or their install fails with ERR_PNPM_IGNORED_BUILDS"
     fi
+  elif [[ -n "$pnpm_old" ]] && [[ -n "$pnpm_version" ]] && version_ge "$pnpm_version" "$PNPM_HAS_APPROVALS"; then
+    log "pnpm: a package.json here names pnpm $pnpm_old, which pnpm $pnpm_version then starts. Before 10.26 pnpm does not leave all install scripts to the project's approvals, so ignore-scripts=true stays for pnpm 10 and older, also for packages that are approved. minimumReleaseAge=${PNPM_AGE_MINUTES}m"
   elif [[ "$pnpm_rc_blocks" == false ]] || { [[ -n "$pnpm_version" ]] && version_ge "$pnpm_version" "11.0.0"; }; then
     log "pnpm: build scripts of a dependency run only if the project approves it (onlyBuiltDependencies in pnpm 10, allowBuilds from 11 on), minimumReleaseAge=${PNPM_AGE_MINUTES}m"
   else

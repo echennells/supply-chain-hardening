@@ -289,10 +289,20 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 		}
 	}
 
-	// Deno's version decides on the flags of its wrapper.
+	// Deno's version decides on the flags of its wrapper. An older package of npm
+	// starts it with a Node that sch may not run, but says its version.
 	if bin := search.lookPath("deno", searchPath); bin != "" {
 		if out, ok := search.query("deno", bin, append(slices.Clone(childEnv), "DENO_NO_UPDATE_CHECK=1"), "--version"); ok {
 			res.DenoVersion = parseSemverPtr(firstLine(out))
+		}
+		if res.DenoVersion == nil {
+			search.asked[bin] = nil
+			for _, dir := range searchPath {
+				if p := filepath.Join(dir, "deno"); search.resolveUserExec(p) == bin {
+					res.DenoVersion, _ = search.versionOf("deno", p, childEnv)
+					break
+				}
+			}
 		}
 	}
 

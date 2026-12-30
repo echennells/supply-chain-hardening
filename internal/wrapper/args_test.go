@@ -67,7 +67,7 @@ func TestArguments(t *testing.T) {
 			in := strings.Fields(tt.in)
 			before := slices.Clone(in)
 			for _, intel := range []string{"sfw", "none"} {
-				p := Policy{Hours: 71, Intel: intel}
+				p := Policy{Hours: 71, Intel: intel, Deno: "2.9.2"}
 				got, proxy, err := p.arguments(tt.name, in, at)
 				if (err != nil) != (tt.want == "REFUSE") || (err == nil && !slices.Equal(got, strings.Fields(tt.want))) || proxy != (tt.sfw && intel == "sfw") || !slices.Equal(in, before) {
 					t.Fatalf("%s: %q proxy=%v err=%v, want %q", intel, got, proxy, err, tt.want)
@@ -171,6 +171,8 @@ func TestComposerNames(t *testing.T) {
 // Older versions refuse a flag that they do not know, and then do nothing.
 func TestOlderTools(t *testing.T) {
 	for _, tt := range []struct{ tool, version, in, want string }{
+		{"deno", "", "run a.ts", "run a.ts"},
+		{"deno", "", "x tool", "REFUSE"},
 		{"deno", "2.4.4", "run a.ts", "run a.ts"},
 		{"deno", "2.4.4", "a.ts", "a.ts"},
 		{"deno", "2.5.5", "run a.ts", "run --minimum-dependency-age=P2D a.ts"},
@@ -193,13 +195,13 @@ func TestOlderTools(t *testing.T) {
 	}
 	at := around(t, "/home/u", nil)
 	at.npmrcDays = 30
-	if got, _, _ := (Policy{Hours: 48, Intel: "none"}).arguments("deno", []string{"run", "a.ts"}, at); !slices.Contains(got, "--minimum-dependency-age=P30D") {
+	if got, _, _ := (Policy{Hours: 48, Intel: "none", Deno: "2.9.2"}).arguments("deno", []string{"run", "a.ts"}, at); !slices.Contains(got, "--minimum-dependency-age=P30D") {
 		t.Errorf("the longer wait of ~/.npmrc is lost: %q", got)
 	}
 	for _, tt := range []struct {
 		tool, made, now string
 		fits            bool
-	}{{"deno", "2.5.5", "2.8.2", true}, {"deno", "2.5.5", "2.8.3", false}, {"deno", "", "2.9.0", true}, {"deno", "", "2.4.0", false}, {"composer", "2.1.0", "2.2.0", false}, {"composer", "2.3.0", "2.11.0", true}, {"bun", "", "1.0.0", true}} {
+	}{{"deno", "2.5.5", "2.8.2", true}, {"deno", "2.5.5", "2.8.3", false}, {"deno", "", "2.9.0", false}, {"deno", "", "2.4.0", true}, {"composer", "2.1.0", "2.2.0", false}, {"composer", "2.3.0", "2.11.0", true}, {"bun", "", "1.0.0", true}} {
 		if Fits(tt.tool, tt.made, policy.MustVersion(tt.now)) != tt.fits {
 			t.Errorf("Fits(%q, %q, %q) is not %t", tt.tool, tt.made, tt.now, tt.fits)
 		}
