@@ -11,6 +11,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/sources"
 )
 
 // span is the versions from lo on and before hi; hi nil: no end.
@@ -101,12 +102,8 @@ func pnpmRange(text string) (out []span, ok bool) {
 	return out, len(out) > 0
 }
 
-// The names under which pnpm takes a package.json, the first one in a folder, and
-// the version that one of the other two names.
-var (
-	pnpmManifests = []string{"package.json", "package.json5", "package.yaml"}
-	pnpmNamedRe   = regexp.MustCompile(`["']?packageManager["']?[ \t]*:[ \t]*["']?pnpm@([^"'\s,}]+)`)
-)
+// The names under which pnpm takes a package.json, the first one in a folder.
+var pnpmManifests = []string{"package.json", "package.json5", "package.yaml"}
 
 // pnpmAsked is what the project of the working directory asks for as its pnpm,
 // "" for nothing, and the package.json that says so, as a pnpm host finds it
@@ -147,16 +144,17 @@ func (c *runCtx) pnpmAsked(host policy.Version) (text, file string, err error) {
 	if err != nil {
 		return "", near, err
 	}
-	if !strings.HasSuffix(near, ".json") { // read as text
-		if m := pnpmNamedRe.FindSubmatch(data); m != nil {
-			return string(m[1]), near, nil
-		}
-		if strings.Contains(string(data), "devEngines") && strings.Contains(string(data), "pnpm") {
+	if !strings.HasSuffix(near, ".json") {
+		body, err := sources.AsJSON(near, data)
+		if err != nil && strings.Contains(string(data), "packageManager") {
 			return "", near, probe.ErrNotRead
 		}
-		return "", "", nil
+		data = body
 	}
 	pm, raw := projectTool(data)
+	if pm == "?" { // a YAML text over several lines
+		return "", near, probe.ErrNotRead
+	}
 	if !host.Less(policy.MustVersion("11.0.0")) {
 		var all []map[string]any
 		if json.Unmarshal(raw, &all) != nil {

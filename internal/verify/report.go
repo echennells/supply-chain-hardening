@@ -332,9 +332,15 @@ func FormatJSON(w io.Writer, r Report) error {
 }
 
 // again is the command that repeats the recorded apply, againSystem that of the
-// whole machine, where the person has a record for their own files only.
-func (r Report) again() string       { return "sch apply" + r.options }
-func (r Report) againSystem() string { return "sch apply" + r.sysOptions }
+// whole machine. That one writes the person's own files too, so where these have a
+// record of their own, theirs comes after it.
+func (r Report) again() string { return "sch apply" + r.options }
+func (r Report) againSystem() string {
+	if r.sysOptions == r.options {
+		return r.again()
+	}
+	return "sch apply" + r.sysOptions + ", and then " + r.again()
+}
 
 // FormatTable prints the scannable table and footer matching docs/verify.md.
 func FormatTable(w io.Writer, r Report, opts FormatOptions) {

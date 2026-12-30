@@ -389,27 +389,32 @@ func (c *runCtx) loadRecords() {
 
 // setAdvice keeps the options for the advice to apply again.
 func (c *runCtx) setAdvice() {
+	c.report.options = c.applyOptions(c.intent, c.homeOnly, c.wantHours, c.wantNoSource)
+	c.report.sysOptions = c.report.options
 	// A person's record for their own files beside that of the system: the advice
 	// about their files must not change the machine, nor that about the machine
-	// take over what they chose for themselves.
-	c.report.options = c.applyOptions(c.intent, c.homeOnly, c.wantHours)
-	c.report.sysOptions = c.report.options
-	if in := c.userRec.Intent; c.hasUserRec && in != nil && in.HomeOnly && !c.homeOnly {
-		c.report.options = c.applyOptions(c.intent, true, c.wantHours)
-		if sys := c.sysRec.Intent; c.hasSysRec && sys != nil {
-			hours := c.wantHours
-			if c.opts.ReleaseAgeHours == 0 && policy.CheckHours(sys.ReleaseAgeHours) == nil && sys.ReleaseAgeHours > 0 {
-				hours = sys.ReleaseAgeHours
-			}
-			c.report.sysOptions = c.applyOptions(sys, false, hours)
+	// take over what they chose for themselves. Each comes from its own record.
+	own, sys := c.userRec.Intent, c.sysRec.Intent
+	if !c.hasUserRec || own == nil || !own.HomeOnly || c.homeOnly {
+		return
+	}
+	options := func(in *root.Intent, homeOnly bool) string {
+		hours := c.wantHours
+		if c.opts.ReleaseAgeHours == 0 && in.ReleaseAgeHours > 0 && policy.CheckHours(in.ReleaseAgeHours) == nil {
+			hours = in.ReleaseAgeHours
 		}
+		return c.applyOptions(in, homeOnly, hours, in.BlockSourceBuilds || c.opts.blockSource)
+	}
+	c.report.options = options(own, true)
+	if c.hasSysRec && sys != nil {
+		c.report.sysOptions = options(sys, false)
 	}
 }
 
 // applyOptions are the options of the recorded apply, also of what was declined:
 // sch apply remembers none of them itself. Without them the advice to run it
 // again would shorten a longer wait, or change more than the person asked for.
-func (c *runCtx) applyOptions(in *root.Intent, homeOnly bool, hours int) (options string) {
+func (c *runCtx) applyOptions(in *root.Intent, homeOnly bool, hours int, noSource bool) (options string) {
 	recorded := in != nil
 	if !recorded {
 		in = &root.Intent{}
@@ -426,7 +431,7 @@ func (c *runCtx) applyOptions(in *root.Intent, homeOnly bool, hours int) (option
 	}
 	mine := c.userRec.Intent
 	if !c.hasUserRec || mine == nil {
-		mine = &root.Intent{Wrappers: true} // what this account declined is not known
+		mine = &root.Intent{} // what this account chose is not known
 	}
 	for _, o := range []struct {
 		on   bool
@@ -435,12 +440,12 @@ func (c *runCtx) applyOptions(in *root.Intent, homeOnly bool, hours int) (option
 		{homeOnly, " --home-only"},
 		{wait != "", wait},
 		{in.AgentHost && !homeOnly, " --agent-host"},
-		{in.AgentHost && !homeOnly && !in.Wrappers && !mine.Wrappers, " --wrappers=false"},
+		{in.AgentHost && !homeOnly && mine.WrappersDeclined, " --wrappers=false"},
 		{recorded && !in.EnvLayer && !homeOnly, " --env-layer=false"},
 		{!homeOnly, set("python-safe-path", in.PythonSafePath) + set("uv-exclude-newer-env", in.UVExcludeNewerEnv)},
 		{in.Podman && !homeOnly, " --podman"},
 		{in.PnpmBlockExoticSubdeps, " --pnpm-block-exotic-subdeps"},
-		{c.wantNoSource, " --block-source-builds"},
+		{noSource, " --block-source-builds"},
 		{in.FixedCutoff || mine.FixedCutoff, " --fixed-cutoff"},
 	} {
 		if o.on {

@@ -881,42 +881,11 @@ func (c *runCtx) checkBun() {
 	}
 }
 
-// bunAuto says that a project here switches --no-install off for bun run, ""
-// for none. MEASURED with Bun 1.1.44 to 1.5.0: with [install] auto in the
-// bunfig.toml of the folder, bun run fetches what is missing whatever flag stands
-// in front. bun FILE, bun x and bunx keep to the flag.
-func (c *runCtx) bunAuto() string {
-	if c.projects == nil || !strings.HasPrefix(c.projects.SearchFrom, "/") {
-		return ""
-	}
-	dir := filepath.Clean(c.projects.SearchFrom)
-	for range 64 {
-		file := filepath.Join(dir, "bunfig.toml")
-		data, err := probe.Content(c.opts.Resolver, file, maxProjectFile)
-		if err != nil {
-			return fmt.Sprintf("sch could not read %s, which can make bun run fetch missing packages", trust.Quote(file))
-		}
-		settings := readTableSettings(string(data), true, "install")
-		if auto := strings.Trim(settings["install.auto"], `"'`); settings == nil && strings.Contains(string(data), "auto") {
-			return fmt.Sprintf("sch does not follow %s, which can make bun run fetch missing packages", trust.Quote(file))
-		} else if auto != "" && auto != "disable" && auto != "false" {
-			return fmt.Sprintf("%s sets auto = %s under [install], so bun run fetches missing packages and runs them, and the wrapper cannot stop it. bun FILE, bun x and bunx stay blocked", trust.Quote(file), trust.Quote(auto))
-		}
-		if dir == "/" {
-			break
-		}
-		dir = filepath.Dir(dir)
-	}
-	return ""
-}
-
 // Runtime imports and bunx need their own checks even with an install age gate.
 func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 	bunxVirt, _, hasBunx := c.findTool("bunx")
-	advice := wrapperAdvice
-	if hasBun && c.wrapped["bun"] && c.bunAuto() != "" {
-		c.report.add(StatusGAP, EvidencePresent, "bun runtime auto-install blocked", c.bunAuto(), rowMeta{class: ClassConfig})
-	} else if hasBun && c.wrapped["bun"] {
+	advice := c.useWrappers()
+	if hasBun && c.wrapped["bun"] {
 		c.report.add(StatusOK, EvidenceStatic, "bun runtime auto-install blocked", "recorded bun wrapper injects --no-install on PATH; direct invocations and cached packages remain outside this check", rowMeta{})
 	} else if hasBun {
 		c.report.add(StatusGAP, EvidencePresent, "bun runtime auto-install blocked",

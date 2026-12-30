@@ -212,7 +212,7 @@ npm_keys() {
     [ "$status" -eq 0 ] || { echo "$host $text: rc=$status"; echo "$output"; return 1; }
     grep -qx "ignore-scripts=$want" "$PNPM_DIR/rc" || { echo "$host $file $text: expected $want"; cat "$PNPM_DIR/rc"; return 1; }
     if [ "$want" = true ] && [ "$host" != 9.15.9 ] && [[ "$text" == *[@^]9.* ]]; then
-      [[ "$output" == *"names pnpm 9."* ]] || { echo "$text: not said"; echo "$output"; return 1; }
+      [[ "$output" == *"names pnpm 9."* || "$output" == *"may name an older pnpm"* ]] || { echo "$text: not said"; echo "$output"; return 1; }
     fi
   done <<'EOF'
 10.34.10|package.json|{"packageManager": "pnpm@9.15.9"}|true
@@ -228,12 +228,17 @@ npm_keys() {
 10.34.10|package.json5|{name: 'a', packageManager: 'pnpm@9.15.9'}|true
 10.34.10|package.yaml|# packageManager: pnpm@9.15.9\npackageManager: "pnpm@10.28.0"\n|false
 12.31.0|package.yaml|devEngines:\n  packageManager:\n    name: pnpm\n    version: ^9.15.0\n|true
+10.34.10|package.yaml|devEngines:\n  packageManager: {name: pnpm, version: 10.34.10}\nversion: 1.0.0\n|false
+10.34.10|package.yaml|devEngines:\n  runtime: {name: node, version: 9.0.0}\nscripts: {x: pnpm run y}\n|false
+10.34.10|package.yaml|packageManager: \x26x pnpm@9.15.9\n|true
+10.34.10|package.json5|{description: 'fix # 1', packageManager: 'pnpm@9.15.9',}|true
+10.34.10|package.json5|{name: 'a', // packageManager: 'pnpm@9.15.9'\n}|false
 12.31.0|package.json|{"packageManager": "pnpm@10.34.10"}|false
 12.31.0|package.json|{"devEngines": {"packageManager": [{"name": "pnpm", "version": "^9.15.0"}]}}|true
 12.31.0|package.json|{"packageManager": "pnpm@11.29.1"}|true
 9.15.9|package.json|{"packageManager": "pnpm@10.34.10"}|true
 EOF
-  [ "$n" -eq 17 ]
+  [ "$n" -eq 22 ]
 }
 
 # sudo_npm: npm 12.2.3 is that of the job and 10.9.9 the one that sudo starts. As the

@@ -2,7 +2,6 @@ package wrapper
 
 import (
 	"errors"
-	filepath "path"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,10 +54,13 @@ func (p Policy) arguments(name string, args []string, at place) ([]string, bool,
 			return args, false, nil
 		case "x":
 			return insert(args, i+1, "--no-install"), false, nil
-		case "run":
-			if file, ok := at.look(filepath.Join(at.work, "bunfig.toml")); ok && bunFetches.Match(file.Head) {
-				at.say("bunfig.toml here sets auto under [install]. With that bun run fetches packages that are missing, and no flag stops it")
-			}
+		}
+		// "bun run" reads the bunfig.toml of the folder after the flags, and auto under
+		// [install] there switched --no-install off again. With -c, which without a
+		// value stands for the same file, it reads it first, and the flag holds
+		// (MEASURED, Bun 1.0.0 to 1.5.0). Keep equal to the wrapper in action/harden.sh.
+		if slices.Contains(args, "run") {
+			return slices.Concat([]string{"--no-install", "-c"}, args), false, nil
 		}
 		return insert(args, 0, "--no-install"), false, nil
 	case "bunx":

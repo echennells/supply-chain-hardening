@@ -480,8 +480,8 @@ More about single tools:
   `node_modules` folder. That package does not wait, and `auto = "disable"` in
   `~/.bunfig.toml` does not stop it (Bun 1.2.23 and 1.4.5). Put `auto = "disable"`
   under `[install]` into the `bunfig.toml` of the project, or use
-  `bun --no-install run FILE`. That flag does nothing in a project whose `bunfig.toml`
-  sets `auto` to something else (MEASURED, Bun 1.1.44 to 1.5.0).
+  `bun --no-install -c run FILE`. Without `-c` a project whose `bunfig.toml` sets
+  `auto` to something else gets the downloads back (MEASURED, Bun 1.0.36 to 1.5.0).
 
 Two tools have more protections, which sch does not switch on:
 
@@ -2591,7 +2591,8 @@ npm 12 takes it out.
   2E-zshenv-followup2-1). `sch verify` asks the host's pnpm, so it reads
   `packageManager` and `devEngines` in that checkout and shows a WEAK for a
   pnpm before 10.26 (decision 83), and for an npm before 12 where Corepack
-  starts npm. For pnpm it also reads `package.json5` and `package.yaml`. Whether sch should turn off pnpm's
+  starts npm. For pnpm it also reads `package.json5` and `package.yaml`, and shows a
+  WEAK for one of these that has `packageManager` in a form sch does not read. Whether sch should turn off pnpm's
   version switching on the host (`manage-package-manager-versions`), which
   trades a repository's chosen pnpm for the host's gate, is a DECISION FOR
   ERIC.

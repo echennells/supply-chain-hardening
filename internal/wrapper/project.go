@@ -133,10 +133,6 @@ func (p place) cargoLock(args []string) (found, stale bool) {
 	return lockIn(own, changed)
 }
 
-// bunFetches: a project's bunfig.toml with this line makes `bun run` fetch what is
-// missing, whatever flag stands in front (MEASURED, Bun 1.1.44 to 1.5.0).
-var bunFetches = regexp.MustCompile(`(?m)^[ \t]*(?:install[ \t]*\.[ \t]*)?["']?auto["']?[ \t]*=[ \t]*(?:["'](?:auto|fallback|force)["']|true)`)
-
 // Every built-in command and alias of Composer 2.1.14 to 2.11.2, each with the
 // command it stands for. Keep it equal to the list in action/harden.sh.
 var composerBuiltins = func() map[string]string {

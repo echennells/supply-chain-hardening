@@ -20,8 +20,10 @@ func TestArguments(t *testing.T) {
 		name, in, want string
 		sfw            bool
 	}{
-		{"bun", "run file.ts", "--no-install run file.ts", false},
-		{"bun", "--cwd install run x", "--no-install --cwd install run x", false},
+		{"bun", "run file.ts", "--no-install -c run file.ts", false},
+		{"bun", "--silent run file.ts -c=x", "--no-install -c --silent run file.ts -c=x", false},
+		{"bun", "file.ts", "--no-install file.ts", false},
+		{"bun", "--cwd install run x", "--no-install -c --cwd install run x", false},
 		{"bun", "-- install", "--no-install -- install", false},
 		{"bun", "--cwd . add foo", "--cwd . add foo", false},
 		{"bun", "x foo", "x --no-install foo", false},
@@ -156,22 +158,6 @@ func TestCargoLock(t *testing.T) {
 	if got, _, _ := (Policy{Hours: 48, Intel: "none"}).arguments("cargo", []string{"build"}, at); !slices.Contains(got, "--locked") ||
 		runtime.GOOS != "windows" && !strings.Contains(said, "cargo update --workspace") { // sch reads no times there, and has no wrappers
 		t.Errorf("a newer Cargo.toml: %q, said %q", got, said)
-	}
-}
-
-// A project's bunfig.toml can switch the flag off for bun run, and for nothing else.
-func TestBunFetches(t *testing.T) {
-	for text, want := range map[string]int{
-		"": 0, "[install]\nauto = \"disable\"\n": 0, "[install]\nauto = false\n": 0, "[install]\n# auto = \"auto\"\n": 0, "[install]\nregistry = \"x\"\n": 0,
-		"[install]\nauto = \"auto\"\n": 1, "[install]\n  auto='fallback' # x\n": 1, "install.auto = \"force\"\n": 1, "[install]\nauto = true\n": 1,
-	} {
-		for in, lines := range map[string]int{"run a.ts": want, "a.ts": 0, "add x": 0} {
-			at, said := around(t, "/home/u/app", map[string]string{"/home/u/app/bunfig.toml": text}), 0
-			at.say = func(string) { said++ }
-			if got, _, err := (Policy{Hours: 48, Intel: "none"}).arguments("bun", strings.Fields(in), at); err != nil || said != lines {
-				t.Errorf("%q: bun %s: %q %v, %d lines, want %d", text, in, got, err, said, lines)
-			}
-		}
 	}
 }
 

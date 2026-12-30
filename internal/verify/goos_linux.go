@@ -18,5 +18,5 @@ const composerSkipNeeds = "needs login shell env layer" + orWrapper
 
 const (
 	orWrapper     = " or the wrapper of sch apply --agent-host"
-	wrapperAdvice = "Use sch apply --wrappers and activate the private PATH directory."
+	wrapperAdvice = "Use COMMAND and activate the private PATH directory."
 )

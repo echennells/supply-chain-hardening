@@ -236,9 +236,23 @@ func (c *runCtx) checkWrapperRows() {
 	}
 }
 
+// againWithWrappers repeats the recorded apply and refreshes the wrappers, which
+// only --wrappers or --agent-host does.
+func (c *runCtx) againWithWrappers() string {
+	s := strings.Replace(c.report.again(), " --wrappers=false", "", 1)
+	if !strings.Contains(s, " --agent-host") {
+		s += " --wrappers"
+	}
+	return s
+}
+
+func (c *runCtx) useWrappers() string {
+	return strings.Replace(wrapperAdvice, "COMMAND", c.againWithWrappers(), 1)
+}
+
 // wrapperWeak is what keeps an active wrapper from doing all it is there for.
 func (c *runCtx) wrapperWeak(name string) string {
-	const again = ". Run sch apply --wrappers again"
+	again := ". Run " + c.againWithWrappers() + " again"
 	made, now := c.wrapperPolicy.Deno, c.denoVer
 	if name == "composer" {
 		made, now = c.wrapperPolicy.Composer, c.composerVer
@@ -246,8 +260,6 @@ func (c *runCtx) wrapperWeak(name string) string {
 	switch {
 	case c.wrapperOld[name]:
 		return "it is a copy of another build of sch" + again
-	case name == "bun" && c.bunAuto() != "":
-		return c.bunAuto()
 	case name == "bunx" && !wrapper.BunxTakesFlag(c.bunVer):
 		return "bunx before 1.1.44 ignores --no-install, and sch found no newer version"
 	case name == "deno" && now == nil:

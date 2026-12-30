@@ -206,6 +206,12 @@ func TestD83_ProjectAsksForAnOlderPnpm(t *testing.T) {
 		{name: "package.json5", files: map[string]string{"/work/ws/package.json5": "{name: 'a', packageManager: 'pnpm@9.15.9'}"}, scripts: "10 11 12", wait: "10 11 12"},
 		{name: "package.yaml with a new one", files: map[string]string{"/work/ws/package.yaml": "packageManager: pnpm@10.34.10\n"}},
 		{name: "package.yaml beside package.json", files: and(one(`{"name":"a"}`), "/work/ws/package.yaml", "packageManager: pnpm@9.15.9\n")},
+		{name: "package.yaml, a line that is a comment", files: map[string]string{"/work/ws/package.yaml": "name: a\n# packageManager: pnpm@9.15.9\npackageManager: pnpm@10.34.10\n"}},
+		{name: "package.json5, a comment", files: map[string]string{"/work/ws/package.json5": "{name: 'a', // packageManager: 'pnpm@9.15.9'\n}"}},
+		{name: "package.yaml with another engine", files: map[string]string{"/work/ws/package.yaml": "devEngines:\n  runtime: {name: node, version: 9.15.9}\nscripts:\n  x: pnpm run y\n"}},
+		{name: "package.yaml, both", files: map[string]string{"/work/ws/package.yaml": "packageManager: pnpm@10.34.10\ndevEngines:\n  runtime: {name: node, version: 22}\n  packageManager:\n    name: pnpm\n    version: 9.15.9\nversion: 1.0.0\n"}, scripts: "11 12", wait: "11 12"},
+		{name: "package.json5, a number sign in a text", files: map[string]string{"/work/ws/package.json5": "{description: 'fix # 1', packageManager: 'pnpm@9.15.9',}"}, scripts: "10 11 12", wait: "10 11 12"},
+		{name: "a form that is not read, with nothing about pnpm", files: map[string]string{"/work/ws/package.yaml": "name: &x a\nother: *x\n"}},
 		{name: "no project"},
 		{name: "this pnpm or newer", files: dev(">=10")},
 		{name: "any", files: dev("*")},
@@ -231,9 +237,11 @@ func TestD83_ProjectAsksForAnOlderPnpm(t *testing.T) {
 	if r := findRow(t, rep, scripts); !strings.Contains(r.Detail, "sch could not read /work/ws/package.json") {
 		t.Errorf("too long: %+v", r)
 	}
-	rep = run(p12, map[string]string{"/work/ws/package.yaml": "devEngines:\n  packageManager: {name: pnpm, version: 9.15.9}\n"}, nil, nil)
-	if r := findRow(t, rep, scripts); r.Status == StatusOK || !strings.Contains(r.Detail, "sch could not read /work/ws/package.yaml") {
-		t.Errorf("devEngines in YAML: %+v", r)
+	for _, text := range []string{"packageManager: &x pnpm@9.15.9\n", "packageManager: >-\n  pnpm@9.15.9\n"} {
+		rep = run(p12, map[string]string{"/work/ws/package.yaml": text}, nil, nil)
+		if r := findRow(t, rep, scripts); r.Status == StatusOK || !strings.Contains(r.Detail, "sch could not read /work/ws/package.yaml") {
+			t.Errorf("%q: %+v", text, r)
+		}
 	}
 }
 

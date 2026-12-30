@@ -572,6 +572,7 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *
 		PythonSafePath:         f.opts.PythonSafePath,
 		UVExcludeNewerEnv:      f.opts.UVExcludeNewerEnv,
 		Wrappers:               planned || rec.Files[policyPath].SHA256 != "",
+		WrappersDeclined:       f.noWrappers,
 		HomeOnly:               f.homeOnly,
 		PnpmBlockExoticSubdeps: f.pnpmRCBlockExoticSubdeps,
 		BlockSourceBuilds:      f.opts.BlockSourceBuilds,

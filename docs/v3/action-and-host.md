@@ -49,10 +49,10 @@ One exception: npm's variables are set in CI too, although they outrank the proj
 ### Install scripts: approved by name, in both
 
 npm 12, pnpm 10 and later, and Bun run the install script of a dependency only if the
-project approves that package in a file that it commits. Bun has a list of its own on
-top of that. `ignore-scripts=true` on top
-of that turns the approvals off as well. So both products leave the decision to those
-lists, and keep the full block for a tool without one.
+project approves that package in a file that it commits. Bun uses a list of its own in a
+project that has none. `ignore-scripts=true` turns the approvals off as well. So both
+products leave the decision to those lists, and keep the full block for a tool without
+one.
 
 They differ in which tools they look at:
 
@@ -60,7 +60,7 @@ They differ in which tools they look at:
 |---|---|---|
 | npm | Every npm that the account can start. One before 12 keeps the block for all. | The npm that the job starts. A runner has an older npm behind the one of `setup-node`, which would keep the block for ever. |
 | pnpm | From 10.26. Before that pnpm ran the `prepare` script of a package from Git without asking (CVE-2025-69264). | The same. |
-| pnpm's `rc` file | Says `ignore-scripts=false` for every pnpm with a list. | Says so only for pnpm 10.26 to 10.x, and not if a `package.json`, `package.json5` or `package.yaml` of the checkout names an older pnpm, which pnpm then starts. pnpm 11 and later do not read this file, so the block in it is for such an older one. |
+| pnpm's `rc` file | Says `ignore-scripts=false` for every pnpm with a list. | Says so only for pnpm 10.26 to 10.x, and not if a `package.json`, `package.json5` or `package.yaml` of the checkout names an older pnpm, which pnpm then starts, or may name one in a form that the script does not read. pnpm 11 and later do not read this file, so the block in it is for such an older one. |
 | `~/.npmrc` | Says `ignore-scripts=false` when the block goes. | Leaves the line out. pnpm 10 reads this file as well, and `false` here outranks `true` in pnpm's own `rc`. |
 
 In a job with npm 11 or older, npm's block stays. pnpm 10 and Bun read npm's settings
@@ -88,7 +88,6 @@ protections. So look for these lines when you review a change that somebody sent
 | `pnpm-workspace.yaml`, `package.json` | `allowBuilds`, `onlyBuiltDependencies` | pnpm runs the install scripts of the packages in it. | no |
 | `package.json` | `packageManager`, `devEngines` | pnpm starts the version that is named there, also an old one. | an old one that nothing blocks |
 | `package.json` | `trustedDependencies` | Bun runs the install scripts of the packages in it. | no |
-| `bunfig.toml` | `auto` under `[install]`, unless it is `disable` | `bun run` fetches packages that are missing, in spite of the wrapper. | yes |
 | `pnpm-workspace.yaml` | `minimumReleaseAge` | pnpm waits for a shorter time, or not at all. | yes |
 | `requirements.txt` | `--no-binary :all:`, `--no-binary NAME` | pip and uv build packages from source, which runs their `setup.py`. | no |
 
