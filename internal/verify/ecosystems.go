@@ -191,7 +191,7 @@ func (c *runCtx) checkNpm() {
 			"npm reports ignore-scripts=true", rowMeta{})
 	case hasIgnore && !ignoreScripts:
 		c.report.add(StatusGAP, EvidenceParsed, "npm lifecycle scripts blocked",
-			"npm reports ignore-scripts=false; "+c.npmFix("npm_config_ignore_scripts", "re-run sch apply or check higher-precedence npmrc/env overrides"),
+			"npm reports ignore-scripts=false; "+c.npmFix("npm_config_ignore_scripts", "re-run "+c.report.again()+" or check higher-precedence npmrc/env overrides"),
 			rowMeta{class: ClassConfig})
 	default:
 		c.report.add(StatusGAP, EvidenceParsed, "npm lifecycle scripts blocked",
@@ -297,7 +297,7 @@ func (c *runCtx) checkNpm() {
 				fmt.Sprintf("npm %s user wait of %d day(s) is below the required %d", verStr, userDays, wantDays), rowMeta{class: ClassConfig})
 		} else if !hasDays || days < float64(wantDays) {
 			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
-				fmt.Sprintf("npm %s reports min-release-age below required %d day(s) (%dh window); %s", verStr, wantDays, c.wantHours, c.npmFix("npm_config_min_release_age", "re-run sch apply")),
+				fmt.Sprintf("npm %s reports min-release-age below required %d day(s) (%dh window); %s", verStr, wantDays, c.wantHours, c.npmFix("npm_config_min_release_age", "re-run "+c.report.again())),
 				rowMeta{class: ClassConfig})
 		} else if !beforeChecked {
 			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate",
@@ -1877,7 +1877,7 @@ func (c *runCtx) checkGo() {
 			}
 		}
 		if len(set) == 0 {
-			return "re-run sch apply"
+			return "re-run " + c.report.again()
 		}
 		return fmt.Sprintf("%s sets %s there; sch apply keeps a value set in that file (decision 39), so change it there", trust.Quote(envFile), strings.Join(set, ", "))
 	}
@@ -2181,7 +2181,7 @@ func (c *runCtx) gradeComposerSettings(ver policy.Version, fileSettings composer
 				rowMeta{class: ClassConfig})
 		case sec < wantSec:
 			c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
-				fmt.Sprintf("composer %s has policy.cooldown.period=%s from %s, below declared %ds (%dh); re-run sch apply", verStr, secShown, cpsrc, wantSec, c.wantHours),
+				fmt.Sprintf("composer %s has policy.cooldown.period=%s from %s, below declared %ds (%dh); re-run %s", verStr, secShown, cpsrc, wantSec, c.wantHours, c.report.again()),
 				rowMeta{class: ClassConfig})
 		case ignCount > 0:
 			c.report.add(StatusWEAK, EvidenceStatic, "composer publish-age gate",
@@ -2918,7 +2918,8 @@ func parsePosFloat(s string) (float64, error) {
 	return f, nil
 }
 
-func parseYAMLKeyVal(body, key string) string {
+// parseYAMLKeyVal: of a key that stands twice, Bundler takes the last one.
+func parseYAMLKeyVal(body, key string) (val string) {
 	for _, line := range strings.Split(body, "\n") {
 		t := strings.TrimSpace(line)
 		if t == "" || t[0] == '#' || t == "---" {
@@ -2928,9 +2929,9 @@ func parseYAMLKeyVal(body, key string) string {
 		if !ok || strings.TrimSpace(k) != key {
 			continue
 		}
-		return strings.Trim(strings.TrimSpace(v), `"'`)
+		val = strings.Trim(strings.TrimSpace(v), `"'`)
 	}
-	return ""
+	return val
 }
 
 func parseIniSectionVal(body, section, key string) string {
@@ -2948,9 +2949,9 @@ func parseIniSectionVal(body, section, key string) string {
 		if cur != strings.ToLower(section) {
 			continue
 		}
-		k, v, ok := strings.Cut(t, "=")
-		if ok && strings.EqualFold(strings.TrimSpace(k), key) {
-			val = strings.TrimSpace(v)
+		at := strings.IndexAny(t, "=:")
+		if at > 0 && strings.EqualFold(strings.TrimSpace(t[:at]), key) {
+			val = strings.TrimSpace(t[at+1:])
 		}
 	}
 	return val

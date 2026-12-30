@@ -61,8 +61,13 @@ well:
 RUN sch apply                  # as root: /etc, the env layer and the files in /root
 USER node
 RUN sch apply --home-only      # as the user that the image runs as
-RUN sch verify --fail-on=config
+RUN . /etc/profile.d/supply-chain-hardening.sh && sch verify --fail-on=config
 ```
+
+The last line loads the env layer first, because `RUN` starts a shell that does not.
+Without it `sch verify` reports the missing variables as a GAP and the build stops
+(MEASURED in debian:13). The same is true of the containers made from the image:
+[load it with an entrypoint](#load-the-env-layer-with-an-entrypoint).
 
 - **Run it as each user that installs packages.** `sch apply` as root protects root, and
   every account only where a tool reads a file in `/etc`: pip, uv, and the npm of Debian

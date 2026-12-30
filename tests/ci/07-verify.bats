@@ -452,6 +452,17 @@ SHIM
   chmod +x "${TEST_BIN}/date"
 }
 
+@test "uv: a wait of 48 hours alone is a config in effect" {
+  stub_bin uv 'case "$*" in
+  --version*|-V*) echo "uv 0.13.9" ;;
+  "pip list --show-settings") printf "%s\n" "PipSettings {" "    no_build: None," "    exclude_newer: ExcludeNewer {" "        global: Some(" "            Relative(" "                ExcludeNewerSpan(" "                    48h," "                )," "            )," "        )," "    }," "}" ;;
+  *) echo /tmp ;;
+esac'
+  run verify_sourced --emit=plain
+  [[ "$output" == *"OK     FUNCTIONAL  uv config in effect"* ]]
+  [[ "$output" == *"GAP    PARSED      uv sdist builds blocked"* ]]
+}
+
 @test "uv age gate: a cutoff weeks old reads as a freeze, not as OK" {
   uv_reporting 2026-01-01T00:00:00Z
   harden ECOSYSTEMS=uv -- --emit=plain >/dev/null

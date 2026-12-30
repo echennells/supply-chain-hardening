@@ -5264,8 +5264,10 @@ use_cooldown() {
 }
 
 subcmd=""
+subat=0 # its place: the value of an option can be the same word
 skip_value=0
 for arg in "$@"; do
+  subat=$((subat + 1))
   if [ "$skip_value" = "1" ]; then skip_value=0; continue; fi
   case "$arg" in
     +*) ;;                                             # rustup toolchain override
@@ -5319,15 +5321,7 @@ locked_note() {
 # `cargo run -- prog` would otherwise hand the flag to prog.
 exec_with() {
   local extra="$1"; shift
-  local -a out=()
-  local inserted=0 a
-  for a in "$@"; do
-    out+=("$a")
-    if [ "$inserted" = "0" ] && [ "$a" = "$subcmd" ]; then
-      out+=("$extra"); inserted=1
-    fi
-  done
-  run_real "${out[@]}"
+  run_real "${@:1:subat}" "$extra" "${@:subat+1}"
 }
 
 # Replace the subcommand token IN PLACE. Order matters: rustup requires
@@ -5336,16 +5330,7 @@ exec_with() {
 # rejects.
 exec_sub() {
   local b="$1" c="$2"; shift 2
-  local -a out=()
-  local done_sub=0 a
-  for a in "$@"; do
-    if [ "$done_sub" = "0" ] && [ "$a" = "$subcmd" ]; then
-      out+=("$b" "$c"); done_sub=1
-    else
-      out+=("$a")
-    fi
-  done
-  run_real "${out[@]}"
+  run_real "${@:1:subat-1}" "$b" "$c" "${@:subat+1}"
 }
 
 # Occupy cargo-cooldown's TOP precedence level (environment) with this run's
@@ -5861,8 +5846,10 @@ if [ -z "$REAL_DENO" ] || [ ! -x "$REAL_DENO" ] || [ "$REAL_DENO" = "__WRAPPER_P
 fi
 
 subcmd=""
+subat=0 # its place: the value of an option can be the same word
 skip_value=0
 for arg in "$@"; do
+  subat=$((subat + 1))
   # Skip the VALUE of a value-taking global flag before the subcommand, or the
   # scan reads that value as the subcommand and misses the gate. MEASURED on
   # deno 2.9.8: `deno --log-level debug run app.ts` (and `-L debug`) are accepted
@@ -5905,15 +5892,7 @@ deno_ver_ge() { # <x.y.z>: is the real deno at least this version?
 
 # exec the real deno with EXTRA[@] placed directly after the subcommand.
 exec_with_extra() {
-  local new_args=() inserted=0 arg
-  for arg in "$@"; do
-    new_args+=("$arg")
-    if [ "$inserted" = "0" ] && [ "$arg" = "$subcmd" ]; then
-      new_args+=("${EXTRA[@]}")
-      inserted=1
-    fi
-  done
-  exec "$REAL_DENO" "${new_args[@]}"
+  exec "$REAL_DENO" "${@:1:subat}" "${EXTRA[@]}" "${@:subat+1}"
 }
 
 case "$subcmd" in
@@ -5921,7 +5900,7 @@ case "$subcmd" in
     EXTRA=("--minimum-dependency-age=__MIN_AGE__")
     exec_with_extra "$@"
     ;;
-  info)
+  info|outdated|update)
     # `deno info` accepts the flag only from 2.8.3. MEASURED on 2.8.2: "error:
     # unexpected argument '--minimum-dependency-age' found", so injecting it
     # unconditionally broke `deno info` outright on older deno.
@@ -6651,7 +6630,7 @@ EOF
   npx_target="$real_npx"
   # Before the re-wrap too, and not only before the first wrap: an npx wrapper an
   # earlier run as root left is not this account's to rewrite.
-  require_privilege npx "$npx_target" || { end_section; return 0; }
+  require_privilege npm "$npx_target" PARTIAL "npx goes through no wrapper: @WHY@." || { end_section; return 0; }
   if is_our_wrapper "$real_npx"; then
     if [[ -x "${real_npx}-real" ]]; then
       real_npx="${real_npx}-real"

@@ -285,6 +285,13 @@ lockdir() { mkdir -p "$BATS_TEST_TMPDIR/proj/sub"; touch "$BATS_TEST_TMPDIR/proj
   [[ "$output" == *"ARGS=[--color always build --locked]"* ]]
 }
 
+@test "cargo: a value that is the same word as the subcommand" {
+  stub_bin cargo
+  harden ECOSYSTEMS=cargo -- --emit=plain >/dev/null
+  run bash -c "cd '$(lockdir)' && '$TEST_BIN/cargo' -C build build --release"
+  [[ "$output" == *"ARGS=[-C build build --locked --release]"* ]]
+}
+
 @test "cargo: a rustup toolchain override keeps its required first position" {
   stub_bin cargo
   harden ECOSYSTEMS=cargo -- --emit=plain >/dev/null
@@ -827,6 +834,13 @@ cargo_sfw_stubs() {
   [[ "$output" == *"--minimum-dependency-age=P2D"* ]]
 }
 
+@test "deno: a value that is the same word as the subcommand" {
+  deno_stub_version 2.9.10
+  harden ECOSYSTEMS=deno -- --emit=plain >/dev/null
+  run "$TEST_BIN/deno" -L info info mod.ts
+  [[ "$output" == *"ARGS=[-L info info --minimum-dependency-age=P2D mod.ts]"* ]]
+}
+
 @test "deno: the flag lands after the subcommand, not after the script" {
   # Everything after the script path belongs to the script.
   stub_bin deno
@@ -894,10 +908,16 @@ deno_stub_version() { # a deno stub that reports the given version
   harden ECOSYSTEMS=deno -- --emit=plain >/dev/null
   run "$TEST_BIN/deno" info npm:is-number
   [[ "$output" == *"ARGS=[info npm:is-number]"* ]]
+  run "$TEST_BIN/deno" outdated --update
+  [[ "$output" == *"ARGS=[outdated --update]"* ]]
   deno_stub_version 2.8.3
   harden ECOSYSTEMS=deno -- --emit=plain >/dev/null
   run "$TEST_BIN/deno" info npm:is-number
   [[ "$output" == *"ARGS=[info --minimum-dependency-age=P2D npm:is-number]"* ]]
+  run "$TEST_BIN/deno" outdated --update
+  [[ "$output" == *"ARGS=[outdated --minimum-dependency-age=P2D --update]"* ]]
+  run "$TEST_BIN/deno" update
+  [[ "$output" == *"ARGS=[update --minimum-dependency-age=P2D]"* ]]
 }
 
 @test "deno: x runs with --ignore-scripts on 2.9.3+ and is refused below" {

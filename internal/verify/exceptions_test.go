@@ -38,15 +38,18 @@ func TestFileOtherRegistry(t *testing.T) {
 
 func TestUVExempts(t *testing.T) {
 	for body, want := range map[string]bool{
-		"exclude-newer = '2 days'\n":                                                    false,
-		"exclude-newer-package = { demo = false }\n":                                    true,
-		"exclude-newer-package = {}\n":                                                  false,
-		"[exclude-newer-package]\ndemo = '2100-01-01'\n":                                true,
-		"exclude-newer-package.demo = false\n":                                          true,
-		"# exclude-newer-package = { demo = false }\n":                                  false,
-		"[[index]]\nurl = 'https://example.invalid'\nexclude-newer = false\n":           true,
-		"[[index]]\nurl = 'https://example.invalid'\n[pip]\nexclude-newer = '2 days'\n": false,
-		"index = [{url = 'https://example.invalid', exclude-newer = false}]\n":          true,
+		"exclude-newer = '2 days'\n":                                                      false,
+		"exclude-newer-package = { demo = false }\n":                                      true,
+		"exclude-newer-package = {}\n":                                                    false,
+		"[exclude-newer-package]\ndemo = '2100-01-01'\n":                                  true,
+		"exclude-newer-package.demo = false\n":                                            true,
+		"# exclude-newer-package = { demo = false }\n":                                    false,
+		"[[index]]\nurl = 'https://example.invalid'\nexclude-newer = false\n":             true,
+		"[[index]]\nurl = 'https://example.invalid'\n[pip]\nexclude-newer = '2 days'\n":   false,
+		"index = [{url = 'https://example.invalid', exclude-newer = false}]\n":            true,
+		"index = [\n  {url = 'https://example.invalid',\n   exclude-newer = false},\n]\n": true,
+		"index = [\n  {url = 'https://example.invalid'},\n]\nexclude-newer = '2 days'\n":  false,
+		"[[ index ]]\nurl = 'https://example.invalid'\nexclude-newer = false\n":           true,
 	} {
 		if got := uvExempts(body); got != want {
 			t.Errorf("%q: %v", body, got)

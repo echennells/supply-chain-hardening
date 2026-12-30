@@ -1,0 +1,9 @@
+name: where
+description: where the folder of an action is, in a job with a container
+runs:
+  using: composite
+  steps:
+    - shell: sh
+      run: |
+        echo "expression: ${{ github.action_path }}"; ls "${{ github.action_path }}" || echo "NOT THERE"
+        echo "variable:   $GITHUB_ACTION_PATH"; ls "$GITHUB_ACTION_PATH"

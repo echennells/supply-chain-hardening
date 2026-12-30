@@ -207,7 +207,9 @@ runs:
         # The script auto-detects GitHub from $GITHUB_ACTIONS; pinning it
         # here means a future runner change can't silently reroute emission.
         EMIT: github
-      run: ${{ github.action_path }}/harden.sh
+      # The variable, not the expression github.action_path: in a job with a
+      # container that one names the folder on the host (actions/runner#2185).
+      run: '"$GITHUB_ACTION_PATH/harden.sh"'
 
 branding:
   icon: 'package'

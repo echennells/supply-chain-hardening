@@ -2865,7 +2865,7 @@ if have uv; then
       # actionable without the verifier guessing a path.
       case "$uvmode" in
         ok)
-          if [ "$uvnb" = "All" ] || [ -n "$uvcut" ]; then
+          if [ "$uvnb" = "All" ] || [ -n "$uvcut" ] || [ -n "$uvspan" ]; then
             row OK FUNCTIONAL "uv config in effect" \
               "uv $uvver started and reports non-default settings, so a config uv reads is live"
           else
