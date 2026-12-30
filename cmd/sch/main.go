@@ -638,8 +638,8 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			}
 			written := vars.write(stopCtx())
 			userRs = append(userRs, written...)
-			_, changed, refused := report.Summary(written)
-			varsDone = vars != nil && (changed > 0 || refused == 0)
+			_, changed := countVariables(written, false)
+			varsDone = vars != nil && (changed > 0 || !report.AnyRefused(written))
 			if err := complete(); err != nil {
 				refuse(err)
 				return
