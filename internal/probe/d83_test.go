@@ -219,10 +219,11 @@ echo "${NPM_CONFIG_PREFIX:-}/etc/npmrc"`, "/home/u/g/etc/npmrc": "ignore-scripts
 // npm's older package of Deno is a script for Node, which sch does not start from
 // a folder that others can write to. The package says the version.
 func TestDenoVersion(t *testing.T) {
-	for want, tool := range map[string]string{
-		"2.9.10": `echo "deno 2.9.10 (stable, release, x86_64-unknown-linux-gnu)"`,
-		"2.5.6":  "exec no-node-here",
-		"":       "exit 1",
+	for tool, want := range map[string]string{
+		`echo "deno 2.9.10 (stable, release, x86_64-unknown-linux-gnu)"`: "2.9.10",
+		"exec no-node-here":     "2.5.6",
+		"#!/usr/bin/env node\n": "2.5.6",
+		"exit 1":                "",
 	} {
 		root := t.TempDir()
 		dir := filepath.Join(root, "home/u/lib/deno")
@@ -233,6 +234,11 @@ func TestDenoVersion(t *testing.T) {
 			t.Fatal(err)
 		}
 		writeFakeTool(t, dir, "bin.cjs", tool)
+		if strings.HasPrefix(tool, "#!") {
+			if err := os.WriteFile(filepath.Join(dir, "bin.cjs"), []byte(tool), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if want != "" {
 			if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"deno","version":"2.5.6"}`), 0o644); err != nil {
 				t.Fatal(err)

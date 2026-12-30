@@ -187,7 +187,7 @@ func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Resul
 			Reason:  "root options/templates cannot be rendered",
 		}}
 	}
-	if e.DryRun && len(steps) > 0 && e.lockHeld() {
+	if len(steps) > 0 && e.lockHeld() {
 		// S3C2R2-8: the check sch apply runs before the user half writes
 		// (sudo sch root-apply --dry-run). Passing it while another run
 		// holds the lock would let the user half write and root then refuse

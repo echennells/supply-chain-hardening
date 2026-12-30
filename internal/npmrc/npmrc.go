@@ -392,7 +392,7 @@ type scanner struct {
 }
 
 func scan(content, want string, intact bool, old string, opts Options) (notes []string, keep string, cut bool, err error) {
-	s := &scanner{intact: intact, old: old, removeBefore: opts.RemoveBefore, keepOwn: opts.KeepOwnScriptBlock, keys: " ", vals: map[string]bool{}, body: map[string]bool{}, seen: " ", noted: map[string]bool{}}
+	s := &scanner{intact: intact, old: old, removeBefore: opts.RemoveBefore, keepOwn: opts.KeepOwnScriptBlock && !runsScripts([]byte(content)), keys: " ", vals: map[string]bool{}, body: map[string]bool{}, seen: " ", noted: map[string]bool{}}
 	for _, l := range strings.Split(want, "\n") {
 		s.body[l] = true
 		if l == "" || l[0] == ';' || l[0] == '#' {
@@ -447,6 +447,12 @@ func scan(content, want string, intact bool, old string, opts Options) (notes []
 		kb.WriteString(ks.end)
 	}
 	return s.notes, kb.String(), s.cut, nil
+}
+
+// runsScripts: npm runs scripts with the text as it is.
+func runsScripts(text []byte) bool {
+	v, known := EffectiveIgnoreScripts(text)
+	return known && !v
 }
 
 func cSpace(c byte) bool { return c == ' ' || (c >= '\t' && c <= '\r') }
@@ -730,7 +736,7 @@ const (
 // but 0, and each word but false and null; MEASURED, npm 12.2.3). A ${VAR} is
 // not known.
 func readsTrue(v string) bool {
-	if v = jsTrim(v); v == "" || v == "false" || v == "null" || strings.Contains(v, "${") {
+	if v = jsTrim(v); v == "false" || v == "null" || strings.Contains(v, "${") {
 		return false
 	}
 	if f, err := strconv.ParseFloat(v, 64); err == nil {

@@ -295,14 +295,14 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 		if out, ok := search.query("deno", bin, append(slices.Clone(childEnv), "DENO_NO_UPDATE_CHECK=1"), "--version"); ok {
 			res.DenoVersion = parseSemverPtr(firstLine(out))
 		}
-		if res.DenoVersion == nil {
-			search.asked[bin] = nil
-			for _, dir := range searchPath {
-				if p := filepath.Join(dir, "deno"); search.resolveUserExec(p) == bin {
-					res.DenoVersion, _ = search.versionOf("deno", p, childEnv)
-					break
-				}
+		search.asked[bin] = res.DenoVersion
+	}
+	for _, dir := range absPathEntries(env["PATH"]) {
+		if p := filepath.Join(dir, "deno"); search.there(p) {
+			if first := search.quiet().resolveUserExec(p); first == "" || search.asked[first] == nil {
+				res.DenoVersion, _ = search.versionOf("deno", p, childEnv)
 			}
+			break // the one that a shell starts
 		}
 	}
 

@@ -393,9 +393,9 @@ func EffectiveIgnoreScripts(data []byte) (val, ok bool) {
 				return false, false
 			}
 			isArr := strings.HasSuffix(k, "[]")
-			lk := strings.ToLower(strings.TrimSuffix(k, "[]"))
+			lk := strings.TrimSuffix(k, "[]")
 			switch {
-			case lk == "ignore-scripts" || lk == "ignore_scripts" || lk == "ignorescripts":
+			case lk == scriptKey:
 				if isArr {
 					return false, false
 				}
@@ -419,11 +419,11 @@ func EffectiveIgnoreScripts(data []byte) (val, ok bool) {
 			return false, false
 		}
 		isArr := strings.HasSuffix(k, "[]")
-		lk := strings.ToLower(strings.TrimSuffix(k, "[]"))
+		lk := strings.TrimSuffix(k, "[]")
 		if lk != scriptKey && topKey(lk) == scriptKey {
 			return false, false
 		}
-		if lk == "ignore-scripts" || lk == "ignore_scripts" || lk == "ignorescripts" {
+		if lk == scriptKey {
 			if isArr {
 				return false, false
 			}
@@ -431,14 +431,7 @@ func EffectiveIgnoreScripts(data []byte) (val, ok bool) {
 			if !decOK || strings.Contains(v, "${") {
 				return false, false
 			}
-			switch strings.ToLower(jsTrim(v)) {
-			case "true":
-				seen, val = true, true
-			case "false", "null", "":
-				seen, val = true, false
-			default:
-				seen, val = true, readsTrue(v) // such as 1 and yes
-			}
+			seen, val = true, readsTrue(v)
 		} else if lk == "no-ignore-scripts" {
 			if isArr {
 				return false, false

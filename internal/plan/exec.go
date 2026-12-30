@@ -840,10 +840,12 @@ func (e *Executor) mergeKeys(h *trust.Handle, name string, s Step, want []byte, 
 		return "", "", StepRecord{}, fmt.Errorf("%s: merged %s exceeds %d bytes", trust.Quote(s.Dest), kind, MaxPlanBytes)
 	}
 	if len(added) == 0 {
+		known, tracked := e.KnownSHA[s.Dest]
+		if !tracked {
+			return safefs.Unchanged, kept, StepRecord{KeptCreate: true}, nil // the person's own
+		}
 		sr := StepRecord{SHA256: existHex, ExistingSHA256: existHex}
-		if known, tracked := e.KnownSHA[s.Dest]; !tracked {
-			sr.Prior = "preexisting"
-		} else if known != "" {
+		if known != "" {
 			// Nothing was written. Preserve the last sch digest so remove
 			// still detects edits to a file originally created by sch.
 			sr.SHA256 = known

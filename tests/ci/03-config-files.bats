@@ -211,7 +211,7 @@ npm_keys() {
     run harden GITHUB_WORKSPACE="$w" ECOSYSTEMS=pnpm -- --emit=plain
     [ "$status" -eq 0 ] || { echo "$host $text: rc=$status"; echo "$output"; return 1; }
     grep -qx "ignore-scripts=$want" "$PNPM_DIR/rc" || { echo "$host $file $text: expected $want"; cat "$PNPM_DIR/rc"; return 1; }
-    if [ "$want" = true ] && [ "$host" != 9.15.9 ] && [[ "$text" == *9.* ]]; then
+    if [ "$want" = true ] && [ "$host" != 9.15.9 ] && [[ "$text" == *[@^]9.* ]]; then
       [[ "$output" == *"names pnpm 9."* ]] || { echo "$text: not said"; echo "$output"; return 1; }
     fi
   done <<'EOF'
