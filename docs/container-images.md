@@ -89,7 +89,8 @@ RUN sch verify --fail-on=config
   also shows a GAP for the files of Yarn, Cargo and Composer, which are in root's other record.
   For a user other than root, `sch apply` follows a variable that names a folder of that
   user, and `sch verify` names the others.
-- `sch apply` writes no wrappers.
+- Root cannot install [personal wrappers](v3/wrappers.md). For an ordinary
+  user they are optional and need that user's private directory on PATH.
 - The cutoffs in the files in `/etc` and in root's own files are dates, so what is said
   below about rebuilding counts for them. Another user's own files can say the wait
   itself ([which form sch writes](v3/README.md#uv-pip-wait)).

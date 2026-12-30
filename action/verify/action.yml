@@ -36,15 +36,16 @@ inputs:
     default: 'any'
   env-file:
     description: >-
-      Path to the env file the harden step wrote. Set this whenever you set
-      `env-file` on the harden action — the verifier cannot find a custom
-      path on its own, and silently degrades the env-propagation row to WEAK
+      Path to the env file the harden step wrote. Set this whenever you gave
+      the harden step a `HARDENING_ENV_FILE` in its `env:`. The verifier
+      cannot find a custom path on its own, and silently degrades the env-propagation row to WEAK
       when it looks in the default place and finds nothing.
     required: false
     default: ''
   output-file:
     description: >-
-      Path to the outputs file the harden step wrote. As above: this is the
+      Path to the outputs file the harden step wrote. As above, for
+      `HARDENING_OUTPUT_FILE`: this is the
       record of what the job actually hardened, and without it the verifier
       cannot tell "never requested" from "silently skipped" and falls back to
       checking every installed tool.

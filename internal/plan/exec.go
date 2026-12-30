@@ -543,7 +543,19 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		return e.mergeKeys(h, name, s, want, wantHex, opts)
 	}
 	if s.SelfCheck == "" {
-		meta, _ := safefs.Inspect(h, name)
+		meta, inspectErr := safefs.Inspect(h, name)
+		if s.WrapperFile {
+			opts.InPlace = false
+			if inspectErr != nil {
+				return "", "", StepRecord{}, inspectErr
+			}
+			if meta.Kind != safefs.Missing {
+				if meta.Kind != safefs.Regular || meta.Info.UID != uint32(e.UID) || e.KnownSHA[s.Dest] != hex.EncodeToString(meta.SHA256[:]) {
+					return "", "", StepRecord{}, errors.New("unrecorded or edited wrapper file; left alone")
+				}
+				opts.Prev = &meta.SHA256
+			}
+		}
 		if e.CheckShared != nil {
 			if err := e.CheckShared(h, s, meta); err != nil {
 				return "", "", StepRecord{}, err

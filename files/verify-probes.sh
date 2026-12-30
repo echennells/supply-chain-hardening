@@ -974,7 +974,16 @@ else
       true)
         row OK PARSED "pnpm lifecycle scripts blocked" "pnpm $pnv reports ignore-scripts=true" ;;
       false)
-        if [ -n "$pnallow" ]; then
+        if [ -z "$pnallow" ] && scv_ver_ge "$pnv" 10.26; then
+          # The hardening leaves these to pnpm's own list of approved packages. pnpm
+          # before 10.26 ran the prepare script of a package from Git without asking it.
+          pnall=$(scv_pnpm_get dangerously-allow-all-builds)
+          if [ "$pnall" = true ]; then
+            row GAP PARSED "pnpm lifecycle scripts blocked" "pnpm $pnv reports dangerously-allow-all-builds=true, so every install script runs. $pnwhere"
+          else
+            row OK PARSED "pnpm lifecycle scripts blocked" "pnpm $pnv runs an install script of a dependency only if the project approves it"
+          fi
+        elif [ -n "$pnallow" ]; then
           row WEAK PARSED "pnpm lifecycle scripts blocked" \
             "pnpm $pnv reports ignore-scripts=false because pnpm_built_dependencies allows $pnallow: pnpm 10+ still refuses every other dependency's build script, and a project's own lifecycle scripts run"
         else
@@ -1546,6 +1555,28 @@ bun_entrypoint_mode() { # $1 = path to the entry point
   esac
 }
 
+# The script of a DEPENDENCY, for a bunfig that leaves scripts to bun's own list. In
+# the caller's real environment, from a package in a local file, so without a network.
+# $1 = yes: the project lists the package in trustedDependencies.
+# Prints: ran | blocked | failed   (nothing, rc 1, if the directory could not be made)
+bun_dep_arm() {
+  local proj rc trust=""
+  proj=$(mktemp -d 2>/dev/null) || return 1
+  [ "$1" != yes ] || trust=',"trustedDependencies":["sch-probe-dep"]'
+  { mkdir -p "$proj/d/package" "$proj/p" \
+      && printf '{"name":"sch-probe-dep","version":"1.0.0","scripts":{"postinstall":"echo ran > \\"%s/dep-ran\\""}}\n' "$proj" > "$proj/d/package/package.json" \
+      && tar -czf "$proj/p/dep.tgz" -C "$proj/d" package \
+      && printf '{"name":"sch-probe","version":"1.0.0","dependencies":{"sch-probe-dep":"file:./dep.tgz"}%s}\n' "$trust" > "$proj/p/package.json"; } 2>/dev/null \
+    || { rm -rf "$proj"; return 1; }
+  ( cd "$proj/p" && run_bounded 90 bun install ) >/dev/null 2>&1 </dev/null
+  rc=$?
+  if   [ -f "$proj/dep-ran" ]; then printf 'ran\n'
+  elif [ "$rc" -ne 0 ];        then printf 'failed\n'
+  else                              printf 'blocked\n'
+  fi
+  rm -rf "$proj"
+}
+
 # One arm. $1 = synthetic HOME, or "-" to keep the caller's real environment.
 # Each arm gets its OWN fresh project dir, so no arm ever runs a second install
 # over the node_modules a previous arm created.
@@ -1590,6 +1621,23 @@ if have bun && bun_requested; then
     # Do not even run the fixture in this state: in bunx mode `bun install`
     # execs whatever `install` is on PATH.
     row GAP FUNCTIONAL "bun install scripts blocked" "the bun entry point at $bpath does not run in bun mode (\`bun --help\` reported '$bmode'), so \`bun install\` never reaches bun's installer and no bunfig key is enforced — see the runtime row"
+  elif grep -qE '^[[:space:]]*ignoreScripts[[:space:]]*=[[:space:]]*false' "$bcfg" 2>/dev/null; then
+    b_un=$(bun_dep_arm no); b_tr=$(bun_dep_arm yes)
+    case "$b_un/$b_tr" in
+      blocked/ran)
+        row OK FUNCTIONAL "bun install scripts blocked" "bun $bver did not run the install script of a dependency that the project does not list in trustedDependencies, and ran it once it was listed" ;;
+      ran/*)
+        row GAP FUNCTIONAL "bun install scripts blocked" "bun $bver RAN the install script of a dependency that the project does not list in trustedDependencies" ;;
+      blocked/blocked)
+        if [ "$(bun_scripts_arm -)" = blocked ]; then
+          row OK FUNCTIONAL "bun install scripts blocked" "bun $bver ran no install script, not even one that the project lists in trustedDependencies: npm's ignore-scripts=true reaches this bun"
+        else
+          row WEAK FUNCTIONAL "bun install scripts blocked" "bun $bver did not run a dependency's install script, but not either once trustedDependencies listed it, so the check proves nothing"
+        fi ;;
+      */failed|failed/*)
+        row GAP FUNCTIONAL "bun install scripts blocked" "\`bun install\` exits non-zero in your environment, so nothing could be checked. Check $bcfg" ;;
+      *) row WEAK PRESENT "bun install scripts blocked" "probe infrastructure failed (mktemp or tar); nothing was measured" ;;
+    esac
   else
     b_eff=$(bun_scripts_arm -)
     if [ -z "$b_eff" ]; then
@@ -1740,7 +1788,7 @@ if have bun && bun_requested; then
       b_dur_ok=0
       case "$braw" in
         \"[0-9]*[smhdw]\"|\'[0-9]*[smhdw]\')
-          [ -n "$bver" ] && [ "$(printf '1.4.4\n%s\n' "$bver" | sort -V | head -1)" = "1.4.4" ] && b_dur_ok=1 ;;
+          [ -n "$bver" ] && scv_ver_ge "$bver" 1.4.4 && b_dur_ok=1 ;;
       esac
       case "$b_dur_ok:$braw" in
         1:*)       row WEAK PRESENT "bun install age gate" "bun $bver implements the key and accepts the duration string $braw that $bcfg sets (bun 1.4.4+; older bun refuses the whole bunfig on a string) — but the value is read from OUR file, not from bun: bun has no config readback and the gate only fires against a registry, which a read-only verifier must not exercise" ;;
@@ -2157,9 +2205,9 @@ deno_field() { printf '%s\n' "$1" | grep "^$2|" | head -1 | sed "s/^$2|//"; }
 # has no config file to fall back on", which is no longer true.
 deno_npm_fallback() { # prints the min-release-age value deno would read, or fails
   [ -n "$dver" ] || return 1
-  [ "$(printf '2.8.0\n%s\n' "$dver" | sort -V | head -1)" = "2.8.0" ] || return 1
+  scv_ver_ge "$dver" 2.8.0 || return 1
   _dnf=""
-  if [ "$(printf '2.9.0\n%s\n' "$dver" | sort -V | head -1)" = "2.9.0" ]; then
+  if scv_ver_ge "$dver" 2.9.0; then
     _dnf="${NPM_CONFIG_MIN_RELEASE_AGE:-${npm_config_min_release_age:-}}"
   fi
   [ -n "$_dnf" ] || _dnf=$(sed -n 's/^[[:space:]]*min-release-age[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$HOME/.npmrc" 2>/dev/null | tail -1)
@@ -2761,8 +2809,16 @@ if have uv; then
           "uv rejects its own config, so no-build is not in effect; sdists would build"
       else
         case "$uvnb" in
-          All) row OK  PARSED "uv sdist builds blocked" \
-                 "uv reports no_build=All - wheels only, setup.py from an sdist cannot execute" ;;
+          All)
+            uvsrc=""
+            [ -f "${OUTPUT_FILE:-}" ] && uvsrc=$(grep '^python_source_packages=' "$OUTPUT_FILE" 2>/dev/null | tail -1 | cut -d= -f2-)
+            if [ -n "$uvsrc" ]; then
+              row WEAK PARSED "uv sdist builds blocked" \
+                "uv reports no_build=All, and python_source_packages lets it build $uvsrc: their setup.py runs, the one of any other sdist cannot"
+            else
+              row OK PARSED "uv sdist builds blocked" \
+                "uv reports no_build=All - wheels only, setup.py from an sdist cannot execute"
+            fi ;;
           None|'') row GAP PARSED "uv sdist builds blocked" \
                  "uv reports no_build=${uvnb:-<absent>} - no config uv READS sets no-build; sdists execute setup.py" ;;
           *) row WEAK PARSED "uv sdist builds blocked" \
@@ -3284,7 +3340,7 @@ if have python3 && { ! command -v requested >/dev/null 2>&1 || requested pip; };
   pvpre=$(printf '%s\n' "$pvseed" | sed -n 2p); pvseed=$(printf '%s\n' "$pvseed" | sed -n 1p)
   if [ -z "$pvseed" ]; then
     row "N/A" - "pip venv age gate" "this python3 has no ensurepip, so python3 -m venv cannot seed a pip here"
-  elif [ "$(printf '26.0\n%s\n' "$pvseed" | sort -V | head -1)" = "26.0" ]; then
+  elif scv_ver_ge "$pvseed" 26.0; then
     pvcut=$(scv_pip_venv_cutoff "$pvpre")
     pvnow=$(date -u +%s 2>/dev/null); pvc=$(scv_epoch "$pvcut")
     case "$pvcut" in
@@ -3345,7 +3401,7 @@ if have poetry && { ! command -v requested >/dev/null 2>&1 || requested pip; }; 
   powant=$(scv_window_days)
   if [ -z "$pov" ]; then
     row WEAK PRESENT "poetry publish-age gate" "could not read a version from poetry; the gate was not checked"
-  elif [ "$(printf '2.4.0\n%s\n' "$pov" | sort -V | head -1)" != "2.4.0" ]; then
+  elif ! scv_ver_ge "$pov" 2.4.0; then
     scv_toolchain_gap pip.poetry-age-gate PARSED "poetry publish-age gate" \
       "poetry $pov has no solver.min-release-age (added in 2.4.0), and it reads neither pip.conf nor uv.toml, so a release published minutes ago still resolves$(scv_where_cmd poetry)"
   else
@@ -3523,7 +3579,7 @@ else
   gonum=${gov#go}
   gotcname=""
   case "$gotc" in go[0-9]*) case "$gotc" in *+*) ;; *) gotcname=$gotc ;; esac ;; esac
-  if [ -n "$gonum" ] && [ "$(printf '1.21\n%s\n' "$gonum" | sort -V | head -1)" != "1.21" ]; then
+  if [ -n "$gonum" ] && ! scv_ver_ge "$gonum" 1.21; then
     row OK PARSED "go toolchain switching" \
       "$gov predates toolchain switching (GOTOOLCHAIN, added in go1.21), so it never downloads a toolchain a go.mod asks for"
   elif [ -n "$gotcname" ] && [ "$gotcname" = "$gov" ]; then
@@ -5297,7 +5353,7 @@ else
   # bcd_who is bundler's own account of the layer that window comes from (see
   # bundler_layer); bcd_whok=1 when bundler gave one.
   bcd_has=0; bcd=""; bcd_src="reports"; bcd_who=""; bcd_whok=0
-  if [ -n "$bver" ] && [ "$(printf '4.0.13\n%s\n' "$bver" | sort -V | head -1)" = "4.0.13" ]; then
+  if [ -n "$bver" ] && scv_ver_ge "$bver" 4.0.13; then
     bcd_has=1
     bcd=$("$bundler_bin" config get cooldown --parseable 2>/dev/null | sed -n 's/^cooldown=//p' | head -1)
     if bcd_who=$(bundler_layer cooldown); then bcd_whok=1; else bcd_who=""; fi
@@ -5518,7 +5574,7 @@ else
     # larger. MEASURED: it installs an older version inside the window and
     # refuses an exact pin to a too-new one.
     bgv=$(scv_at_root gem --version 2>/dev/null | head -1 | tr -d '\r')
-    if [ -n "$bgv" ] && [ "$(printf '4.1.0\n%s\n' "$bgv" | sort -V | head -1)" = "4.1.0" ]; then
+    if [ -n "$bgv" ] && scv_ver_ge "$bgv" 4.1.0; then
       bgem="RubyGems $bgv applies the same window to \`gem install\`/\`gem update\` (it installs an older version; an exact pin to a newer one is refused)"
     else
       bgem="RubyGems ${bgv:-<unknown>} has no cooldown (added in 4.1.0), so \`gem install\` is not age-gated"

@@ -1,24 +1,38 @@
-name: Release sch (v3)
+name: Release sch and Action (v3)
 
+# Unified v3 release pipeline for both the host program (sch) and the GitHub Action.
+#
 # Builds sch for its six systems from one commit, on Linux and again on Windows,
 # and compares the files byte for byte. That is all it does for a pull request
 # that changes this file, and on a branch:
 #
 #   gh workflow run release-sch.yml --ref BRANCH
 #
-# (GitHub knows this command only after the workflow ran once, or when the file is
-# in the default branch.)
+# (GitHub knows this command only after the workflow ran once, or when the file
+# is in the default branch.)
 #
-# For the tag of a v3 prerelease, such as v3.0.0-rc.1, pushed or given as --ref,
-# the last job also signs the files (GitHub's attestations: Sigstore, no key to
-# keep) and puts them into a prerelease. It makes and moves no tag. The tags of
-# the Action belong to release.yml, which leaves the prereleases of v3 alone.
+# For any v3 tag, pushed or given as --ref:
+#   - Pre-releases (e.g. v3.0.0-rc.1): verifies the Action files, signs the
+#     reproducible sch binaries + SHA256SUMS with keyless Sigstore
+#     (actions/attest + offline attestation.json), and creates a GitHub
+#     prerelease. The floating `v3` Action tag is NOT moved.
+#   - Stable releases (e.g. v3.0.0, v3.1.0): does all of the above as a stable
+#     GitHub Release. Then a job of its own moves the annotated floating `v3`
+#     tag via the GitHub API, ONLY if this tag is the newest stable v3.Y.Z
+#     release. If that job fails, "Re-run failed jobs" repeats it alone.
+# Neither of the two jobs that can write checks out code of the repository.
+#
+# Pre-v3 majors (v2.x) remain Action-only in release.yml.
 
 on:
   push:
-    tags: ['v3.[0-9]+.[0-9]+-*']
+    tags:
+      - 'v3.[0-9]+.[0-9]+'
+      - 'v3.[0-9]+.[0-9]+-*'
   pull_request:
-    paths: ['.github/workflows/release-sch.yml']
+    paths:
+      - '.github/workflows/release-sch.yml'
+      - 'tests/ci/18-release.bats'
   workflow_dispatch:
 
 permissions: {}
@@ -26,6 +40,8 @@ permissions: {}
 env:
   GO_VERSION: '1.25.14'
   GOTOOLCHAIN: local
+  # Targets built and cross-checked byte for byte on Linux and Windows.
+  SCH_TARGETS: 'linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64'
 
 jobs:
   build:
@@ -41,22 +57,38 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
-      - name: Build all six
+
+      - name: The action must be resolvable at this tag
+        if: github.ref_type == 'tag' && matrix.runner == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in action/action.yml action/harden.sh action/verify/action.yml action/verify.sh files/verify-probes.sh; do
+            [ -f "$f" ] || {
+              echo "::error::$f is missing at $GITHUB_REF_NAME — refusing to publish"; exit 1
+            }
+          done
+          echo "action/ is complete at $GITHUB_REF_NAME"
+
+      - name: Build sch targets
         shell: bash
         run: |
           set -euo pipefail
           version=dev
           if [ "$GITHUB_REF_TYPE" = tag ]; then
-            prerelease='^v3\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$'
-            [[ "$GITHUB_REF_NAME" =~ $prerelease ]] || { echo "::error::this tag is not a prerelease of v3"; exit 1; }
+            v3_tag='^v3\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+            [[ "$GITHUB_REF_NAME" =~ $v3_tag ]] || {
+              echo "::error::'$GITHUB_REF_NAME' is not a v3.Y.Z or v3.Y.Z-... tag"; exit 1
+            }
             version=$GITHUB_REF_NAME
           fi
-          mkdir "$RUNNER_TEMP/sch"
-          for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+          mkdir -p "$RUNNER_TEMP/sch"
+          for t in $SCH_TARGETS; do
             os=${t%/*} arch=${t#*/} ext=
             if [ "$os" = windows ]; then ext=.exe; fi
             CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -mod=readonly -trimpath -buildvcs=false \
@@ -65,6 +97,7 @@ jobs:
           cd "$RUNNER_TEMP/sch"
           sha256sum sch-*
           "./sch-$(go env GOOS)-$(go env GOARCH)$(go env GOEXE)" version
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.runner }}
@@ -81,14 +114,21 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: builds
-      - name: The same six files, byte for byte
+
+      - name: The same binaries, byte for byte
         run: |
           set -euo pipefail
           diff -r builds/ubuntu-24.04 builds/windows-2025
           cd builds/ubuntu-24.04
-          [ "$(ls | wc -l)" -eq 6 ] || { echo "::error::not six files"; exit 1; }
+          want=$(wc -w <<< "$SCH_TARGETS")
+          got=$(find . -maxdepth 1 -type f -name 'sch-*' | wc -l)
+          total=$(find . -maxdepth 1 -type f | wc -l)
+          [ "$got" -eq "$want" ] && [ "$total" -eq "$want" ] || {
+            echo "::error::expected exactly $want sch-* binaries ($SCH_TARGETS), found $got sch-* ($total total)"; exit 1
+          }
           sha256sum sch-* > SHA256SUMS
           cat SHA256SUMS
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
@@ -101,30 +141,112 @@ jobs:
     needs: compare
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # The only job that can write. It checks out nothing and runs nothing from the
-    # repository.
+    # It checks out nothing and runs nothing from the repository.
     permissions:
-      contents: write # the prerelease
-      id-token: write # the identity that signs
-      attestations: write # the signatures
+      contents: write # the release
+      id-token: write # the OIDC identity that signs
+      attestations: write # the Sigstore attestation
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
           path: release
+
       - id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: release/*
           create-storage-record: false
-      - name: Publish the prerelease
+
+      - name: Publish the v3 release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          TAG: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         # With attestation.json gh checks a file without a login at GitHub. gh
         # uploads the files to a draft and publishes that when all are there.
         run: |
+          set -euo pipefail
+          v3_tag='^v3\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          [[ "$TAG" =~ $v3_tag ]] || {
+            echo "::error::'$TAG' is not a v3.Y.Z or v3.Y.Z-... tag"; exit 1
+          }
           cp "$BUNDLE" release/attestation.json
-          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --title "sch $GITHUB_REF_NAME" \
-            --notes "Built from the tag $GITHUB_REF_NAME ($GITHUB_SHA) and signed by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" release/*
+          case "$TAG" in
+            *-*)
+              gh release create "$TAG" --verify-tag --prerelease \
+                --title "sch $TAG" \
+                --notes "Built from the tag $TAG ($COMMIT_SHA) and signed by $RUN_URL" \
+                release/*
+              ;;
+            *)
+              gh release create "$TAG" --verify-tag --generate-notes \
+                --title "$TAG" \
+                --notes "Built from the tag $TAG ($COMMIT_SHA) and signed by $RUN_URL. Includes reproducible sch binaries, SHA256SUMS, and offline Sigstore attestation (attestation.json)." \
+                release/*
+              ;;
+          esac
+
+  move-v3:
+    name: move the v3 tag
+    if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # It checks out nothing and runs nothing from the repository.
+    permissions:
+      contents: write # the floating v3 tag
+    steps:
+      - name: Move the floating v3 tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          v3_tag='^v3\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          [[ "$TAG" =~ $v3_tag ]] || {
+            echo "::error::'$TAG' is not a v3.Y.Z or v3.Y.Z-... tag"; exit 1
+          }
+          case "$TAG" in
+            *-*)
+              echo "::notice::$TAG is a pre-release — v3 was left where it was. Pin @$TAG to test it."
+              exit 0
+              ;;
+          esac
+          # Only the newest stable v3.Y.Z release moves `v3`. A maintenance
+          # patch on an older minor (v3.0.1 after v3.1.0) must never roll
+          # consumers pinned to @v3 backwards.
+          newest=$(
+            gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/v3." --jq '.[].ref' \
+              | sed 's|^refs/tags/||' \
+              | { grep -Ex 'v3\.[0-9]+\.[0-9]+' || true; } \
+              | sort -t. -k2,2n -k3,3n \
+              | tail -n 1
+          )
+          if [ -z "$newest" ]; then
+            echo "::error::no stable v3.Y.Z tag returned by matching-refs — refusing to move v3"
+            exit 1
+          fi
+          if [ "$newest" != "$TAG" ]; then
+            echo "::notice::$newest is newer than $TAG, so v3 was left where it was."
+            exit 0
+          fi
+          # Annotated tag object pointing at the exact built and attested commit,
+          # created via API so `publish` still checks out nothing from the repo.
+          tag_sha=$(
+            python3 -I -c 'import datetime, json, os; print(json.dumps({"tag": "v3", "message": "v3 -> " + os.environ["TAG"], "object": os.environ["COMMIT_SHA"], "type": "commit", "tagger": {"name": "github-actions[bot]", "email": "github-actions[bot]@users.noreply.github.com", "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}}))' \
+              | gh api -X POST "repos/$GH_REPO/git/tags" --input - --jq .sha
+          )
+          if gh api "repos/$GH_REPO/git/ref/tags/v3" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/v3" \
+              -f "sha=$tag_sha" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/$GH_REPO/git/refs" \
+              -f ref=refs/tags/v3 -f "sha=$tag_sha" >/dev/null
+          fi
+          echo "v3 now points at $TAG ($COMMIT_SHA)"

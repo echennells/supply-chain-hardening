@@ -187,15 +187,18 @@ func TestDarwinACLExecOnlyUnderRootPolicy(t *testing.T) {
 	for _, f := range []struct {
 		name string
 		mode uint32
-	}{{"ok0111", 0o111}, {"acl0111", 0o111}, {"acl4511", 0o4511}, {"acl0755", 0o755}, {"deny0111", 0o111}} {
+	}{{"ok0111", 0o111}, {"acl0111", 0o111}, {"acl4511", 0o4511}, {"acl0755", 0o755}, {"deny0111", 0o111}, {"ok0700", 0o700}, {"acl0700", 0o700}} {
 		tr.File("/usr/bin/"+f.name, "X", 0, 0, f.mode)
 	}
-	chmodPlusA(t, "user:daemon allow write", tr.Path("/usr/bin/acl0111"), tr.Path("/usr/bin/acl4511"), tr.Path("/usr/bin/acl0755"))
+	chmodPlusA(t, "user:daemon allow write", tr.Path("/usr/bin/acl0111"), tr.Path("/usr/bin/acl4511"), tr.Path("/usr/bin/acl0755"), tr.Path("/usr/bin/acl0700"))
 	chmodPlusA(t, "user:daemon deny read", tr.Path("/usr/bin/deny0111"))
 	expect := map[string]string{
 		"/usr/bin/ok0111": "RESOLVED", "/usr/bin/deny0111": "RESOLVED",
 		"/usr/bin/acl0111": "ACL that lets others write", "/usr/bin/acl4511": "ACL that lets others write",
 		"/usr/bin/acl0755": "ACL that lets others write",
+		// Only root may open these, so this caller cannot see an ACL: refused,
+		// with one or without.
+		"/usr/bin/ok0700": "its ACL cannot be checked", "/usr/bin/acl0700": "its ACL cannot be checked",
 	}
 	var paths []string
 	for p := range expect {

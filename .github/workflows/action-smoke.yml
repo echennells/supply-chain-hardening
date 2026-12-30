@@ -2,7 +2,7 @@ name: Action smoke test
 
 on:
   push:
-    branches: [main, feat/**]
+    branches: [main, 'feat/**', 'fix/**', 'v3/**']
     paths:
       - 'action/**'
       # verify.sh sources files/verify-probes.sh. Without this, a change to the
@@ -29,19 +29,26 @@ jobs:
   action-defaults:
     name: 'Action: default invocation works'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: ./action
         id: harden
 
       - name: Outputs are populated
+        env:
+          ECOSYSTEMS_HARDENED: ${{ steps.harden.outputs.ecosystems-hardened }}
+          RELEASE_AGE_HOURS: ${{ steps.harden.outputs.release-age-hours }}
+          SFW_INSTALLED: ${{ steps.harden.outputs.sfw-installed }}
         run: |
-          echo "ecosystems-hardened=${{ steps.harden.outputs.ecosystems-hardened }}"
-          echo "release-age-hours=${{ steps.harden.outputs.release-age-hours }}"
-          echo "sfw-installed=${{ steps.harden.outputs.sfw-installed }}"
-          test -n "${{ steps.harden.outputs.ecosystems-hardened }}"
-          test "${{ steps.harden.outputs.release-age-hours }}" = "48"
+          echo "ecosystems-hardened=$ECOSYSTEMS_HARDENED"
+          echo "release-age-hours=$RELEASE_AGE_HOURS"
+          echo "sfw-installed=$SFW_INSTALLED"
+          test -n "$ECOSYSTEMS_HARDENED"
+          test "$RELEASE_AGE_HOURS" = "48"
 
       - name: Env vars propagated to subsequent step
         run: |
@@ -52,7 +59,7 @@ jobs:
       - name: Config files written to $HOME
         run: |
           grep -q "ignore-scripts=true" "$HOME/.npmrc"
-          grep -q "ignoreScripts: true" "$HOME/.config/pnpm/config.yaml"
+          grep -q "ignoreScripts: false" "$HOME/.config/pnpm/config.yaml"
           grep -q "enableScripts: false" "$HOME/.yarnrc.yml"
           grep -q "only-binary = :all:" "$HOME/.config/pip/pip.conf"
           grep -q "no-build = true" "$HOME/.config/uv/uv.toml"
@@ -65,19 +72,22 @@ jobs:
   action-blocks-postinstall:
     name: 'Action: blocks npm postinstall (the actual attack)'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: ./action
         with:
           ecosystems: npm
 
-      - name: Attempt to install fixture with postinstall — must be blocked
+      - name: Attempt to install fixture with postinstall — must be blocked # zizmor: ignore[adhoc-packages] -- local malicious fixture install under test
         run: |
           rm -f /tmp/postinstall-marker
           mkdir -p /tmp/smoke && cd /tmp/smoke
           npm init -y >/dev/null
-          npm install ${GITHUB_WORKSPACE}/tests/fixtures/npm-postinstall-pkg 2>&1 || true
+          npm install "${GITHUB_WORKSPACE}/tests/fixtures/npm-postinstall-pkg" 2>&1 || true
           if [ -f /tmp/postinstall-marker ]; then
             echo "::error::Postinstall ran — hardening did NOT block it. This is the bug the action exists to prevent."
             exit 1
@@ -87,8 +97,11 @@ jobs:
   action-subset:
     name: 'Action: subset selection (npm,pip only)'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: ./action
         id: harden
@@ -97,8 +110,10 @@ jobs:
           write_etc: 'false'   # also exercise the opt-out path
 
       - name: Only requested ecosystems hardened
+        env:
+          ECOSYSTEMS_HARDENED: ${{ steps.harden.outputs.ecosystems-hardened }}
         run: |
-          test "${{ steps.harden.outputs.ecosystems-hardened }}" = "npm,pip"
+          test "$ECOSYSTEMS_HARDENED" = "npm,pip"
           # npm + pip configs exist
           test -f "$HOME/.npmrc"
           test -f "$HOME/.config/pip/pip.conf"
@@ -117,8 +132,11 @@ jobs:
   action-rejects-bad-input:
     name: 'Action: rejects release_age_hours=0'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: ./action
         id: harden
@@ -127,9 +145,11 @@ jobs:
           release_age_hours: '0'
 
       - name: Action must have failed
+        env:
+          OUTCOME: ${{ steps.harden.outcome }}
         run: |
-          if [ "${{ steps.harden.outcome }}" != "failure" ]; then
-            echo "::error::Action did not fail on release_age_hours=0 (outcome: ${{ steps.harden.outcome }})"
+          if [ "$OUTCOME" != "failure" ]; then
+            echo "::error::Action did not fail on release_age_hours=0 (outcome: $OUTCOME)"
             exit 1
           fi
           echo "✓ action correctly refused release_age_hours=0"
@@ -137,11 +157,14 @@ jobs:
   action-yarn-cold-cache-install:
     name: 'Action: yarn install works on a cold cache with a committed lockfile'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     # enableImmutableCache: true made this exact case fail ("YN0056 Cache
     # entry required but missing"): every fresh runner has a cold cache. A
     # config-content test could not see it; only a real install can.
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
@@ -173,10 +196,13 @@ jobs:
           echo "✓ hardened yarn installs from a committed lockfile on a cold cache"
 
   action-blocks-pnpm-project-script:
-    name: 'Action: blocks pnpm project-level postinstall (pnpm 11 config.yaml is load-bearing)'
+    name: 'Action: pnpm builds the dependency the project approves, and no other'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
@@ -189,33 +215,36 @@ jobs:
         with:
           ecosystems: pnpm
 
-      # pnpm 11 BLOCKS dependency build scripts by default (without our help) —
-      # the meaningful test is whether it blocks the PROJECT'S OWN postinstall,
-      # which pnpm 11 runs unless ignoreScripts: true is set in config.yaml.
-      # That's the file the action deploys and the file pnpm 11 actually reads.
-      - name: Project-level postinstall must be blocked
+      # pnpm itself refuses a script that the project has not approved. The action
+      # must neither undo that nor turn the project's approval off, as a blanket
+      # ignoreScripts: true did. esbuild's postinstall puts the real binary (an ELF
+      # file) in the place of a script.
+      - name: The approval in pnpm-workspace.yaml decides
         run: |
-          rm -f /tmp/marker-pnpm-project
-          mkdir -p /tmp/pnpm-victim && cd /tmp/pnpm-victim
-          cat > package.json <<'EOF'
-          {
-            "name": "victim",
-            "version": "1.0.0",
-            "scripts": {"postinstall": "touch /tmp/marker-pnpm-project"}
-          }
-          EOF
-          pnpm install --ignore-workspace 2>&1 | tail -3 || true
-          if [ -f /tmp/marker-pnpm-project ]; then
-            echo "::error::pnpm project postinstall RAN — action's config.yaml is not effective"
-            exit 1
-          fi
-          echo "✓ pnpm 11 project-level postinstall blocked via config.yaml"
+          built() { [ "$(head -c 4 node_modules/esbuild/bin/esbuild | tail -c 3)" = ELF ]; }
+          for d in no yes; do
+            mkdir -p "/tmp/pnpm-$d" && cd "/tmp/pnpm-$d"
+            echo '{"name":"p","version":"1.0.0","dependencies":{"esbuild":"0.25.0"}}' > package.json
+            [ $d = no ] || printf 'allowBuilds:\n  esbuild: true\n' > pnpm-workspace.yaml
+            rc=0; pnpm install > out.txt 2>&1 || rc=$?
+            tail -5 out.txt
+            test -e node_modules/esbuild/package.json || { echo "::error::esbuild was not installed (rc=$rc)"; exit 1; }
+            if [ $d = no ]; then
+              ! built || { echo "::error::a postinstall that nobody approved RAN"; exit 1; }
+            else
+              built && [ $rc -eq 0 ] || { echo "::error::the approved postinstall did not run (rc=$rc)"; exit 1; }
+            fi
+          done
+          echo "✓ pnpm ran the approved postinstall and not the other"
 
   action-blocks-uv-sdist:
     name: 'Action: uv pip install refuses sdist (setup.py blocked via no-build)'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
         with:
@@ -276,8 +305,11 @@ jobs:
     # invalid TOML, uv refuses to start at all → this fails loud.
     name: 'Action: uv config remains valid on pinned older uv (regression catcher)'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
         with:
@@ -313,8 +345,11 @@ jobs:
   action-pip-only-binary-limitation:
     name: 'DOCUMENTED LIMIT: pip only-binary does not block local-file sdist install'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
         with:
@@ -353,8 +388,11 @@ jobs:
   action-blocks-real-npm-package:
     name: 'Action: blocks real npm package install script (bcrypt native bindings)'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
@@ -369,7 +407,7 @@ jobs:
       # script running, the .node addon file is never on disk, and require()
       # fails. This is a real package from npm (not a controlled fixture).
       # Old enough to clear the 48h age gate by years.
-      - name: Install bcrypt — install script must be blocked
+      - name: Install bcrypt — install script must be blocked # zizmor: ignore[adhoc-packages] -- real package install under test after hardening
         run: |
           mkdir -p /tmp/bcrypt-real && cd /tmp/bcrypt-real
           npm init -y >/dev/null
@@ -389,8 +427,11 @@ jobs:
   action-blocks-bun-auto-install:
     name: 'Action: bun PATH wrapper blocks runtime auto-install on bun run'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Install bun
         run: |
@@ -460,8 +501,11 @@ jobs:
   action-blocks-composer-script:
     name: 'Action: composer wrapper blocks lifecycle script'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Install composer
         run: |
@@ -504,8 +548,11 @@ jobs:
   action-go-env-set:
     name: 'Action: go env vars propagate to subsequent steps'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: ./action
         with:
@@ -526,8 +573,11 @@ jobs:
   action-cargo-config:
     name: 'Action: cargo config has hardening keys'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: ./action
         with:
@@ -546,8 +596,11 @@ jobs:
   action-bundler-maven-gradle-nuget-configs:
     name: 'Action: bundler/maven/gradle/nuget configs deployed'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: ./action
         with:
@@ -579,8 +632,11 @@ jobs:
   action-bundler-behavioral-frozen:
     name: 'Action: bundler BUNDLE_FROZEN actually rejects out-of-sync Gemfile.lock'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Install ruby + bundler (ubuntu runners ship neither)
         # The test asserted BUNDLE_FROZEN behavior against a `bundle` that was
@@ -648,10 +704,13 @@ jobs:
   action-maven-https-only-attempt:
     name: 'Action: maven on an HTTP-only repository (the attempt; the next job is the verdict)'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     outputs:
       verdict: ${{ steps.attempt.outputs.verdict }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@8df1039502a15bceb9433410b1a100fbe190c53b # v4.5.0
         with:
@@ -712,6 +771,7 @@ jobs:
     needs: action-maven-https-only-attempt
     if: needs.action-maven-https-only-attempt.outputs.verdict != 'not-tested'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: maven refused the HTTP-only repository, through the mirror the Action wrote
         env:
@@ -723,10 +783,13 @@ jobs:
   action-gradle-dynamic-version-attempt:
     name: 'Action: gradle on a dynamic version (the attempt; the next job is the verdict)'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     outputs:
       verdict: ${{ steps.attempt.outputs.verdict }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@8df1039502a15bceb9433410b1a100fbe190c53b # v4.5.0
         with:
@@ -764,7 +827,9 @@ jobs:
           }
           EOF
           rc=0
-          gradle --no-daemon --init-script "$HOME/.gradle/init.gradle.kts" resolveAll > "$RUNNER_TEMP/gradle.log" 2>&1 || rc=$?
+          # No --init-script flag: proves Gradle auto-discovers the init script
+          # via GRADLE_USER_HOME written by the Action.
+          gradle --no-daemon resolveAll > "$RUNNER_TEMP/gradle.log" 2>&1 || rc=$?
           tail -30 "$RUNNER_TEMP/gradle.log"
           echo "rc=$rc"
           v=$("$GITHUB_WORKSPACE/tests/smoke/verdict.sh" gradle "$rc" "$RUNNER_TEMP/gradle.log")
@@ -776,6 +841,7 @@ jobs:
     needs: action-gradle-dynamic-version-attempt
     if: needs.action-gradle-dynamic-version-attempt.outputs.verdict != 'not-tested'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: gradle refused the dynamic version, through the init script the Action wrote
         env:
@@ -787,8 +853,11 @@ jobs:
   action-nuget-behavioral-cert-valid:
     name: 'Action: nuget cert fingerprint accepts current nuget.org packages'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-dotnet@3e891b0cb619bf60e2c25674b222b8940e2c1c25 # v4.1.0
         with:
@@ -869,8 +938,11 @@ jobs:
   action-pnpm-allowlist-input:
     name: 'Action: pnpm_built_dependencies input correctly switches to allowlist mode'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: ./action
         with:
@@ -919,8 +991,11 @@ jobs:
   action-bun-ignorescripts-key-check:
     name: 'Action: bunfig.toml uses ignoreScripts (real key) not lifecycleScripts (made-up)'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: ./action
         with:
@@ -929,7 +1004,7 @@ jobs:
       # Regression catcher for the bug we just fixed. Earlier versions wrote
       # `lifecycleScripts = false` which bun silently ignored — install-time
       # scripts ran despite the claim. Real bun key is `ignoreScripts`.
-      - name: bunfig.toml has ignoreScripts=true, NOT lifecycleScripts
+      - name: bunfig.toml has ignoreScripts, NOT lifecycleScripts
         run: |
           # bun reads $XDG_CONFIG_HOME/.bunfig.toml (DOT-prefixed) when
           # XDG_CONFIG_HOME is set, and $HOME/.bunfig.toml only when it is not.
@@ -938,8 +1013,8 @@ jobs:
           # while the whole bunfig layer was dead in CI (ECH-159).
           BUNFIG="${XDG_CONFIG_HOME:-$HOME}/.bunfig.toml"
           echo "checking $BUNFIG (XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-<unset>})"
-          grep -qE '^ignoreScripts = true$' "$BUNFIG" \
-            || { echo "::error::$BUNFIG missing ignoreScripts=true (real bun key)"; cat "$BUNFIG" || true; exit 1; }
+          grep -qE '^ignoreScripts = false$' "$BUNFIG" \
+            || { echo "::error::$BUNFIG missing ignoreScripts=false (real bun key)"; cat "$BUNFIG" || true; exit 1; }
           if grep -q '^lifecycleScripts' "$BUNFIG"; then
             echo "::error::$BUNFIG still contains the made-up 'lifecycleScripts' key — regression"
             exit 1
@@ -949,8 +1024,11 @@ jobs:
   action-per-step-skip:
     name: 'Action: SUPPLY_CHAIN_HARDEN_SKIP env var bypasses hardening'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: ./action
         id: harden
@@ -958,8 +1036,10 @@ jobs:
           SUPPLY_CHAIN_HARDEN_SKIP: 'true'
 
       - name: Action output reflects skip (empty ecosystems list)
+        env:
+          ECOSYSTEMS_HARDENED: ${{ steps.harden.outputs.ecosystems-hardened }}
         run: |
-          test -z "${{ steps.harden.outputs.ecosystems-hardened }}"
+          test -z "$ECOSYSTEMS_HARDENED"
           # Defensive sanity: skip path should NOT have created any config files
           test ! -f "$HOME/.npmrc" || { echo "::error::SKIP did not actually skip — .npmrc was created"; exit 1; }
           echo "✓ SUPPLY_CHAIN_HARDEN_SKIP=true correctly bypassed hardening"
@@ -967,8 +1047,11 @@ jobs:
   action-tool-versions-output:
     name: 'Action: tool-versions output is valid JSON with expected keys'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: ./action
         id: harden
@@ -976,23 +1059,25 @@ jobs:
           ecosystems: npm,pnpm,pip
 
       - name: tool-versions output parses as JSON
+        env:
+          VERSIONS: ${{ steps.harden.outputs.tool-versions }}
         run: |
-          versions='${{ steps.harden.outputs.tool-versions }}'
-          echo "tool-versions: $versions"
-          echo "$versions" | jq . >/dev/null
+          echo "tool-versions: $VERSIONS"
+          echo "$VERSIONS" | jq . >/dev/null
           # Expected keys present (corresponding to requested ecosystems)
           for key in npm pnpm pip; do
-            echo "$versions" | jq -e ".\"$key\"" >/dev/null \
+            echo "$VERSIONS" | jq -e ".\"$key\"" >/dev/null \
               || { echo "::error::tool-versions JSON missing key: $key"; exit 1; }
           done
           # npm version should be a non-empty string (npm is preinstalled on runners)
-          npm_v=$(echo "$versions" | jq -r '.npm')
+          npm_v=$(echo "$VERSIONS" | jq -r '.npm')
           [[ -n "$npm_v" ]] || { echo "::error::npm version detection returned empty"; exit 1; }
           echo "✓ tool-versions output structure validated; npm=$npm_v"
 
   action-external-reference:
     name: 'Action: works when consumed by external ref (uses owner/repo/path@v2)'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       # Deliberately NO `actions/checkout` of this repo — proves the action
       # resolves and runs purely via GitHub Actions runtime, which is what a
@@ -1008,7 +1093,7 @@ jobs:
       # when the major bumps (v3). This validates external-ref CONSUMPTION of
       # the published release; per-branch code is covered by every
       # local-checkout job above.
-      - uses: echennells/supply-chain-hardening/action@v2
+      - uses: echennells/supply-chain-hardening/action@v2 # zizmor: ignore[unpinned-uses] -- intentionally tests the documented floating @v2 consumer ref
         id: harden
         with:
           # This job has no Cargo.lock, so without the backend the cargo
@@ -1017,10 +1102,13 @@ jobs:
           install_cargo_cooldown: 'true'
 
       - name: Outputs are populated (same as local-checkout test)
+        env:
+          ECOSYSTEMS_HARDENED: ${{ steps.harden.outputs.ecosystems-hardened }}
+          RELEASE_AGE_HOURS: ${{ steps.harden.outputs.release-age-hours }}
         run: |
-          test -n "${{ steps.harden.outputs.ecosystems-hardened }}"
-          test "${{ steps.harden.outputs.release-age-hours }}" = "48"
-          echo "ecosystems=${{ steps.harden.outputs.ecosystems-hardened }}"
+          test -n "$ECOSYSTEMS_HARDENED"
+          test "$RELEASE_AGE_HOURS" = "48"
+          echo "ecosystems=$ECOSYSTEMS_HARDENED"
 
       - name: Env vars propagated
         run: |
@@ -1040,7 +1128,7 @@ jobs:
       # step; the inverse job below asserts npm's. It was `never` until v2.1.0,
       # while v2.0.0 had three harden.sh bugs this combination found (#29). A red
       # step here means the published release regressed for real consumers.
-      - uses: echennells/supply-chain-hardening/action/verify@v2
+      - uses: echennells/supply-chain-hardening/action/verify@v2 # zizmor: ignore[unpinned-uses] -- intentionally tests the documented floating @v2 consumer ref
         id: verify
         with:
           fail-on: config
@@ -1063,12 +1151,15 @@ jobs:
   action-npm-age-gate-env-key:
     name: 'Action: npm age-gate env key is the one npm reads (regression catcher)'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     # npm ignores NPM_CONFIG_MINIMUM_RELEASE_AGE. The action shipped that dead
     # key while its .npmrc used the correct min-release-age, so the gate held
     # via the file layer and the env layer was silently a no-op — invisible to
     # any test that only checks behavior. This asserts the key by name.
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: ./action
         with:
@@ -1087,12 +1178,15 @@ jobs:
   action-blocks-bunx:
     name: 'Action: bunx cannot fetch-and-execute (finding V5)'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     # bunx is a SEPARATE entry point from bun: wrapping the bun binary leaves
     # it untouched and ~/.bunfig.toml never applies to it. Before the bunx
     # wrapper, `bunx <pkg>` downloaded and ran arbitrary code on a host whose
     # bun was already hardened.
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Install bun BEFORE the action (so the wrapper lands on it)
         run: |
@@ -1122,11 +1216,14 @@ jobs:
   action-cargo-locked:
     name: 'Action: cargo wrapper injects --locked'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     # There is no config or env route to --locked, so the wrapper is the only
     # mechanism. This proves it behaviorally: a lockfile deliberately out of
     # sync with Cargo.toml builds fine WITHOUT --locked and must fail WITH it.
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Build a project whose lockfile is out of sync
         run: |
@@ -1162,12 +1259,15 @@ jobs:
   action-go-persisted-without-env:
     name: 'Action: go hardening survives with the env layer stripped'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     # go is the one ecosystem with no config file behind its settings, so it
     # was the single thing that made the "generic across CI" claim untrue.
     # `go env -w` is the fix; this proves the file layer holds on its own by
     # unsetting every variable the action exported.
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: ./action
         with:
@@ -1186,12 +1286,15 @@ jobs:
   action-emit-plain:
     name: 'Action: --emit=plain works with no CI variables at all'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     # The portability claim in the README, exercised. Running the script with
     # every GitHub marker stripped must still harden and must produce a
     # sourceable env file — this is the path Drone/Woodpecker and a Dockerfile
     # would take.
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Run bare, outside any CI context
         run: |
@@ -1226,6 +1329,7 @@ jobs:
   action-sfw-wrapper-not-shadowed:
     name: 'Action: the sfw npm wrapper lands on the npm PATH resolves'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     # setup-node puts npm in /opt/hostedtoolcache and PREPENDS it to PATH, so
     # a wrapper written to a hardcoded /usr/local/bin/npm is never reached.
     # That shipped: sfw installed, wrapper written, sfw-installed=true, and
@@ -1233,6 +1337,8 @@ jobs:
     # matters — the wrapper must be on the binary PATH actually resolves.
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
@@ -1276,7 +1382,7 @@ jobs:
             exit 1
           }
 
-      - name: npm still works through the wrapper, AS THE RUNNER USER, through sfw
+      - name: npm still works through the wrapper, AS THE RUNNER USER, through sfw # zizmor: ignore[adhoc-packages] -- real npm install through hardened sfw wrapper
         # A real install, not just `npm init`. sfw keeps its cache inside its
         # own package directory, which `sudo npm install -g` makes root-owned;
         # before the action warmed it as root, every install through the
@@ -1290,11 +1396,14 @@ jobs:
           test -d node_modules/is-number && echo "npm install through sfw OK"
 
       - name: Output agrees with reality
-        run: test "${{ steps.harden.outputs.sfw-installed }}" = "true"
+        env:
+          SFW_INSTALLED: ${{ steps.harden.outputs.sfw-installed }}
+        run: test "$SFW_INSTALLED" = "true"
 
   action-sfw-pinned-floor:
     name: 'Action: intel sfw works with the GitHub API unreachable (${{ matrix.runner }})'
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -1306,6 +1415,8 @@ jobs:
     # that to happen by chance proves nothing, so this job makes it happen.
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Make api.github.com unreachable for this job
         run: |
@@ -1324,8 +1435,10 @@ jobs:
 
       - name: sfw is installed, and runs the pinned binary
         # python3 for the paths and modes: readlink and stat differ on macOS.
+        env:
+          SFW_INSTALLED: ${{ steps.harden.outputs.sfw-installed }}
         run: |
-          test "${{ steps.harden.outputs.sfw-installed }}" = "true"
+          test "$SFW_INSTALLED" = "true"
           want=$(sed -n 's/^SFW_BINARY_VERSION="\(.*\)"$/\1/p' action/harden.sh)
           case "$(uname -s)-$(uname -m)" in
             Linux-x86_64) asset=sfw-free-linux-x86_64; key=LINUX_X86_64 ;;
@@ -1352,7 +1465,7 @@ jobs:
           print("pinned, root's, and its sha256 matches")
           PY
 
-      - name: npm installs through it, as the runner user
+      - name: npm installs through it, as the runner user # zizmor: ignore[adhoc-packages] -- real npm install through hardened pinned sfw wrapper
         run: |
           grep -q "supply-chain-harden" "$(command -v npm)"
           sfw true && echo "the binary runs"
@@ -1363,6 +1476,7 @@ jobs:
   action-verify-catches-post-hardening-shadowing:
     name: 'Verify: catches a toolchain installed AFTER hardening'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     # The verifier's whole reason to exist. Hardening runs, then a later step
     # installs a fresh Node — which puts an unhardened npm ahead of the wrapper
     # on PATH. Nothing in the job fails; the workflow goes green while
@@ -1376,6 +1490,8 @@ jobs:
     # look like a broken test.
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: How much GitHub API quota this runner has (evidence, not a gate)
         # sfw fetches its binary through the UNAUTHENTICATED API, whose quota is
@@ -1422,20 +1538,23 @@ jobs:
   action-verify-clean-run:
     name: 'Verify: a correctly hardened job reports no gaps'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     # Requires an npm that IMPLEMENTS min-release-age. ubuntu-24.04 ships npm
     # 10.9.8, where the key is accepted, echoed back by `npm config get`, and
     # enforced by nothing — so a stock runner cannot reach zero gaps for npm,
     # and the verifier is right to say so. See the inverse job below.
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
           node-version: '24'
 
-      - name: Ensure npm implements the age gate (>= 11.10.0)
+      - name: Ensure npm implements the age gate (>= 11.10.0) # zizmor: ignore[adhoc-packages] -- pinned npm upgrade for clean-run test, scripts disabled
         run: |
-          npm install -g npm@latest
+          npm install -g --ignore-scripts npm@11.19.1
           echo "npm now $(npm --version)"
 
       # Same for pip. The runner's stock python3 has pip 24.0, where
@@ -1447,7 +1566,7 @@ jobs:
 
       - name: Ensure pip implements the age gate (>= 26.0)
         run: |
-          python3 -m pip install --upgrade 'pip>=26'
+          python3 -m pip install --upgrade --only-binary=:all: 'pip>=26'
           echo "pip now $(python3 -m pip --version)"
 
       - uses: ./action
@@ -1455,15 +1574,46 @@ jobs:
           ecosystems: npm,pip
       - uses: ./action/verify
 
+  # The stock tools of each image, with no setup-node or setup-python. `verify` fails on any
+  # gap, so it proves the wait of npm, of pip and of the pip in a new environment.
+  action-upgrade-tools:
+    name: 'upgrade_tools: ${{ matrix.os }} gets an npm and a pip that wait'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: ./action
+        with:
+          ecosystems: npm,pip
+          upgrade_tools: npm,pip
+      - name: npm, pip, sudo pip and the pip of a new environment know the wait
+        run: |
+          python3 -m venv "$RUNNER_TEMP/v"
+          npm --version; npm install --help | grep -q -- --min-release-age
+          for p in pip 'python3 -m pip' 'sudo pip' "$RUNNER_TEMP/v/bin/pip"; do
+            $p --version
+            $p install --help | grep -q -- --uploaded-prior-to || { echo "::error::$p does not know the wait"; exit 1; }
+          done
+      - uses: ./action/verify
+
   action-verify-reports-inert-npm-gate:
     name: 'Verify: reports the age gate as a GAP on an npm that lacks it'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     # The more valuable half. A detector that only ever passes is not a
     # detector. ubuntu-24.04's stock npm 10.9.8 does NOT implement
     # min-release-age, so the verifier MUST report it — proving it discriminates
     # by implementation rather than by echoing our own config back at us.
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Record the stock npm version
         run: npm --version
@@ -1478,6 +1628,8 @@ jobs:
         uses: ./action/verify
 
       - name: Assert it detected the inert gate rather than passing
+        env:
+          OUTCOME: ${{ steps.v.outcome }}
         run: |
           major=$(npm --version | cut -d. -f1)
           minor=$(npm --version | cut -d. -f2)
@@ -1485,7 +1637,7 @@ jobs:
             echo "runner npm now implements min-release-age; nothing to detect"
             exit 0
           fi
-          if [ "${{ steps.v.outcome }}" = "success" ]; then
+          if [ "$OUTCOME" = "success" ]; then
             echo "::error::npm $(npm --version) does not implement min-release-age, but the verifier reported no gap — it is echoing our config back instead of probing"
             exit 1
           fi
@@ -1494,6 +1646,7 @@ jobs:
   action-verify-reports-inert-pip-gate:
     name: 'Verify: reports the pip age gate as a GAP on a pip that lacks it'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     # The pip half of the pair above. ubuntu-24.04's stock python3 has pip 24.0,
     # which accepts uploaded-prior-to in pip.conf and ignores it, so
     # `python3 -m pip install` is not age-gated there. The verifier must say so
@@ -1501,6 +1654,8 @@ jobs:
     # it on THIS row, not fail for some other reason.
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Record the stock pip version
         run: python3 -m pip --version

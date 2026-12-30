@@ -2039,7 +2039,7 @@ pnpm_row() { grep -E "pnpm $1 " <<<"$output"; }
   # reads neither ("undefined", MEASURED on 9.15.9 to 12.23.0).
   pnpm_says 11.29.0 undefined undefined
   harden ECOSYSTEMS=pnpm -- --emit=plain >/dev/null
-  assert_file_contains "$PNPM_DIR/config.yaml" "ignoreScripts: true"
+  assert_file_contains "$PNPM_DIR/config.yaml" "ignoreScripts: false"
   run verify_sourced --emit=plain
   [ "$status" -eq 1 ]
   [[ "$(pnpm_row 'lifecycle scripts blocked')" == "GAP    PARSED      "*"reports ignore-scripts=undefined"*"$PNPM_DIR/config.yaml"* ]] || { echo "$output" | grep pnpm; false; }
@@ -2072,14 +2072,88 @@ pnpm_row() { grep -E "pnpm $1 " <<<"$output"; }
   [[ "$(pnpm_row 'age gate')" == "OK     PARSED      "* ]] || { echo "$output" | grep pnpm; false; }
 }
 
-@test "pnpm: ignore-scripts=false is WEAK with a declared build allowlist and a GAP without one" {
+@test "pnpm: ignore-scripts=false is OK from 10.26, WEAK with a declared build allowlist and a GAP on an older pnpm" {
   pnpm_says 10.34.9 false 2880
   harden ECOSYSTEMS=pnpm PNPM_BUILT_DEPENDENCIES="esbuild,@scope/native" -- --emit=plain >/dev/null
   run verify_sourced --emit=plain
   [[ "$(pnpm_row 'lifecycle scripts blocked')" == "WEAK   PARSED      "*"pnpm_built_dependencies allows esbuild,@scope/native"* ]] || { echo "$output" | grep pnpm; false; }
   harden ECOSYSTEMS=pnpm -- --emit=plain >/dev/null
   run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'lifecycle scripts blocked')" == "OK     PARSED      "*"only if the project approves it"* ]] || { echo "$output" | grep pnpm; false; }
+  pnpm_says 10.25.0 false 2880
+  run verify_sourced --emit=plain
   [[ "$(pnpm_row 'lifecycle scripts blocked')" == "GAP    PARSED      "*"ignore-scripts=false"* ]] || { echo "$output" | grep pnpm; false; }
+  # pnpm's own switch that approves every package.
+  stub_bin pnpm 'case "$*" in --version) echo 11.29.0 ;; "config get ignore-scripts") echo false ;;
+    "config get dangerously-allow-all-builds") echo true ;; "config get minimum-release-age") echo 2880 ;; *) echo undefined ;; esac'
+  run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'lifecycle scripts blocked')" == "GAP    PARSED      "*"dangerously-allow-all-builds=true"* ]] || { echo "$output" | grep pnpm; false; }
+}
+
+# npm_12 <version> <dangerously-allow-all-scripts>: an npm that knows the settings, with
+# no script block.
+npm_12() {
+  stub_bin npm 'case "$*" in --version) echo "'"$1"'" ;; "config get ignore-scripts"*) echo false ;;
+    "config get dangerously-allow-all-scripts"*) echo "'"$2"'" ;; "config get min-release-age"*) echo 2 ;; *) echo undefined ;; esac'
+}
+
+@test "npm: without the block, npm 12 is OK, an older one a GAP, and so is one told to run all" {
+  local c want
+  for c in 12.2.3:false:OK 11.19.1:false:GAP 12.2.3:true:GAP; do
+    want=${c##*:}; c=${c%:*}
+    npm_12 "${c%:*}" "${c#*:}"
+    harden ECOSYSTEMS=npm -- --emit=plain >/dev/null
+    run verify_sourced --emit=plain
+    grep -qE "^$want +PARSED +npm lifecycle scripts blocked" <<<"$output" || { echo "$c: expected $want"; grep 'npm life' <<<"$output"; return 1; }
+  done
+}
+
+@test "npm: a lower-case npm_config_ variable does not pass for a setting that npm knows" {
+  # npm prints whatever it is given, also for a key it does not know.
+  stub_bin npm 'case "$*" in --version) echo 10.9.8 ;; "config get ignore-scripts"*) echo true ;;
+    "config get min-release-age"*) echo "${npm_config_min_release_age:-undefined}" ;; *) echo undefined ;; esac'
+  harden ECOSYSTEMS=npm -- --emit=plain >/dev/null
+  run verify npm_config_min_release_age=2 -- --emit=plain
+  grep -qE '^GAP +[A-Z]+ +npm (install )?age gate|^GAP .*min-release-age' <<<"$output" || { grep npm <<<"$output"; false; }
+}
+
+@test "bun: with bun's own list, the row installs a package that is listed and one that is not" {
+  # When this bun runs a dependency's script, and whether it runs the project's own.
+  local c want
+  for c in listed-own:OK always-own:GAP never-own:WEAK never-none:OK; do
+    want=${c#*:}; c=${c%:*}
+    stub_bin bun 'case "$1" in
+  --version|-v) echo 1.4.5 ;;
+  --help) echo "Usage: bun <command> [...flags]" ;;
+  install)
+    if [ ! -f dep.tgz ]; then [ '"${c#*-}"' = none ] || : > preinstall-ran; exit 0; fi
+    case '"${c%-*}"' in always) : > ../dep-ran ;; listed) ! grep -q trustedDependencies package.json || : > ../dep-ran ;; esac ;;
+esac'
+    harden ECOSYSTEMS=bun -- --emit=plain >/dev/null
+    run verify_sourced --emit=plain
+    grep -qE "^$want +FUNCTIONAL +bun install scripts blocked" <<<"$output" || { echo "$c: expected $want"; grep 'bun install scripts' <<<"$output"; return 1; }
+  done
+}
+
+@test "uv: python_source_packages makes the source row WEAK and names the packages" {
+  command -v uv >/dev/null || skip "uv not installed"
+  harden ECOSYSTEMS=uv PYTHON_SOURCE_PACKAGES=psycopg2 -- --emit=plain >/dev/null
+  run verify_sourced --emit=plain
+  grep -qE '^WEAK +PARSED +uv sdist builds blocked .*lets it build psycopg2' <<<"$output" || { grep 'uv ' <<<"$output"; false; }
+  harden ECOSYSTEMS=uv -- --emit=plain >/dev/null
+  run verify_sourced --emit=plain
+  grep -qE '^OK +PARSED +uv sdist builds blocked' <<<"$output" || { grep 'uv ' <<<"$output"; false; }
+}
+
+@test "a record that another job left does not excuse what this job allows" {
+  pnpm_says 10.25.0 false 2880
+  harden ECOSYSTEMS=pnpm PNPM_BUILT_DEPENDENCIES=esbuild -- --emit=plain >/dev/null
+  local out; out=$(ls "$(dirname "$ENV_FILE")"/*.outputs)
+  sed -i.bak 's/^job_id=.*/job_id=gitlab:1/' "$out"
+  run env -i PATH="$TEST_BIN:$PATH" HOME="$TEST_HOME" TMPDIR="$TEST_TMP" GITLAB_CI=true CI_JOB_ID=2 \
+    HARDENING_ENV_FILE="$ENV_FILE" bash "$VERIFY_SH" --emit=plain
+  [[ "$output" == *"was written by job"* ]] || { echo "$output" | head -20; false; }
+  [[ "$(pnpm_row 'lifecycle scripts blocked')" != *"pnpm_built_dependencies allows"* ]] || { echo "$output" | grep pnpm; false; }
 }
 
 @test "pnpm: the rows are asked from /, never from the project (its pnpmfile would run)" {

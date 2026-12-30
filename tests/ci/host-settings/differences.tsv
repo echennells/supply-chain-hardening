@@ -1,0 +1,24 @@
+# Settings in which sch and the Action differ: file, setting, sch, Action, and the section of
+# docs/v3/action-and-host.md that says why. "-": not there. Checked by tests/ci/17-host-differences.bats.
+.bundle/config	BUNDLE_FROZEN	-	true	frozen
+.bunfig.toml	[install] frozenLockfile	-	true	frozen
+.cargo/config.toml	[registry] global-min-publish-age	48 hours	-	not-yet
+.composer/config.json	config.audit.block-abandoned	-	true	frozen
+.config/.bunfig.toml	(whole file)	yes	-	delivery
+.config/composer/config.json	(whole file)	-	yes	delivery
+.config/go/env	(whole file)	yes	-	delivery
+.config/pip/pip.conf	[global] uploaded-prior-to	P2D	<date>	dates
+.config/pip/pip.conf	[install] only-binary	-	:all:	source-builds
+.config/pnpm/rc	block-exotic-subdeps	-	true	exotic
+.config/pnpm/rc	ignore-scripts	false	true	install-scripts
+.config/uv/uv.toml	exclude-newer	48 hours	<date>	dates
+.config/uv/uv.toml	no-build	-	true	source-builds
+.gemrc	(whole file)	yes	-	not-yet
+.npmrc	ignore-extension	true	-	project-decides
+.npmrc	ignore-scripts	false	-	install-scripts
+env	CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE	48 hours	-	not-yet
+env	GRADLE_USER_HOME	-	~/.gradle	delivery
+env	NPM_CONFIG_IGNORE_EXTENSION	true	-	project-decides
+env	pnpm_config_minimum_release_age	2880	-	project-decides
+env	pnpm_config_minimum_release_age_exclude	[]	-	project-decides
+env	pnpm_config_minimum_release_age_strict	true	-	project-decides

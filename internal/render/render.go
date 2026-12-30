@@ -362,6 +362,10 @@ func envBlock(w *writer, s Settings, d derived, _ Facts) {
 	if d.npmEnvApproves {
 		ignoreScripts = ""
 	}
+	extension := ""
+	if d.npmIgnoreExtension {
+		extension = "true"
+	}
 	goflags := ""
 	if s.GoFlagsMod != "" {
 		goflags = "-mod=" + s.GoFlagsMod
@@ -374,6 +378,7 @@ func envBlock(w *writer, s Settings, d derived, _ Facts) {
 		"NPM_CONFIG_UPDATE_NOTIFIER=" + tf(s.NpmUpdateNotifier),
 		"NPM_CONFIG_MIN_RELEASE_AGE=" + age,
 		"NPM_CONFIG_ALLOW_GIT=" + git,
+		"NPM_CONFIG_IGNORE_EXTENSION=" + extension, // not v2's
 		"pnpm_config_minimum_release_age=" + itoa(policy.PnpmMinReleaseAgeMinutes(d.h)),
 		"pnpm_config_minimum_release_age_exclude=" + d.pnpmExcludes,
 		"pnpm_config_minimum_release_age_strict=true", // decision 50 (not v2's)

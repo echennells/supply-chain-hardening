@@ -674,7 +674,7 @@ func TestHelperPOL1_4InPlace(t *testing.T) {
 	content, err := os.ReadFile(host)
 	if !step("read", err) || !step("stat", syscall.Stat(host, &st)) ||
 		!step("private mounts", unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, "")) ||
-		!step("tmpfs", unix.Mount("tmpfs", mnt, "tmpfs", 0, "size=4k,mode=0755")) ||
+		!step("tmpfs", unix.Mount("tmpfs", mnt, "tmpfs", 0, fmt.Sprintf("size=%d,mode=0755", max(1, (len(content)+4095)/4096)*4096))) ||
 		!step("file", os.WriteFile(mnt+"/f", content, 0o600)) ||
 		!step("chown", os.Chown(mnt+"/f", int(st.Uid), int(st.Gid))) ||
 		!step("chmod", os.Chmod(mnt+"/f", os.FileMode(st.Mode&0o777))) ||
@@ -684,6 +684,10 @@ func TestHelperPOL1_4InPlace(t *testing.T) {
 	}
 	pol2Hooks(treeRoot)
 	nowUTC = func() time.Time { return xr1Now }
+	if xdg, ok := strings.CutPrefix(args[3], "XDG_CONFIG_HOME="); ok {
+		os.Setenv("XDG_CONFIG_HOME", xdg)
+		args = append(args[:3:3], args[4:]...)
+	}
 	code, out, errs := runSch("", append([]string{"sch"}, args[3:]...)...)
 	after, _ := os.ReadFile(mnt + "/f")
 	fmt.Printf("MOUNTED FILE %d bytes before, %d after\n", len(content), len(after))
@@ -785,6 +789,47 @@ func fullMountRun(t *testing.T, tr *testfs.Tree, dest string, cli ...string) str
 		t.Fatalf("child: %v\n%s", err, out)
 	}
 	return out
+}
+
+// remove puts the files back and then cannot save that in the record (here a
+// mount point, which cannot be unlinked). The marker stays, as after a crash.
+// A removal that is refused before it changed a file leaves none.
+func TestRemoveThatCannotSaveItsRecord(t *testing.T) {
+	const npmrc, own = "/home/u/.npmrc", "fund=true\n"
+	tr := xr1UserHost(t)
+	tr.File(npmrc, own, testfs.UID, testfs.UserGID, 0o600)
+	p2d2UserApply(t, tr)
+	out := fullMountRun(t, tr, xr1UserRec, "remove", "--home-only")
+	if got, _ := tr.Read(npmrc); got != own || !strings.Contains(out, "EXIT 1\n") || !tr.Exists(xr1UserRec) {
+		t.Fatalf("CONTROL: %q\n%s", got, out)
+	}
+	if !tr.Exists("/home/u/"+safefs.ApplyPending) || !strings.Contains(out, "stays in your home") {
+		t.Error("the marker is gone, though the record still lists the files")
+	}
+	if again := xr1RunUser(t, tr, "apply", "--home-only"); !strings.Contains(again, "unfinished apply") {
+		t.Errorf("the next apply:\n%s", again)
+	}
+
+	tr = xr1UserHost(t)
+	p2d2UserApply(t, tr)
+	rec, _ := tr.Read(xr1UserRec)
+	tr.File(xr1UserRec, strings.Replace(rec, "{", "{ ", 1)+"x", testfs.UID, testfs.UserGID, 0o600)
+	if out := xr1RunUser(t, tr, "remove", "--home-only"); !strings.Contains(out, "EXIT 1") || tr.Exists("/home/u/"+safefs.ApplyPending) {
+		t.Errorf("refused before any change, and a marker is left:\n%s", out)
+	}
+
+	// The record is gone, and only the note of its folder cannot be updated.
+	tr = xr1UserHost(t)
+	if out := configRun(t, tr, "/home/u/cfg", "apply", "--home-only"); !strings.Contains(out, "EXIT 0") || !tr.Exists("/home/u/"+locationFile) {
+		t.Fatalf("setup:\n%s", out)
+	}
+	out = fullMountRun(t, tr, "/home/u/"+locationFile, "XDG_CONFIG_HOME=/home/u/cfg", "remove", "--home-only")
+	if !strings.Contains(out, "EXIT 1") || !strings.Contains(p2d2Line(out, locationFile), "refused") || tr.Exists("/home/u/cfg/supply-chain-hardening/record.json") {
+		t.Fatalf("CONTROL:\n%s", out)
+	}
+	if tr.Exists("/home/u/"+safefs.ApplyPending) || strings.Contains(out, "stays in your home") {
+		t.Errorf("a marker is left though the record is gone:\n%s", out)
+	}
 }
 
 func TestIncompleteInPlaceApply(t *testing.T) {

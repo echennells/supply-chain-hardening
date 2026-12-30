@@ -33,6 +33,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
+	"github.com/echennells/supply-chain-hardening/internal/wrapper"
 )
 
 const (
@@ -142,6 +143,9 @@ func Run(r *trust.Resolver, pol trust.Policy, home string) Result {
 	env := UserEnv()
 	if env == nil {
 		return Result{}
+	}
+	if raw, ok := env["PATH"]; ok {
+		env["PATH"] = wrapper.Unwrapped(raw, home)
 	}
 	return runWith(r, pol, home, UserWorkDir(), unix.Geteuid(), env, nil)
 }

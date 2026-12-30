@@ -1,6 +1,6 @@
 name: release
 
-# WHAT PUBLISHES THIS ACTION IS A TAG, NOT A BUILD.
+# WHAT PUBLISHES THE ACTION ON PRE-v3 MAJORS IS A TAG, NOT A BUILD.
 #
 # Consumers write `uses: echennells/supply-chain-hardening/action@v2`, and
 # GitHub resolves that ref against this repo when the job starts. If the ref
@@ -13,37 +13,42 @@ name: release
 # readers, and no test could catch it because the failure is in GitHub's ref
 # resolution, upstream of everything this repo runs.
 #
-# So this workflow has exactly one job: keep the floating major tag pointing
-# at the newest release on that major. Push v2.1.0 and `v2` moves to it.
-# Pre-releases (v2.1.0-rc.1) get a GitHub Release but do NOT move `v2` —
-# a consumer pinned to @v2 must never be handed a release candidate.
+# So this workflow keeps the floating major tag pointing at the newest release
+# on pre-v3 majors. Push v2.1.0 and `v2` moves to it. Pre-releases
+# (v2.1.0-rc.1) get a GitHub Release but do NOT move `v2` — a consumer pinned
+# to @v2 must never be handed a release candidate.
 #
-# The pre-releases of v3 are the Go program sch. release-sch.yml builds and
-# publishes them.
+# All v3 releases (both prereleases like v3.0.0-rc.1 and stable releases like
+# v3.0.0) are unified in release-sch.yml, which builds and attests the sch
+# binaries AND moves the floating v3 Action tag for stable releases.
 
 on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-*'
+      - '!v3.[0-9]+.[0-9]+'
       - '!v3.[0-9]+.[0-9]+-*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing vX.Y.Z tag to (re-)publish and point its major tag at'
+        description: 'Existing pre-v3 vX.Y.Z tag to (re-)publish and point its major tag at'
         required: true
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   publish:
     name: 'Publish ${{ github.event.inputs.tag || github.ref_name }}'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Resolve the tag being published
         id: tag
@@ -56,15 +61,18 @@ jobs:
         run: |
           set -euo pipefail
           tag="${INPUT_TAG:-$REF_NAME}"
-          case "$tag" in
-            v3.*-*) echo "::error::release-sch.yml publishes '$tag'"; exit 1 ;;
-            v[0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "::error::'$tag' is not a vX.Y.Z tag"; exit 1 ;;
-          esac
+          semver='^v([0-9]+)\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          [[ "$tag" =~ $semver ]] || {
+            echo "::error::'$tag' is not a vX.Y.Z tag"; exit 1
+          }
+          major="v${BASH_REMATCH[1]}"               # v2.1.0 -> v2
+          if [ "$major" = v3 ]; then
+            echo "::error::release-sch.yml publishes '$tag' (unified v3 release for sch and the Action)"
+            exit 1
+          fi
           git rev-parse -q --verify "refs/tags/$tag" >/dev/null || {
             echo "::error::tag '$tag' does not exist in this repo"; exit 1
           }
-          major="${tag%%.*}"                       # v2.1.0 -> v2
           prerelease=false
           case "$tag" in *-*) prerelease=true ;; esac
           {
@@ -82,7 +90,7 @@ jobs:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
-          for f in action/action.yml action/harden.sh action/verify/action.yml action/verify.sh; do
+          for f in action/action.yml action/harden.sh action/verify/action.yml action/verify.sh files/verify-probes.sh; do
             git cat-file -e "$TAG:$f" 2>/dev/null || {
               echo "::error::$f is missing at $TAG — refusing to publish"; exit 1
             }
@@ -94,14 +102,35 @@ jobs:
         env:
           TAG: ${{ steps.tag.outputs.tag }}
           MAJOR: ${{ steps.tag.outputs.major }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
+          # Only the newest release of a major moves its tag. A fix for an older
+          # one (v2.1.2 after v2.2.0), or a second run for an older tag, would
+          # take everybody on @v2 back.
+          newest=$(git tag -l "$MAJOR.*" --sort=v:refname | { grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' || true; } | tail -n 1)
+          if [ "$newest" != "$TAG" ]; then
+            echo "::notice::$newest is newer than $TAG, so $MAJOR was left where it was."
+            exit 0
+          fi
           git config user.name  'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
           # Annotated, so `git describe` and the Marketplace both show
           # something meaningful rather than a bare lightweight ref.
           git tag -f -a "$MAJOR" -m "$MAJOR -> $TAG" "$TAG^{commit}"
-          git push -f origin "refs/tags/$MAJOR"
+          # Pass the token via GIT_CONFIG_* env vars so persist-credentials: false
+          # stays in effect (nothing written to .git/config and nothing on argv).
+          if [ -n "${GH_TOKEN:-}" ]; then
+            server="${GITHUB_SERVER_URL:-https://github.com}"
+            auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+            GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.${server%/}/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+              git push -f origin "refs/tags/$MAJOR"
+          else
+            git push -f origin "refs/tags/$MAJOR"
+          fi
           echo "$MAJOR now points at $TAG"
 
       - name: Skipped major tag (pre-release)
