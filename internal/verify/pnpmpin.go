@@ -3,7 +3,7 @@ package verify
 import (
 	"encoding/json"
 	"fmt"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"strings"
@@ -107,10 +107,10 @@ func pnpmRange(text string) (out []span, ok bool) {
 // pnpm-workspace.yaml above, else the nearest. pnpm 11 and later take
 // devEngines before packageManager, pnpm 10 does not read it.
 func (c *runCtx) pnpmAsked(host policy.Version) (text, file string, err error) {
-	if c.projects == nil || !strings.HasPrefix(c.projects.WorkDir, "/") {
+	if c.projects == nil || !strings.HasPrefix(c.projects.SearchFrom, "/") {
 		return "", "", nil
 	}
-	dir, near, there := filepath.Clean(c.projects.WorkDir), "", func(p string) bool {
+	dir, near, there := filepath.Clean(c.projects.SearchFrom), "", func(p string) bool {
 		_, err := c.opts.Resolver.Peek(p, 0)
 		return err == nil
 	}
@@ -185,11 +185,11 @@ var inPackage = regexp.MustCompile(`/node_modules/(?:@[^/]*/)?[^@/][^/]*$`)
 // loadSpecAndEnv): packageManager of the nearest package.json that has one,
 // else devEngines of the topmost package.json, a range too.
 func (c *runCtx) corepackAsked(tool string) (text, file string, err error) {
-	if c.projects == nil || !strings.HasPrefix(c.projects.WorkDir, "/") || c.env["COREPACK_ENABLE_PROJECT_SPEC"] == "0" {
+	if c.projects == nil || !strings.HasPrefix(c.projects.SearchFrom, "/") || c.env["COREPACK_ENABLE_PROJECT_SPEC"] == "0" {
 		return "", "", nil
 	}
 	var engines json.RawMessage
-	dir := filepath.Clean(c.projects.WorkDir)
+	dir := filepath.Clean(c.projects.SearchFrom)
 	for range 64 {
 		if !inPackage.MatchString(dir) {
 			p := filepath.Join(dir, "package.json")
@@ -302,7 +302,7 @@ func (c *runCtx) checkPin(h handOver, bin string, host policy.Version, blocked b
 	for _, k := range envSpellings(c.env, "npm_config_ignore_scripts") {
 		blocked = blocked || strings.EqualFold(strings.TrimSpace(c.env[k]), "true")
 	}
-	if data, ok := c.readUserFile(filepath.Join(c.opts.Home, ".npmrc")); ok {
+	if data, ok := c.readUserFile(c.homeFile(".npmrc")); ok {
 		v, known := npmrc.EffectiveIgnoreScripts(data)
 		blocked = blocked || known && v
 	}
@@ -322,7 +322,7 @@ func (c *runCtx) checkPin(h handOver, bin string, host policy.Version, blocked b
 // project. A version manager can start another one in some folder, and apply
 // looks at them all.
 func (c *runCtx) checkOtherCopies(tool, row string) {
-	if data, ok := c.readUserFile(filepath.Join(c.opts.Home, ".npmrc")); ok {
+	if data, ok := c.readUserFile(c.homeFile(".npmrc")); ok {
 		if v, known := npmrc.EffectiveIgnoreScripts(data); known && v {
 			return // each one that has no list of its own reads this file
 		}

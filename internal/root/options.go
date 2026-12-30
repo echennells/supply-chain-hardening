@@ -13,7 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"strings"

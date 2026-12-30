@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 // Command sch is supply-chain-hardening v3: one static binary. Under its own
 // name it is the CLI; under a wrapped tool's name (argv[0]) it is that tool's
@@ -27,7 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"runtime"
 	"runtime/debug"
@@ -47,10 +47,10 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/verify"
 	"github.com/echennells/supply-chain-hardening/internal/wrapper"
-	"golang.org/x/sys/unix"
 )
 
 // version is set at release time with -ldflags "-X main.version=...".
@@ -89,7 +89,7 @@ func mainWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "sch: inherited descriptors cannot be closed on exec: "+err.Error())
 		return 1
 	}
-	return run(args, stdin, stdout, stderr)
+	return run(args, stdin, written(stdout), written(stderr))
 }
 
 func defaultNowUTC() time.Time { return time.Now().UTC() }
@@ -104,13 +104,15 @@ var (
 	runRootHelper = sudoRootApply
 	nowUTC        = defaultNowUTC
 	runProbe      = probe.Run
+	onWSL1        = safefs.OnWSL1 // where sch can write no file
 	// betweenCheckAndWrite runs after both halves' checks passed and before
 	// the user half writes (a test changes a file there, S3C2R2-7).
 	betweenCheckAndWrite = func() {}
 )
 
-// sch names: "sch" or a release file name such as sch-linux-amd64.
-var schName = regexp.MustCompile(`^sch([-_.][A-Za-z0-9._-]+)?$`)
+// sch names: "sch" or a release file name such as sch-linux-amd64, also with the
+// number that a browser gives to a second download: "sch-windows-amd64 (1).exe".
+var schName = regexp.MustCompile(`^sch([-_.][A-Za-z0-9._-]+)?( ?\([0-9]+\)(\.exe)?)?$`)
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	argv0 := "sch"
@@ -120,7 +122,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if name, ok := wrapper.Name(argv0); ok {
 		return wrapper.Run(name, args[1:], stderr)
 	}
-	if base := filepath.Base(argv0); !schName.MatchString(base) {
+	if base := calledAs(argv0); !schName.MatchString(base) {
 		// I1: a link or copy under some other name must not become the CLI.
 		fmt.Fprintf(stderr, "sch: %s: refused: not a wrapped tool's name and not sch, so nothing was run\n", trust.Quote(base))
 		return wrapper.ExitRefused
@@ -136,7 +138,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		// resource limits (P2D1-1: sudo passes them on) before it reads or
 		// writes anything. docs/v3/inherited-state.md lists the rest of what
 		// a root sch inherits, and what it does with each.
-		asRoot := os.Geteuid() == 0
+		asRoot := unix.Geteuid() == 0
 		st := startStops(asRoot)
 		curStops = st
 		defer func() { curStops = nil }()
@@ -178,6 +180,10 @@ func resetLimitsIf(asRoot bool) error {
 
 // command runs the subcommand args[1].
 func command(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if onWindows && (args[1] == "root-apply" || args[1] == "root-remove") {
+		fmt.Fprintln(stderr, "sch "+args[1]+": not on Windows, where sch writes only your own files")
+		return 2
+	}
 	switch args[1] {
 	case "version":
 		fmt.Fprintln(stdout, versionLine())
@@ -249,7 +255,7 @@ remove takes:
   --home-only                   remove only your own recorded files (no sudo)
   --forget PATH                 drop PATH from sch's record and touch no file (repeatable): the way
                                 out of a refusal, once you have made PATH what you want by hand
-`)
+`+usageHere)
 }
 
 func versionLine() string {
@@ -308,6 +314,14 @@ type flags struct {
 	fixedCutoff              bool
 }
 
+// personal: there is no root half in this run.
+func (f flags) personal() bool { return f.homeOnly || onWindows }
+
+// setsVariables: this run writes variables for the account.
+func (f flags) setsVariables() bool {
+	return f.opts.EnvLayer && !f.homeOnly && f.planPath == "" && variableStore() != nil
+}
+
 func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (flags, bool) {
 	var f flags
 	f.opts.Configs = true
@@ -315,7 +329,7 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.IntVar(&f.opts.ReleaseAgeHours, "release-age-hours", 48, "the release window in hours")
-	fs.BoolVar(&f.opts.EnvLayer, "env-layer", true, "write the env layer ("+root.EnvLayerFile()+")")
+	fs.BoolVar(&f.opts.EnvLayer, "env-layer", true, envLayerUsage)
 	fs.BoolVar(&f.opts.Podman, "podman", false, "write /etc/containers/policy.json and registries.conf")
 	fs.BoolVar(&f.opts.AgentHost, "agent-host", false, "system-wide defaults for dedicated agent hosts")
 	fs.Var(optBool{&f.opts.PythonSafePath}, "python-safe-path", "export PYTHONSAFEPATH=1 in the env layer")
@@ -341,9 +355,12 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 	// POL1-7: --agent-host, --python-safe-path and --uv-exclude-newer-env
 	// only add variables to the env layer; with none written they would be
 	// accepted and do nothing.
-	if v := f.opts.EnvOnlyVars(); len(v) > 0 && (!f.opts.EnvLayer || f.homeOnly) {
+	if v := f.opts.EnvOnlyVars(); len(v) > 0 && (!f.opts.EnvLayer || f.personal()) {
 		why := "--env-layer=false"
-		if f.homeOnly {
+		switch {
+		case onWindows:
+			why = "sch on Windows"
+		case f.homeOnly:
 			why = "--home-only"
 		}
 		fmt.Fprintf(stderr, "sch %s: refused: %s would be exported only by the env layer, which %s does not write (from --agent-host, --python-safe-path or --uv-exclude-newer-env; =false turns either variable off); nothing was changed\n",
@@ -354,7 +371,11 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 	// host /etc/zshenv root does not take, with a note, and the rest is
 	// applied. One asked for (--env-layer), or needed by an env-only
 	// variable, refuses instead.
-	f.opts.EnvLayerDefault = root.ZshenvLayer() && f.opts.EnvLayer && !explicitEnvLayer && !f.homeOnly && len(f.opts.EnvOnlyVars()) == 0
+	f.opts.EnvLayerDefault = root.ZshenvLayer() && f.opts.EnvLayer && !explicitEnvLayer && !f.personal() && len(f.opts.EnvOnlyVars()) == 0
+	if onWindows && f.opts.Podman {
+		fmt.Fprintln(stderr, "sch "+name+": --podman: not on Windows")
+		return f, false
+	}
 	if err := f.opts.Validate(); err != nil {
 		fmt.Fprintln(stderr, "sch "+name+": "+err.Error())
 		return f, false
@@ -379,7 +400,7 @@ func cmdApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// Decision 1: sch apply runs as the person. Under sudo (or doas, or
 	// pkexec) it would write the person's files as root. These variables only
 	// pick this message; root never takes an account from them.
-	if os.Geteuid() == 0 && (os.Getenv("SUDO_UID") != "" || os.Getenv("DOAS_USER") != "" || os.Getenv("PKEXEC_UID") != "") {
+	if unix.Geteuid() == 0 && (os.Getenv("SUDO_UID") != "" || os.Getenv("DOAS_USER") != "" || os.Getenv("PKEXEC_UID") != "") {
 		fmt.Fprintln(stderr, "sch apply: run as yourself; sch asks sudo for the root part")
 		return 2
 	}
@@ -392,7 +413,7 @@ func cmdApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // both runs the user half, then the root half.
 func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) int {
-	euid := os.Geteuid()
+	euid := unix.Geteuid()
 	if euid == 0 && f.planPath != "" {
 		fmt.Fprintln(stderr, "sch: --plan is not taken as root (decision 7); root's own files come from the built-in planner")
 		return 2
@@ -419,10 +440,16 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		return 1
 	}
 	defer r.Close()
+	if onWSL1() {
+		// Otherwise the preflight finds nothing wrong, and the apply asks
+		// for the password first and is then refused.
+		fmt.Fprintln(stderr, "sch: this kernel cannot rename a file without replacing another one, and sch writes no file without that. This is so in WSL 1; sch works in WSL 2. Nothing was changed.")
+		return 1
+	}
 
 	p, ex, pr, notes, err := userHalf(r, f, stdin)
 	if err != nil {
-		fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+")")
+		fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+")")
 		fmt.Fprintln(stderr, "sch: "+err.Error())
 		return 2
 	}
@@ -442,14 +469,14 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			fmt.Fprintln(stderr, "sch: "+warning)
 		}
 	}
-	if preflight && euid != 0 && !f.homeOnly {
+	if preflight && euid != 0 && !f.personal() {
 		notes = append(notes, "this preview does not test sudo access. For user files only, run sch preflight --home-only")
 	}
 	// POL1-3: a stop signal ends the user half between steps, and its record
 	// is written for the steps done (recordUser).
 	ex.Stop = stopCtx()
 	if pr.Probed {
-		if extra := enrichRootOptions(&f.opts, pr, f.homeOnly); extra != "" {
+		if extra := enrichRootOptions(&f.opts, pr, f.personal()); extra != "" {
 			notes = append(notes, extra)
 		}
 		if err := f.opts.Validate(); err != nil {
@@ -518,12 +545,20 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			userRs = append(userRs, rr)
 		}
 	}
+	vars, varNotes, varRefusal := f.planVariables(r, ex, pr, p, userRs)
+	if varRefusal != nil {
+		userRs = append(userRs, *varRefusal)
+	}
+	notes = append(notes, varNotes...)
+	userRs = append(userRs, vars.preview()...)
 	userRefused := report.AnyRefused(userRs)
+	varsDone := f.dryRun && (!userRefused || f.opts.SkipRefused) // or would be done
 
 	writeUser := func() {
 		betweenCheckAndWrite()
 		userRs = nil // Preview outcomes cannot count as changes if marking fails.
 		var complete func() error
+		letGo := func() {}
 		refuse := func(err error) {
 			userRs = append(userRs, report.Result{Op: "record", Dest: safefs.ApplyPending, Index: len(userRs) + 1, Outcome: report.Refused, Detail: err.Error()})
 			userRefused = true
@@ -549,8 +584,37 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 				}
 				return
 			}
+			// The record goes last. If it could not, sch would not know its own files any more.
+			if d, err := r.OpenDir(f.scopes.recordDir, ex.Policy); err == nil {
+				defer d.Close()
+				if letGo, err = safefs.Hold(d, root.RecordName); err != nil {
+					letGo = func() {}
+					refuse(err)
+					if err := complete(); err != nil {
+						refuse(err)
+					}
+					return
+				}
+				defer letGo()
+			}
+			if onWindows {
+				dirs := []string{f.scopes.home, f.scopes.recordDir}
+				for _, s := range p.Steps {
+					dirs = append(dirs, filepath.Dir(s.Dest))
+				}
+				sweepLeftovers(r, ex.Policy, dirs)
+			}
 		}
 		userRs = leaveUnread(p, ex.Apply(p), &notes)
+		// The record gets the old variables before one of them changes.
+		var vars *variables
+		var varRefusal *report.Result
+		if !report.AnyRefused(userRs) || f.opts.SkipRefused {
+			if vars, _, varRefusal = f.planVariables(r, ex, pr, p, userRs); vars != nil {
+				f.scopes.variables = vars.record
+			}
+		}
+		letGo()
 		// Record every successful step even if another was refused.
 		if f.planPath == "" {
 			var note string
@@ -569,6 +633,13 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 				userRefused = true
 				return
 			}
+			if varRefusal != nil {
+				userRs = append(userRs, *varRefusal)
+			}
+			written := vars.write(stopCtx())
+			userRs = append(userRs, written...)
+			_, changed := countVariables(written, false)
+			varsDone = vars != nil && (changed > 0 || !report.AnyRefused(written))
 			if err := complete(); err != nil {
 				refuse(err)
 				return
@@ -583,9 +654,9 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	var sch string
 	var rootChecked, rootChanged int
 
-	if f.dryRun || f.homeOnly || euid == 0 {
-		if f.homeOnly {
-			rootLabel = "== root's files: skipped (--home-only)"
+	if f.dryRun || f.personal() || euid == 0 {
+		if f.personal() {
+			rootLabel = noRootHalf
 		} else if euid == 0 || preflight {
 			rootLabel = "== root's files"
 			if preflight && euid != 0 {
@@ -614,9 +685,9 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			// The check is the whole of a preflight or a dry run.
 		case (userRefused || rootRefused) && !f.opts.SkipRefused:
 			notes = zshenvNotes(notes, rootRs, rootOut.String(), true)
-			fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
-			report.Print(stdout, userRs)
-			if f.homeOnly {
+			fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+"): checked only, nothing was changed")
+			printYours(stdout, userRs)
+			if f.personal() {
 				fmt.Fprintln(stdout, rootLabel)
 			} else {
 				fmt.Fprintln(stdout, rootLabel+": checked only, nothing was changed")
@@ -633,7 +704,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			writeUser()
 			rootRs, rootOut = nil, bytes.Buffer{}
 			switch {
-			case f.homeOnly:
+			case f.personal():
 			case stopCtx().Err() != nil:
 				// POL1-2: root as the caller runs both halves in this
 				// process, and no half starts after a stop signal.
@@ -649,8 +720,8 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		// Non-root real `sch apply` with root half (Decision 25: single sudo).
 		rootLabel = "== root's files (sudo sch root-apply)"
 		if userRefused && !f.opts.SkipRefused {
-			fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
-			report.Print(stdout, userRs)
+			fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+"): checked only, nothing was changed")
+			printYours(stdout, userRs)
 			fmt.Fprintln(stdout, "== root's files: skipped (a step of yours was refused; nothing was changed)")
 			fmt.Fprintln(stderr, "sch: a step was refused, so nothing was changed; the refused lines say why")
 			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
@@ -658,15 +729,15 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		}
 		if stopCtx().Err() != nil {
 			// POL1-3: a stop signal came before sudo: nothing was changed.
-			fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
-			report.Print(stdout, userRs)
+			fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+"): checked only, nothing was changed")
+			printYours(stdout, userRs)
 			fmt.Fprintln(stdout, notStartedLabel)
 			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
 			return 1
 		}
 		if sch, rootErr = rootSch(r); rootErr != nil {
-			fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
-			report.Print(stdout, userRs)
+			fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+"): checked only, nothing was changed")
+			printYours(stdout, userRs)
 			fmt.Fprintln(stdout, rootLabel+": checked only, nothing was changed")
 			fmt.Fprintln(stderr, "sch: the root half: "+rootErr.Error())
 			fmt.Fprintln(stderr, "sch: "+personalHint)
@@ -684,8 +755,8 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		rootSilent := rootErr != nil && rootOut.Len() == 0
 		if (!f.opts.SkipRefused && rootRefused) || rootSilent {
 			notes = zshenvNotes(notes, nil, rootStr, !rAnyChanged)
-			fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
-			report.Print(stdout, userRs)
+			fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+"): checked only, nothing was changed")
+			printYours(stdout, userRs)
 			switch {
 			case rootSilent:
 				// P2C1-13 (rule 1.8): root-apply exited without printing results
@@ -715,8 +786,20 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		writeUser()
 	}
 
-	fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+")")
-	report.Print(stdout, userRs)
+	if varsDone && vars != nil && f.opts.EnvLayer {
+		notes = append(notes, unreadWaits(pr, vars.record)...)
+	}
+	switch {
+	case !vars.changes():
+	case !varsDone && !f.dryRun:
+		notes = append(notes, variablesLeft)
+	case varsDone && f.opts.EnvLayer:
+		notes = append(notes, sessionNote)
+	case varsDone:
+		notes = append(notes, sessionAfter)
+	}
+	fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+")")
+	printYours(stdout, userRs)
 	notes = zshenvNotes(notes, rootRs, rootOut.String(), f.dryRun)
 	failed := userRefused || rootRefused
 	userChecked, userChanged, _ := report.Summary(userRs)
@@ -745,9 +828,9 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	totalChecked := userChecked + rootChecked
 	totalChanged := userChanged + rootChanged
 	totalRefused := userRefusedN + rootRefusedN
-	rootFailSuffix := ""
+	rootFailSuffix, varsChanged := countVariables(userRs, f.dryRun)
 	if rootErr != nil {
-		rootFailSuffix = "; root half failed"
+		rootFailSuffix += "; root half failed"
 	}
 	if suffix, stop := uncheckedSummary(append(slices.Clone(userRs), rootRs...), preflight, f.opts); suffix != "" {
 		rootFailSuffix = suffix + rootFailSuffix
@@ -761,7 +844,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		fmt.Fprintf(stdout, "sch: preflight complete (%d files checked, %d would change, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
 	case f.dryRun:
 		fmt.Fprintf(stdout, "sch: dry run complete (%d files checked, %d would change, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
-	case !failed && totalChecked > 0 && totalChanged == 0:
+	case !failed && totalChecked > 0 && totalChanged == 0 && varsChanged == 0:
 		fmt.Fprintf(stdout, "sch: already up to date (%d files checked, 0 changed)\n", totalChecked)
 	case failed && f.opts.SkipRefused:
 		fmt.Fprintf(stdout, "sch: apply finished with refusals (%d files checked, %d changed, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
@@ -1007,7 +1090,7 @@ const poetryNoWait = "; Poetry has no wait from sch, see the note"
 // userHalf builds the user's plan (the built-in planner, or --plan as that
 // user) and its executor.
 func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Executor, probe.Result, []string, error) {
-	uid, gid := os.Geteuid(), os.Getegid()
+	uid, gid := unix.Geteuid(), unix.Getegid()
 	hs, err := homeOf(uid)
 	if err != nil {
 		return nil, nil, probe.Result{}, nil, err
@@ -1043,7 +1126,7 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 	if f.planPath == "" {
 		var pr probe.Result
 		ex.Kept = func(_ plan.Step, content []byte) string {
-			if verify.PoetryWaits(content, policy.PoetryMinReleaseAgeDays(f.opts.ReleaseAgeHours)) {
+			if verify.PoetryWaits(content, policy.PoetryMinReleaseAgeDays(f.opts.ReleaseAgeHours)) || f.setsVariables() {
 				return ""
 			}
 			return poetryNoWait
@@ -1133,7 +1216,7 @@ func selfBytes() ([]byte, error) {
 // from the one of this apply, or if that writes none, from the one that is
 // there. uv.toml then has to say it in the same form (Decisions.UVRelative).
 func uvCutoffAtLogin(r *trust.Resolver, s render.Settings, f flags) bool {
-	if f.opts.EnvLayer && !f.homeOnly {
+	if f.opts.EnvLayer && !f.personal() {
 		return s.UVCutoffInEnv()
 	}
 	layer, err := r.Peek(root.EnvLayerFile(), 64<<10)
@@ -1246,7 +1329,21 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// Decision D3 Kept semantics.
 	allow := root.DefaultAllowlist()
 	skipRootOwned := uid == 0 && !f.homeOnly && f.opts.Configs && rootHalfHandlesRootHome(r, allow, home)
+	// Tools whose folder Windows has where sch cannot write.
+	var away []string
+	isAway := func(dest, reason string) bool {
+		if !onWindows || strings.HasPrefix(dest, "/") {
+			return false
+		}
+		if tool, _, _ := strings.Cut(strings.ReplaceAll(reason, ":", " "), " "); !slices.Contains(away, tool) {
+			away = append(away, tool)
+		}
+		return true
+	}
 	addWrite := func(dest, contentName, mode, scKind, marker, reason string, createOnly bool) {
+		if isAway(dest, reason) {
+			return
+		}
 		if skipRootOwned {
 			if _, ok := allow.Match(root.OpWriteFile, rootAllowPath(dest, home)); ok {
 				return
@@ -1327,13 +1424,37 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 			other(tool+" in "+sessions+example, func() { add(otherDir, " for "+sessions) })
 		})
 	}
+	if onWindows && pr.XDGConfigHome == "" {
+		// Few people set the variable there, and only pnpm, Bun and RubyGems
+		// follow it.
+		otherXDG = ""
+	}
 	otherConfig := filepath.Join(home, ".config") // of a session without the variable, and of one that sets it to that
 
 	// 1. npm (~/.npmrc, merged preserving user tokens, tightened to 0600).
 	addNpmrc(filepath.Join(home, ".npmrc"), "0600", "npm user hardening")
+	// npm, Bundler and RubyGems take HOME before USERPROFILE on Windows, and
+	// sessions such as Git Bash have it, on a company's network maybe on
+	// another drive.
+	otherHome, awayHome := "", pr.Places.HomeAway
+	if h := pr.Places.Home; allowDir(h) && !sameUserDirectory(r, pol, home, h) && !canHold(r, pol, h) {
+		awayHome = h // such as /c/Users/ann, which is C:\c\Users\ann outside Git Bash
+	}
+	if awayHome != "" {
+		configNotes = append(configNotes, "no settings for npm, Bundler and RubyGems in "+trust.Quote(awayHome)+", where they look because HOME names it: sch cannot write there")
+	} else if h := pr.Places.Home; allowDir(h) && !sameUserDirectory(r, pol, home, h) {
+		otherHome = h
+		addNpmrc(filepath.Join(otherHome, ".npmrc"), "0600", "npm user hardening for sessions with HOME")
+	}
 
 	// 2. pnpm (config.yaml + rc).
 	otherPnpm := pnpmConfigDir(home, otherXDG, true)
+	if onWindows {
+		if !allowDir(pr.XDGConfigHome) {
+			pnpmDir = pr.Places.Pnpm
+		}
+		otherPnpm = pr.Places.Pnpm
+	}
 	twoPlaces("pnpm 11 and newer", pnpmDir, otherPnpm, func(dir, sessions string) {
 		addWrite(filepath.Join(dir, "config.yaml"), render.UserPrefix+string(selfcheck.PnpmYAML), "0644", string(selfcheck.PnpmYAML), "", "pnpm 11+ hardening"+sessions, false)
 	})
@@ -1347,12 +1468,24 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// 4–5. Skip an out-of-scope reader instead of writing a shadow file.
 	pipDir, poetryDir := probe.PythonConfigDirs(r, pol, home, pr.XDGConfigHome)
 	otherPip, otherPoetry := probe.PythonConfigDirs(r, pol, home, otherXDG)
+	uvDir, otherUV := filepath.Join(xdg, "uv"), filepath.Join(otherConfig, "uv")
+	goDir, otherGo := filepath.Dir(goEnvPath(home, xdg)), filepath.Dir(goEnvPath(home, otherConfig))
+	if onWindows {
+		pipDir, poetryDir, uvDir, goDir = pr.Places.Pip, pr.Places.Poetry, pr.Places.UV, pr.Places.Go
+		otherPip, otherPoetry, otherUV, otherGo = pipDir, poetryDir, uvDir, goDir
+	}
 	if compOutside {
 		configNotes = append(configNotes, "active Composer configuration skipped because its directory is outside HOME. Only the base file is in scope")
 	}
+	if pr.CargoHome != "" && !allowDir(pr.CargoHome) {
+		configNotes = append(configNotes, "Cargo gets no settings in this session, because CARGO_HOME names a folder outside HOME. ~/.cargo is for sessions without it")
+	}
+	if pr.XDGConfigHome != "" && !allowDir(pr.XDGConfigHome) {
+		configNotes = append(configNotes, "pnpm, Bun and other tools that follow XDG_CONFIG_HOME get no settings in this session, because it names a folder outside HOME. ~/.config is for sessions without it")
+	}
 	if allowDir(pipDir) {
 		twoPlaces("pip", pipDir, otherPip, func(dir, sessions string) {
-			addWrite(filepath.Join(dir, "pip.conf"), render.UserPrefix+string(selfcheck.Pip), "0644", string(selfcheck.Pip), "", "pip hardening"+sessions, false)
+			addWrite(filepath.Join(dir, pipFile), render.UserPrefix+string(selfcheck.Pip), "0644", string(selfcheck.Pip), "", "pip hardening"+sessions, false)
 		})
 	} else {
 		configNotes = append(configNotes, "pip configuration skipped because its directory is outside HOME")
@@ -1375,16 +1508,16 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	}
 
 	// 6. uv (<xdg>/uv/uv.toml).
-	twoPlaces("uv", filepath.Join(xdg, "uv"), filepath.Join(otherConfig, "uv"), func(dir, sessions string) {
+	twoPlaces("uv", uvDir, otherUV, func(dir, sessions string) {
 		addWrite(filepath.Join(dir, "uv.toml"), render.UserPrefix+string(selfcheck.UV), "0644", string(selfcheck.UV), "", "uv hardening"+sessions, false)
 	})
 
 	pipConf, uvToml := "", ""
 	if allowDir(pipDir) && !pr.PipConfigFile {
-		pipConf = filepath.Join(pipDir, "pip.conf")
+		pipConf = filepath.Join(pipDir, pipFile)
 	}
 	if !pr.UVConfigFile {
-		uvToml = filepath.Join(xdg, "uv", "uv.toml")
+		uvToml = filepath.Join(uvDir, "uv.toml")
 	}
 	configNotes = append(configNotes, shorterWaitNotes(r, pol, uid, home, pipConf, uvToml, f)...)
 
@@ -1399,6 +1532,9 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 
 	// 8. Bundler (~/.bundle/config).
 	addWrite(filepath.Join(home, ".bundle", "config"), render.UserPrefix+string(selfcheck.Bundler), "0644", string(selfcheck.Bundler), "", "bundler hardening", false)
+	if otherHome != "" {
+		addWrite(filepath.Join(otherHome, ".bundle", "config"), render.UserPrefix+string(selfcheck.Bundler), "0644", string(selfcheck.Bundler), "", "bundler hardening for sessions with HOME", false)
+	}
 
 	// 8b. RubyGems (~/.gemrc), whose wait `gem install` takes since 4.1.0, and
 	// Bundler too: it takes the longer one, so a project's own BUNDLE_COOLDOWN
@@ -1437,6 +1573,14 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		})
 	}
 
+	if otherHome != "" {
+		dest := filepath.Join(otherHome, ".gemrc")
+		if own := filepath.Join(otherHome, ".config", "gem", "gemrc"); !there(dest) && there(own) {
+			dest = own
+		}
+		addGemrc(dest, " for sessions with HOME")
+	}
+
 	// 9. Cargo (<CARGO_HOME>/config.toml + cooldown.toml).
 	addWrite(filepath.Join(cargoHome, "config.toml"), render.UserPrefix+string(selfcheck.Cargo), "0644", string(selfcheck.Cargo), "", "cargo hardening", false)
 	// DECISION FOR ERIC (D4): v2 renders $CARGO_HOME/cooldown.toml as a
@@ -1463,8 +1607,11 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// Decision 39: an existing go/env keeps every key it sets; sch adds the
 	// ones it does not set (after a 0600 copy, for remove). DECISION FOR ERIC
 	// (decision 39 itself): v2's `go env -w` replaced the person's GOPROXY.
-	twoPlaces("Go", filepath.Dir(goEnvPath(home, xdg)), filepath.Dir(goEnvPath(home, otherConfig)), func(dir, sessions string) {
+	twoPlaces("Go", goDir, otherGo, func(dir, sessions string) {
 		dest := filepath.Join(dir, "env")
+		if isAway(dest, "go") {
+			return
+		}
 		ensureParent(dest)
 		steps = append(steps, plan.Step{
 			Op:      plan.WriteFile,
@@ -1526,7 +1673,11 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		if allowDir(pr.DotnetCLIHome) {
 			dotnetHome = pr.DotnetCLIHome
 		}
-		addWrite(filepath.Join(dotnetHome, ".nuget", "NuGet", "NuGet.Config"), render.UserPrefix+string(selfcheck.NuGet), "0644", string(selfcheck.NuGet), "", "nuget: only nuget.org by default, signed packages only", false)
+		nuget := filepath.Join(dotnetHome, ".nuget", "NuGet")
+		if onWindows {
+			nuget = pr.Places.NuGet
+		}
+		addWrite(filepath.Join(nuget, "NuGet.Config"), render.UserPrefix+string(selfcheck.NuGet), "0644", string(selfcheck.NuGet), "", "nuget: only nuget.org by default, signed packages only", false)
 	}
 	if allowDir(pr.NpmGlobalConfig) && pr.NpmGlobalIsUser {
 		addNpmrc(pr.NpmGlobalConfig, "0644", "npm user-owned global config hardening")
@@ -1534,6 +1685,12 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 
 	for _, add := range second {
 		add()
+	}
+	for _, name := range pr.Places.Far {
+		configNotes = append(configNotes, farNote(name))
+	}
+	if len(away) > 0 {
+		configNotes = append(configNotes, "no settings for "+strings.Join(away, ", ")+": APPDATA or LOCALAPPDATA is no folder on a drive of this machine, and sch does not write to a network share yet")
 	}
 
 	notes := append(jvmNotes, probe.SkippedProtections(settings, pr)...)
@@ -1548,6 +1705,9 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		// walk (no exec) would close most of the gap, at the cost of a list
 		// of paths root reads.
 		notes = append(notes, rootNpmVersionNote, rootToolFilesNote)
+		if len(r.WindowsDrives()) > 0 {
+			notes = append(notes, rootInWSLNote)
+		}
 	}
 	return &plan.Plan{Schema: plan.Schema, Steps: steps}, notes, nil
 }
@@ -1561,6 +1721,12 @@ const rootNpmVersionNote = "npm version not known: sch runs no tool as root, so 
 // none of them, wherever its home is, and says so (review 1 of v3/env-fixes,
 // EF1-4).
 const rootToolFilesNote = "maven, gradle and nuget: sch runs no tool as root, so it does not look for them, and their per-user files are not written"
+
+// rootInWSLNote is all that sch says to root about the tools that WSL takes
+// from Windows. For another account probe.copiesOfWindows names them, from the
+// PATH of the session, which sch does not read as root.
+const rootInWSLNote = "in WSL, npm or another tool can be the copy of Windows, which reads nothing that sch writes here. sch does not look for that as root. " +
+	"If command -v npm shows a path on a drive of Windows, such as /mnt/c, it is that copy. sch verify, run as an ordinary account, checks each tool"
 
 func countAllRefused(rs []report.Result) int {
 	n := 0
@@ -1686,10 +1852,42 @@ func trustedDirExists(r *trust.Resolver, pol trust.Policy, dir string) bool {
 	return true
 }
 
+// farNote says which tools read their settings where sch does not write on
+// Windows, because the session's variable name leads to no drive.
+func farNote(name string) string {
+	tools := map[string]string{"CARGO_HOME": "cargo", "COMPOSER_HOME": "Composer", "GRADLE_USER_HOME": "Gradle", "XDG_CONFIG_HOME": "pnpm and Bun"}[name]
+	return "no settings for " + tools + " where this session reads them: " + name + " is no folder on a drive of this machine, and sch does not write to a network share yet"
+}
+
+// canHold reports whether files of the account can go to dir, or to a new folder
+// of that name.
+func canHold(r *trust.Resolver, pol trust.Policy, dir string) bool {
+	for ; dir != "/" && dir != "."; dir = filepath.Dir(dir) { // no more is left of a drive that is not there
+		h, err := r.OpenDir(dir, pol)
+		if err == nil {
+			defer h.Close()
+			return unix.Faccessat(h.Fd(), ".", unix.W_OK|unix.X_OK, unix.AT_EACCESS) == nil
+		}
+		if !errors.Is(err, unix.ENOENT) {
+			return false
+		}
+	}
+	return false
+}
+
 // composerConfigDirs implements files/user-config.sh's ucf_composer_base and
 // ucf_composer_home rules so creating ~/.config/composer never hides an
 // existing ~/.composer/auth.json.
 func composerConfigDirs(r *trust.Resolver, pol trust.Policy, home string, pr probe.Result, inHome bool) (base, extra string, outside bool) {
+	if onWindows {
+		if pr.ComposerHome != "" && inHome && !underHome(home, pr.ComposerHome) {
+			return pr.Places.Composer, "", true
+		}
+		if pr.ComposerHome != "" && pr.ComposerHome != pr.Places.Composer {
+			extra = pr.ComposerHome
+		}
+		return pr.Places.Composer, extra, false
+	}
 	cfgDir := filepath.Join(home, ".config", "composer")
 	dotDir := filepath.Join(home, ".composer")
 	hasConfig := pr.HasConfigComposer || trustedDirExists(r, pol, cfgDir)
@@ -1759,9 +1957,10 @@ type homes struct {
 // account database, and its harden.sh --home-only takes $HOME; v3 takes $HOME
 // for every caller.
 func callerHome(uid int) (homes, error) {
-	env, _ := os.LookupEnv("HOME")
+	env, _ := os.LookupEnv(homeVariable)
+	env = unix.FromNative(env)
 	pw, pwErr := passwdHome(uid)
-	return homesFor(uid, env, pw, pwErr)
+	return homesFor(uid, asAccount(env, pw), pw, pwErr)
 }
 
 // rootShell is what root's shell says in the variables with which a tool reads
@@ -1775,14 +1974,26 @@ func rootShell() map[string]string {
 	return map[string]string{"HOME": home, "COMPOSER_HOME": os.Getenv("COMPOSER_HOME"), "CARGO_HOME": os.Getenv("CARGO_HOME"), "XDG_CONFIG_HOME": os.Getenv("XDG_CONFIG_HOME")}
 }
 
+// farHome is a path on a network share, and none like \\?\C:\Users.
+var farHome = regexp.MustCompile(`^[\\/]{2}[^\\/?.]`)
+
+// checkHome is plan.CheckPath, with the reason in plain words for a home on a
+// network share, which is a full path on Windows.
+func checkHome(home string) error {
+	if onWindows && farHome.MatchString(home) {
+		return errors.New("it is on no drive of this machine, and sch does not write to a network share yet")
+	}
+	return plan.CheckPath(home)
+}
+
 // homesFor is callerHome's rule, on what it read: $HOME (empty when unset)
 // and the account's home, or why there is none.
 func homesFor(uid int, env, pw string, pwErr error) (homes, error) {
 	if env == "" {
 		return homes{dir: pw, jvm: pw}, pwErr
 	}
-	if err := plan.CheckPath(env); err != nil {
-		return homes{}, fmt.Errorf("HOME is %s, which cannot be the home directory: %v", trust.Quote(env), err)
+	if err := checkHome(env); err != nil {
+		return homes{}, fmt.Errorf("%s is %s, which cannot be the home directory: %v", homeVariable, trust.Quote(env), err)
 	}
 	switch {
 	case errors.Is(pwErr, errNoAccount):
@@ -1794,8 +2005,8 @@ func homesFor(uid int, env, pw string, pwErr error) (homes, error) {
 		// path). The JVM tools read there, and sch writes nothing there.
 		return homes{dir: env, note: fmt.Sprintf("%v; the files go under HOME, %s", pwErr, trust.Quote(env))}, nil
 	case env != pw:
-		return homes{dir: env, jvm: pw, note: fmt.Sprintf("HOME is %s and the account database gives %s as this account's home; the files go under HOME, where the tools read them",
-			trust.Quote(env), trust.Quote(pw))}, nil
+		return homes{dir: env, jvm: pw, note: fmt.Sprintf("%s is %s and %s gives %s as this account's home; the files go under %[1]s, where the tools read them",
+			homeVariable, trust.Quote(env), homeSource, trust.Quote(pw))}, nil
 	}
 	return homes{dir: env, jvm: pw}, nil
 }
@@ -1818,10 +2029,8 @@ func passwdHome(uid int) (string, error) {
 	var err error
 	if lookupUserHome != nil {
 		home, err = lookupUserHome(id)
-	} else if u, lerr := user.LookupId(id); lerr != nil {
-		err = lerr
 	} else {
-		home = u.HomeDir
+		home, err = systemHome(id)
 	}
 	if err != nil {
 		return accountHome(uid, "", err)
@@ -1839,7 +2048,7 @@ func accountHome(uid int, home string, lookupErr error) (string, error) {
 	case lookupErr != nil:
 		return "", fmt.Errorf("uid %d: %w (%v)", uid, errAccountUnread, lookupErr)
 	}
-	if err := plan.CheckPath(home); err != nil {
+	if err := checkHome(home); err != nil {
 		return "", fmt.Errorf("uid %d: its home in the account database, %s, cannot be a home directory (%v)", uid, trust.Quote(home), err)
 	}
 	return home, nil
@@ -1851,7 +2060,7 @@ func rootHalf(r *trust.Resolver, o root.Options, dryRun bool) []report.Result {
 	allow := root.DefaultAllowlist()
 	facts := root.Gather(r, allow, selfExe)
 	ex := &root.Executor{Resolver: r, Allow: allow, DryRun: dryRun}
-	if o.Configs && facts.HasRootHome && os.Geteuid() == 0 {
+	if o.Configs && facts.HasRootHome && unix.Geteuid() == 0 {
 		ex.RecheckPersonal = func() error { return rootConfigOverlap(r, false) }
 		if err := ex.RecheckPersonal(); err != nil {
 			return []report.Result{{Index: 1, Op: "record", Dest: filepath.Join(root.RootHome, ".config", verify.UserRecordSubdir, root.RecordName), Outcome: report.Refused, Detail: err.Error()}}
@@ -1873,7 +2082,7 @@ func cmdRootApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		fmt.Fprintln(stderr, "usage: sch root-apply [--dry-run] < options.json")
 		return 2
 	}
-	if os.Geteuid() != 0 {
+	if unix.Geteuid() != 0 {
 		fmt.Fprintln(stderr, "sch root-apply: the root half runs as root (sch apply starts it through sudo)")
 		return 2
 	}

@@ -49,3 +49,18 @@ func PassesOn(dir *trust.Handle) bool { return false }
 
 // MadeDirsWayOut: nothing to say on Linux (PassesOn).
 func MadeDirsWayOut(dirs []string) string { return "" }
+
+// keepRights: owner, group and mode are all that a file is given here.
+func keepRights(dir *trust.Handle, name string, fd int, mode uint32) error { return nil }
+
+// Hold: an open file can be replaced and deleted here.
+func Hold(dir *trust.Handle, name string) (release func(), err error) { return func() {}, nil }
+
+// asCreated: nothing here has to be so from the start.
+func asCreated(dir *trust.Handle, like string) int { return 0 }
+
+// modeOK reports whether an entry with the bits have is as one with want.
+func modeOK(have, want uint32) bool { return have == want }
+
+// copyTime is the time in the name of a copy.
+const copyTime = "2006-01-02@15:04:05"

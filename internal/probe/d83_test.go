@@ -1,9 +1,12 @@
+//go:build linux || darwin
+
 package probe
 
 import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -82,7 +85,11 @@ func TestD83_ScriptBlockWhy(t *testing.T) {
 		{name: "pnpm 9 later in PATH", tools: map[string]string{"/bin/npm": say("12.2.3"), "/bin/pnpm": say("10.34.10"), "/home/u/old/pnpm": say("9.15.9")}, path: "/bin:/home/u/old", npms: "12.2.3", why: "/home/u/old/pnpm, which is pnpm 9.15.9"},
 		{name: "npm 11 later in PATH", tools: map[string]string{"/bin/npm": say("12.2.3"), "/home/u/old/npm": say("11.19.1")}, path: "/bin:/home/u/old/", npms: "12.2.3", why: "/home/u/old/npm, which is npm 11.19.1"},
 		{name: "Homebrew's npm 11, not in PATH", tools: map[string]string{"/bin/npm": say("12.2.3"), "/opt/homebrew/bin/npm": say("11.19.1")}, npms: "12.2.3", why: "/opt/homebrew/bin/npm, which is npm 11.19.1"},
-		{name: "npm 10 of Windows in the PATH of WSL", tools: map[string]string{"/bin/npm": say("12.2.3"), "/mnt/c/nodejs/npm": say("10.9.9"), "/mnt/c/nodejs/npm.cmd": "x"}, path: "/bin:/mnt/c/nodejs", npms: "12.2.3"},
+		{name: "npm 10 of Windows in the PATH of WSL", tools: map[string]string{"/bin/npm": say("12.2.3"), "/mnt/c/nodejs/npm": npmOfWindows, "/mnt/c/nodejs/node_modules/npm/package.json": pkg("npm", "10.9.9"), "/proc/self/mountinfo": mountedDrive}, path: "/bin:/mnt/c/nodejs", npms: "12.2.3"},
+		{name: "npm 10 of Windows alone in the PATH of WSL", tools: map[string]string{"/mnt/c/nodejs/npm": npmOfWindows, "/mnt/c/nodejs/node_modules/npm/package.json": pkg("npm", "10.9.9"), "/proc/self/mountinfo": mountedDrive}, path: "/bin:/mnt/c/nodejs"},
+		{name: "pnpm 9 of npm in Windows, which starts the node of Linux", tools: map[string]string{"/bin/npm": say("12.2.3"), "/mnt/c/npm/pnpm": shimOfWindows, "/mnt/c/npm/pnpm.cmd": "x", "/mnt/c/npm/node_modules/pnpm/package.json": pkg("pnpm", "9.15.9"), "/proc/self/mountinfo": mountedDrive}, path: "/bin:/mnt/c/npm", npms: "12.2.3", why: "/mnt/c/npm/pnpm, which is pnpm 9.15.9"},
+		{name: "pnpm 9 of npm in Windows behind another pnpm", tools: map[string]string{"/bin/npm": say("12.2.3"), "/bin/pnpm": say("11.29.1"), "/mnt/c/npm/pnpm": shimOfWindows, "/mnt/c/npm/node_modules/pnpm/package.json": pkg("pnpm", "9.15.9"), "/proc/self/mountinfo": mountedDrive}, path: "/bin:/mnt/c/npm", npms: "12.2.3"},
+		{name: "npm 10 in an ordinary folder with an npm.cmd", tools: map[string]string{"/bin/npm": say("12.2.3"), "/opt/n/npm": say("10.9.9"), "/opt/n/npm.cmd": "x"}, path: "/bin:/opt/n", npms: "12.2.3", why: "/opt/n/npm, which is npm 10.9.9"},
 		{name: "npm 10 in a shared nvm folder", tools: map[string]string{"/bin/npm": say("12.2.3"), "/shared/nvm/versions/node/v20.0.0/lib/node_modules/npm/package.json": pkg("npm", "10.9.9")}, open: "/shared/nvm/versions", env: map[string]string{"NVM_DIR": "/shared/nvm"}, npms: "12.2.3", why: "which is npm 10.9.9"},
 		{name: "npm 12 in a shared nvm folder", tools: map[string]string{"/bin/npm": say("12.2.3"), "/shared/nvm/versions/node/v20.0.0/lib/node_modules/npm/package.json": pkg("npm", "12.0.1")}, open: "/shared/nvm/versions", env: map[string]string{"NVM_DIR": "/shared/nvm"}, npms: "12.2.3"},
 		{name: "npm 10 of proto", tools: map[string]string{"/bin/npm": say("12.2.3"), "/home/u/.proto/tools/node/20.0.0/lib/node_modules/npm/package.json": pkg("npm", "10.9.9")}, npms: "12.2.3", why: "which is npm 10.9.9"},
@@ -122,6 +129,16 @@ echo "${NPM_CONFIG_PREFIX:-}/etc/npmrc"`, "/home/u/g/etc/npmrc": "ignore-scripts
 		{name: "a newer one", tools: map[string]string{"/bin/npm": say("12.2.3"), "/home/linuxbrew/.linuxbrew/opt/node@27/lib/node_modules/npm/package.json": pkg("npm", "12.1.0")}, npms: "12.2.3"},
 		{name: "Homebrew's older pnpm beside it", tools: map[string]string{"/bin/npm": say("12.2.3"), "/bin/pnpm": say("12.29.0"), "/usr/local/opt/pnpm@9/libexec/lib/node_modules/pnpm/package.json": pkg("pnpm", "9.15.9")}, npms: "12.2.3", why: "/usr/local/opt/pnpm@9/libexec/lib/node_modules/pnpm/package.json, which is pnpm 9.15.9"},
 		{name: "Homebrew in another folder", tools: map[string]string{"/bin/npm": say("12.2.3"), "/home/u/brew/opt/node@22/lib/node_modules/npm/package.json": pkg("npm", "10.9.9")}, env: map[string]string{"HOMEBREW_PREFIX": "/home/u/brew"}, npms: "12.2.3", why: "which is npm 10.9.9"},
+		{name: "blocked in the global file of a prefix in ~/.npmrc, with an npm that sch does not run", tools: map[string]string{"/brew/lib/npm/bin/npm-cli.js": say("12.2.3"), "/brew/lib/npm/package.json": pkg("npm", "12.2.3"), "/home/u/.npmrc": "prefix = ~/g\n", "/home/u/g/etc/npmrc": "ignore-scripts=true\n"}, open: "/brew", links: map[string]string{"/brew/npm": "lib/npm/bin/npm-cli.js"}, path: "/brew:/bin", npms: "12.2.3", why: "/home/u/g/etc/npmrc, which has"},
+		{name: "the same with a variable in the prefix", tools: map[string]string{"/brew/lib/npm/bin/npm-cli.js": say("12.2.3"), "/brew/lib/npm/package.json": pkg("npm", "12.2.3"), "/home/u/.npmrc": "prefix=${HOME}/g\n", "/home/u/g/etc/npmrc": "ignore-scripts=true\n"}, open: "/brew", links: map[string]string{"/brew/npm": "lib/npm/bin/npm-cli.js"}, path: "/brew:/bin", env: map[string]string{"HOME": "/home/u"}, npms: "12.2.3", why: "/home/u/g/etc/npmrc, which has"},
+		{name: "the same with the name of the global file", tools: map[string]string{"/brew/lib/npm/bin/npm-cli.js": say("12.2.3"), "/brew/lib/npm/package.json": pkg("npm", "12.2.3"), "/home/u/.npmrc": "globalconfig=/home/u/all\n", "/home/u/all/npmrc": "", "/home/u/g/npmrc": "ignore-scripts=true\n"}, open: "/brew", links: map[string]string{"/brew/npm": "lib/npm/bin/npm-cli.js"}, path: "/brew:/bin", env: map[string]string{"npm_config_globalconfig": "/home/u/g/npmrc"}, npms: "12.2.3", why: "/home/u/g/npmrc, which has"},
+		{name: "the same, and the session names another prefix", tools: map[string]string{"/brew/lib/npm/bin/npm-cli.js": say("12.2.3"), "/brew/lib/npm/package.json": pkg("npm", "12.2.3"), "/home/u/.npmrc": "prefix=~/g\n", "/home/u/g/etc/npmrc": "ignore-scripts=true\n"}, open: "/brew", links: map[string]string{"/brew/npm": "lib/npm/bin/npm-cli.js"}, path: "/brew:/bin", env: map[string]string{"npm_config_prefix": "/home/u/new"}, npms: "12.2.3"},
+		{name: "the same, and the session names no global file", tools: map[string]string{"/brew/lib/npm/bin/npm-cli.js": say("12.2.3"), "/brew/lib/npm/package.json": pkg("npm", "12.2.3"), "/home/u/.npmrc": "prefix=~/g\n", "/home/u/g/etc/npmrc": "ignore-scripts=true\n", "/dev/null": "ignore-scripts=true\n"}, open: "/brew", links: map[string]string{"/brew/npm": "lib/npm/bin/npm-cli.js"}, path: "/brew:/bin", env: map[string]string{"NPM_CONFIG_GLOBALCONFIG": "/dev/null"}, npms: "12.2.3"},
+		{name: "the same, and ~/.npmrc names no global file", tools: map[string]string{"/brew/lib/npm/bin/npm-cli.js": say("12.2.3"), "/brew/lib/npm/package.json": pkg("npm", "12.2.3"), "/home/u/.npmrc": "prefix=~/g\nglobalconfig=/dev/null\n", "/home/u/g/etc/npmrc": "ignore-scripts=true\n"}, open: "/brew", links: map[string]string{"/brew/npm": "lib/npm/bin/npm-cli.js"}, path: "/brew:/bin", env: map[string]string{}, npms: "12.2.3"},
+		{name: "the same, and the session has another PREFIX", tools: map[string]string{"/brew/lib/npm/bin/npm-cli.js": say("12.2.3"), "/brew/lib/npm/package.json": pkg("npm", "12.2.3"), "/home/u/.npmrc": "prefix=~/g\n", "/home/u/g/etc/npmrc": "ignore-scripts=true\n"}, open: "/brew", links: map[string]string{"/brew/npm": "lib/npm/bin/npm-cli.js"}, path: "/brew:/bin", env: map[string]string{"PREFIX": "/home/u/new"}, npms: "12.2.3", why: "/home/u/g/etc/npmrc, which has"},
+		{name: "the same, and only the PREFIX that does not count has a block", tools: map[string]string{"/brew/lib/npm/bin/npm-cli.js": say("12.2.3"), "/brew/lib/npm/package.json": pkg("npm", "12.2.3"), "/home/u/.npmrc": "prefix=~/g\n", "/home/u/new/etc/npmrc": "ignore-scripts=true\n"}, open: "/brew", links: map[string]string{"/brew/npm": "lib/npm/bin/npm-cli.js"}, path: "/brew:/bin", env: map[string]string{"PREFIX": "/home/u/new"}, npms: "12.2.3"},
+		{name: "blocked in the global file of PREFIX", tools: map[string]string{"/brew/lib/npm/bin/npm-cli.js": say("12.2.3"), "/brew/lib/npm/package.json": pkg("npm", "12.2.3"), "/home/u/.npmrc": "fund=false\n", "/home/u/g/etc/npmrc": "ignore-scripts=true\n"}, open: "/brew", links: map[string]string{"/brew/npm": "lib/npm/bin/npm-cli.js"}, path: "/brew:/bin", env: map[string]string{"PREFIX": "/home/u/g"}, npms: "12.2.3", why: "/home/u/g/etc/npmrc, which has"},
+		{name: "the same with a prefix that has no block", tools: map[string]string{"/brew/lib/npm/bin/npm-cli.js": say("12.2.3"), "/brew/lib/npm/package.json": pkg("npm", "12.2.3"), "/home/u/.npmrc": "prefix=/home/u/g\n", "/home/u/g/etc/npmrc": "fund=false\n"}, open: "/brew", links: map[string]string{"/brew/npm": "lib/npm/bin/npm-cli.js"}, path: "/brew:/bin", npms: "12.2.3"},
 		{name: "a package.json of something else", tools: map[string]string{"/bin/npm": say("12.2.3"), "/shared/pnpm/pnpm": say("9.15.9"), "/shared/pnpm/package.json": pkg("team-tools", "20.1.0")}, open: "/shared", path: "/shared/pnpm:/bin", npms: "12.2.3", why: "/shared/pnpm/pnpm, whose version sch does not know"},
 		{name: "a folder named as Homebrew's, for another program", tools: map[string]string{"/bin/npm": say("12.2.3"), "/brew/Cellar/x/12.31.0/bin/pnpm": say("12.31.0")}, open: "/brew", links: map[string]string{"/brew/pnpm": "Cellar/x/12.31.0/bin/pnpm"}, path: "/brew:/bin", npms: "12.2.3", why: "/brew/pnpm, whose version sch does not know"},
 		{name: "pnpm 10 before it asked its list for packages from Git", tools: map[string]string{"/bin/npm": say("12.2.3"), "/bin/pnpm": say("10.25.0")}, npms: "12.2.3", why: "/bin/pnpm, which is pnpm 10.25.0 and runs the prepare script of a package from Git without an approval"},
@@ -135,6 +152,9 @@ echo "${NPM_CONFIG_PREFIX:-}/etc/npmrc"`, "/home/u/g/etc/npmrc": "ignore-scripts
 		{name: "an npm without a version", tools: map[string]string{"/bin/npm": say("12.2.3"), "/home/u/.nvm/versions/node/v24.0.0/lib/node_modules/npm/package.json": pkg("npm", "")}, npms: "12.2.3", why: "whose version sch does not know"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.tools["/proc/self/mountinfo"] != "" && runtime.GOOS != "linux" {
+				t.Skip("WSL is Linux")
+			}
 			root := t.TempDir()
 			if err := os.Chmod(root, 0o755); err != nil {
 				t.Fatal(err)
@@ -144,7 +164,7 @@ echo "${NPM_CONFIG_PREFIX:-}/etc/npmrc"`, "/home/u/g/etc/npmrc": "ignore-scripts
 				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				if b := filepath.Base(p); b == "package.json" || b == "npmrc" || b == "rc" {
+				if b := filepath.Base(p); b == "package.json" || b == "mountinfo" || b == "npmrc" || b == ".npmrc" || b == "rc" || b == "null" {
 					if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 						t.Fatal(err)
 					}

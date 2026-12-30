@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 // Package safefs changes files only inside directories the trust package has
 // opened, and only through their descriptors (engineering rules 1.2, 1.7, 1.9).
@@ -27,8 +27,8 @@ import (
 	"regexp"
 	"time"
 
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
-	"golang.org/x/sys/unix"
 )
 
 // maxHashed is the largest existing file this package reads to decide whether
@@ -350,8 +350,11 @@ func checkOptions(dir *trust.Handle, name string, o Options) error {
 	return nil
 }
 
+// ModeOK reports whether an entry has the mode that a step asks for.
+func ModeOK(info trust.Info, mode fs.FileMode) bool { return modeOK(info.Perm(), uint32(mode)) }
+
 func metaMatches(info trust.Info, o Options) bool {
-	return info.Perm() == uint32(o.Mode) &&
+	return modeOK(info.Perm(), uint32(o.Mode)) &&
 		(o.UID < 0 || uint64(info.UID) == uint64(o.UID)) &&
 		(o.GID < 0 || uint64(info.GID) == uint64(o.GID))
 }
@@ -407,7 +410,11 @@ func CreateOrReplace(dir *trust.Handle, name string, content []byte, o Options) 
 // its descriptor, and renames it to name (replacing, or not). prev is what was
 // inspected at name when replacing.
 func writeAndRename(dir *trust.Handle, name string, content []byte, o Options, replace bool, prev trust.Info) error {
-	tmp, f, err := createTemp(dir, uint32(o.Mode))
+	like := ""
+	if replace {
+		like = name
+	}
+	tmp, f, err := createTemp(dir, uint32(o.Mode), like)
 	if err != nil {
 		return err
 	}
@@ -426,6 +433,11 @@ func writeAndRename(dir *trust.Handle, name string, content []byte, o Options, r
 	}
 	if testHookAfterWrite != nil {
 		testHookAfterWrite(dir.Fd(), tmp, int(f.Fd()))
+	}
+	if replace {
+		if err := keepRights(dir, name, int(f.Fd()), uint32(o.Mode)); err != nil {
+			return refusal(dir, name, "its access list cannot be kept", err)
+		}
 	}
 	if err := setOwnerMode(int(f.Fd()), o, true); err != nil {
 		return refusal(dir, name, err.Error(), nil)
@@ -531,12 +543,14 @@ var randName = func() string {
 // perm. O_EXCL|O_NOFOLLOW: never one that is there already, and never through
 // a link someone left at the name. A file whose inherited ACL entries reach
 // past perm (macOS, checkNewFile, decision 31) is removed again and refused
-// before anything is written.
-func createTemp(dir *trust.Handle, perm uint32) (string, *os.File, error) {
+// before anything is written. like names the file whose content or place the new
+// one takes, if there is one (asCreated).
+func createTemp(dir *trust.Handle, perm uint32, like string) (string, *os.File, error) {
 	var lastErr error
+	flags := unix.O_WRONLY | unix.O_CREAT | unix.O_EXCL | unix.O_NOFOLLOW | unix.O_CLOEXEC | asCreated(dir, like)
 	for i := 0; i < 8; i++ {
 		name := randName()
-		fd, err := unix.Openat(dir.Fd(), name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+		fd, err := unix.Openat(dir.Fd(), name, flags, 0o600)
 		if err == nil {
 			if why, cerr := checkNewFile(dir, fd, perm); why != "" {
 				unix.Close(fd)
@@ -767,7 +781,7 @@ func EnsureDir(dir *trust.Handle, name string, o Options) (Outcome, error) {
 		return "", refusal(dir, name, "cannot be examined", err)
 	}
 	info := trust.StatInfo(&st)
-	if !info.IsDir() || uint64(info.UID) != uint64(os.Geteuid()) || !emptyDir(fd) {
+	if !info.IsDir() || uint64(info.UID) != uint64(unix.Geteuid()) || !emptyDir(fd) {
 		return "", refusal(dir, name, "is not the empty directory just made", nil)
 	}
 	if err := dir.Policy().Judge(entryPath(dir, name), info); err != nil {
@@ -839,7 +853,7 @@ func SweepTemps(dir *trust.Handle) ([]string, error) {
 			continue
 		}
 		info := trust.StatInfo(&st)
-		if info.IsRegular() && info.Nlink == 1 && uint64(info.UID) == uint64(os.Geteuid()) {
+		if info.IsRegular() && info.Nlink == 1 && uint64(info.UID) == uint64(unix.Geteuid()) {
 			if unix.Unlinkat(dir.Fd(), n, 0) == nil {
 				removed = append(removed, n)
 			}
@@ -848,7 +862,7 @@ func SweepTemps(dir *trust.Handle) ([]string, error) {
 	return removed, nil
 }
 
-var backupSuffixRe = regexp.MustCompile(`\.\d+\.\d{4}-\d{2}-\d{2}@\d{2}:\d{2}:\d{2}(?:-\d+)?~$`)
+var backupSuffixRe = regexp.MustCompile(`\.\d+\.\d{4}-\d{2}-\d{2}@\d{2}[:-]\d{2}[:-]\d{2}(?:-\d+)?~$`)
 
 // CopyBesideDedup returns an existing 0600 single-link backup owned by this
 // process beside name when its content matches name byte-for-byte (avoiding
@@ -925,7 +939,7 @@ func reusableCopy(dir *trust.Handle, name string, ent Entry) string {
 	if rerr != nil {
 		return ""
 	}
-	myUID := uint64(os.Geteuid())
+	myUID := uint64(unix.Geteuid())
 	best := ""
 	for _, n := range names {
 		loc := backupSuffixRe.FindStringIndex(n)
@@ -980,7 +994,7 @@ func CopyBeside(dir *trust.Handle, name string) (string, error) {
 	if !trust.StatInfo(&st).IsRegular() {
 		return "", refusal(dir, name, "is not a regular file; it is not copied", nil)
 	}
-	tmp, f, err := createTemp(dir, 0o600)
+	tmp, f, err := createTemp(dir, 0o600, name)
 	if err != nil {
 		return "", err
 	}
@@ -1002,7 +1016,7 @@ func CopyBeside(dir *trust.Handle, name string) (string, error) {
 		return "", refusal(dir, name, "the copy could not be synced", err)
 	}
 	// UTC: time.Now().Format in local time opens whatever file $TZ names (I5-a).
-	base := fmt.Sprintf("%s.%d.%s", name, os.Getpid(), time.Now().UTC().Format("2006-01-02@15:04:05"))
+	base := fmt.Sprintf("%s.%d.%s", name, os.Getpid(), time.Now().UTC().Format(copyTime))
 	for n := 1; n <= 20; n++ {
 		cand := base + "~"
 		if n > 1 {
@@ -1156,7 +1170,7 @@ func RestoreBackupFunc(dir *trust.Handle, name, backup string, backupSHA [32]byt
 	if !IsBackupName(name, backup) {
 		return "", refusal(dir, name, "recorded backup name is invalid; left alone", nil)
 	}
-	wantUID := uint64(os.Geteuid())
+	wantUID := uint64(unix.Geteuid())
 	if o.UID >= 0 {
 		wantUID = uint64(o.UID)
 	}

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 )
 
 // Outcomes that change nothing.
@@ -81,10 +83,11 @@ func AnyRefused(rs []Result) bool {
 }
 
 // Summary counts file steps checked, changed, and refused, excluding
-// directories (ensure_dir, remove_dir) and a record that was written,
-// removed or kept as bookkeeping. A refused record is a file sch did not
-// write, so it counts as checked and refused, as a refused file does
-// (END1-7: it was counted as refused only).
+// directories (ensure_dir, remove_dir), a record that was written, removed or
+// kept as bookkeeping, and the variables of a Windows account, which have
+// numbers of their own. A refused record is a file sch did not write, so it
+// counts as checked and refused, as a refused file does (END1-7: it was
+// counted as refused only). So does a refused variable.
 func Summary(rs []Result) (checked, changed, refused int) {
 	for _, r := range rs {
 		if !CountsAsFile(r.Op, r.Outcome) {
@@ -106,16 +109,22 @@ func CountsAsFile(op, outcome string) bool {
 	switch op {
 	case "ensure_dir", "remove_dir":
 		return false
-	case "record":
+	case "record", "variable":
 		return outcome == Refused
 	}
 	return outcome != Unchecked
 }
 
+// quotePath quotes a path as the system writes it. The backslashes of one on
+// Windows stay as they are.
+func quotePath(p string) string {
+	return Quote(unix.Native(p))
+}
+
 // Print writes one line per result.
 func Print(w io.Writer, rs []Result) {
 	for _, r := range rs {
-		line := fmt.Sprintf("%-13s %-15s %s", Quote(r.Outcome), Quote(r.Op), Quote(r.Dest))
+		line := fmt.Sprintf("%-13s %-15s %s", Quote(r.Outcome), Quote(r.Op), quotePath(r.Dest))
 		if r.Detail != "" {
 			line += ": " + Quote(r.Detail)
 		}

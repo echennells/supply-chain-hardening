@@ -1,3 +1,5 @@
+//go:build linux || darwin || windows
+
 package verify
 
 import (
@@ -334,7 +336,8 @@ func d54RunFiles(t *testing.T, tools map[string]map[string]string, env, files ma
 		tr.File("/usr/bin/"+name, "#!/bin/sh\n", 0, 0, 0o755)
 	}
 	for p, body := range files {
-		tr.File(p, body, 0, 0, 0o644)
+		tr.Dirs(parentDir(fixturePath(p)))
+		tr.File(fixturePath(p), body, 0, 0, 0o644)
 	}
 	r, err := trust.Open(tr.Root)
 	if err != nil {
@@ -346,13 +349,13 @@ func d54RunFiles(t *testing.T, tools map[string]map[string]string, env, files ma
 	return Run(Options{blockSource: true,
 		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow, Env: e,
-		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
+		RunToolFn: askedBy(func(bin string, _ []string, args ...string) (string, bool) {
 			if strings.HasSuffix(bin, "/python3") && asked(args) == "-I -S -B -c "+pythonLayoutQuery {
-				return cleanPythonLayout, true
+				return fixtureLayout(cleanPythonLayout), true
 			}
 			out, ok := tools[bin[strings.LastIndex(bin, "/")+1:]][asked(args)]
 			return out, ok
-		},
+		}),
 	})
 }
 

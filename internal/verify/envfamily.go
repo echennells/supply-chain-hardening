@@ -2,7 +2,7 @@ package verify
 
 import (
 	"fmt"
-	"path/filepath"
+	filepath "path"
 	"slices"
 	"sort"
 	"strings"
@@ -371,7 +371,7 @@ func (c *runCtx) ownNodeGyp(v string) bool {
 		}
 		// npm: <root>/bin/npm-cli.js; pnpm: <root>/bin/pnpm.cjs.
 		root := filepath.Dir(filepath.Dir(f.Path))
-		if strings.HasPrefix(cv, root+"/") {
+		if within(cv, root) || goosWindows && within(cv, filepath.Join(filepath.Dir(f.Path), "node_modules", t)) {
 			inOwn = true
 		}
 	}

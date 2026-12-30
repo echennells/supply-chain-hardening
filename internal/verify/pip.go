@@ -1,11 +1,11 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,7 +14,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/root"
-	"golang.org/x/sys/unix"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 )
 
 // scanPipFile walks the bounded INI input once. An empty key marks a
@@ -167,6 +167,9 @@ func (c *runCtx) pipDataDir() string {
 // file that pip reads without it, and whether a listed folder other than that
 // one has or may have a pip.conf.
 func (c *runCtx) pipDirsVar() (name, file string, held bool) {
+	if goosWindows {
+		return "", "", true // no variable moves them there
+	}
 	if goosDarwin {
 		return "XDG_DATA_DIRS", root.PipConfigDir + "/pip.conf", c.dataDirsHold("pip", "pip.conf")
 	}
@@ -215,11 +218,15 @@ func (c *runCtx) nameSkippedPipFile() {
 // actual prefix, so also suppress pip's second dispatch and check readback.
 func (c *runCtx) pipStartupBlocked(py string) bool {
 	var paths []string
-	if !goosDarwin {
+	if goosWindows {
+		paths = c.pipOnWindows(py)
+	} else if !goosDarwin {
 		paths = append(paths, "/etc/xdg/pip/pip.conf")
 	}
-	paths = append(paths, root.PipConfigDir+"/pip.conf")
-	if c.opts.Home != "" {
+	if !goosWindows {
+		paths = append(paths, root.PipConfigDir+"/pip.conf")
+	}
+	if c.opts.Home != "" && !goosWindows {
 		dir, _ := c.pythonDirs()
 		paths = append(paths, filepath.Join(c.opts.Home, ".pip", "pip.conf"), filepath.Join(dir, "pip.conf"))
 		if dir = c.pipDataDir(); dir != "" {
@@ -238,10 +245,11 @@ func (c *runCtx) pipStartupBlocked(py string) bool {
 	// We cannot ask pip for its version before this check.
 	for _, path := range paths {
 		b, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy.WithoutProcessPaths(), path, maxConfigBytes)
-		if errors.Is(err, unix.ENOENT) {
+		if errors.Is(err, unix.ENOENT) || err != nil && c.absentOnWindows(path) {
 			continue
 		}
 		if err != nil || pipMaySelectPython(string(b)) {
+			c.pipBlocker = path
 			return true
 		}
 	}
@@ -437,8 +445,8 @@ func (c *runCtx) withoutOutranked(out string) string {
 		return out
 	}
 	dir, _ := c.pythonDirs()
-	own, ok := c.readUserFile(filepath.Join(dir, "pip.conf"))
-	etc, ok2 := c.readTrustedRootFile(root.PipConfigDir, "pip.conf")
+	own, ok := c.readUserFile(filepath.Join(dir, pipConf))
+	etc, _, ok2 := c.systemPipFile()
 	if dir == "" || !ok || !ok2 {
 		return out
 	}
@@ -453,6 +461,17 @@ func (c *runCtx) withoutOutranked(out string) string {
 		}
 	}
 	return b.String()
+}
+
+// systemPipFile is pip's file for all accounts, and its path.
+func (c *runCtx) systemPipFile() (data []byte, path string, ok bool) {
+	if goosWindows {
+		path = systemData("pip", pipConf)
+		data, ok = c.readUserFile(path)
+		return data, path, ok
+	}
+	data, ok = c.readTrustedRootFile(root.PipConfigDir, pipConf)
+	return data, root.PipConfigDir + "/" + pipConf, ok
 }
 
 func pipValues(out, section, key string) []string {

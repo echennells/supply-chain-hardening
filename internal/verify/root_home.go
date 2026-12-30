@@ -1,11 +1,11 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
 import (
 	"crypto/sha256"
 	"errors"
-	"path/filepath"
+	filepath "path"
 	"slices"
 	"strings"
 	"time"

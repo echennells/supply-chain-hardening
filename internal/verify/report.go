@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 // Package verify implements `sch verify`, grading what package-manager
 // supply-chain protections are actually enforcing on the host.
@@ -19,7 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,6 +27,7 @@ import (
 
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/sources"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 )
 
 // Status values matching docs/verify.md.
@@ -312,10 +313,23 @@ func FormatJSON(w io.Writer, r Report) error {
 	if r.Rows == nil {
 		r.Rows = []Row{}
 	}
-	enc := json.NewEncoder(w)
+	// A path of its own may have spaces, which JSONText takes for its end.
+	r.ProjectFiles, r.ProjectSources = slices.Clone(r.ProjectFiles), slices.Clone(r.ProjectSources)
+	for i := range r.ProjectFiles {
+		r.ProjectFiles[i].Path = unix.Native(r.ProjectFiles[i].Path)
+	}
+	for i := range r.ProjectSources {
+		r.ProjectSources[i].Path = unix.Native(r.ProjectSources[i].Path)
+	}
+	var out strings.Builder
+	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
-	return enc.Encode(r)
+	if err := enc.Encode(r); err != nil {
+		return err
+	}
+	_, err := io.WriteString(w, unix.JSONText(out.String()))
+	return err
 }
 
 // again is the command that repeats the recorded apply. The options that it
@@ -436,7 +450,7 @@ func (r Report) formatProject(w io.Writer) {
 			} else if !sources.Knows(f.Path) {
 				note += " (not opened)"
 			}
-			names, notes = append(names, f.Name), append(notes, note)
+			names, notes = append(names, unix.Native(f.Name)), append(notes, note)
 		}
 		formatPairs(w, names, notes, most)
 	}
@@ -446,7 +460,7 @@ func (r Report) formatProject(w io.Writer) {
 	fmt.Fprintln(w, "\nThese lines bring in package sources that your own settings do not name, or change how\nyour tools reach a source. That changes no result above. If you do not know them, find\nout before you install:")
 	names, notes := []string{}, []string{}
 	for _, s := range r.ProjectSources {
-		name := s.name
+		name := unix.Native(s.name)
 		if s.Line > 0 {
 			name = fmt.Sprintf("%s line %d", name, s.Line)
 		}

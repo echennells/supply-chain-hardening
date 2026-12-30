@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,6 +17,7 @@ import (
 
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -41,6 +42,17 @@ type pythonLayout struct {
 	User        bool     // Python also looks for a usercustomize
 }
 
+// fromNative writes the folders as sch does. It is always true.
+func (l *pythonLayout) fromNative() bool {
+	l.Exe, l.Prefix = unix.FromNative(l.Exe), unix.FromNative(l.Prefix)
+	for _, dirs := range [][]string{l.Lib, l.Sites} {
+		for i, d := range dirs {
+			dirs[i] = unix.FromNative(d)
+		}
+	}
+	return true
+}
+
 // Start pip as python3 -m pip does, with the folders that sch has looked at
 // and without Python's start files. Its arguments: the prefix, where pip looks
 // for the pip.conf of an environment, the folders, "pip" and those for pip.
@@ -50,6 +62,8 @@ if sys.prefix != sys.argv[1]:
     sys.prefix = sys.exec_prefix = sys.argv[1]
 sys.path += sys.argv[2:pip]
 sys.argv = sys.argv[pip:]
+if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"): # pip prints its folder, whose name may have no place in the code page
+    sys.stdout.reconfigure(errors="backslashreplace")
 site.getusersitepackages() # sets USER_SITE, which pip 9 of AlmaLinux 8 needs
 runpy.run_module("pip", run_name="__main__", alter_sys=True)`
 
@@ -114,6 +128,9 @@ func pythonVenvConfig(cfg []byte) (shared bool, version string, ok bool) {
 // A dangling link is an entry. The child's working directory can make
 // its target resolve differently. Only a missing entry proves absence.
 func (c *runCtx) pythonEntry(dir, name string) safefs.Kind {
+	if goosWindows {
+		return c.kindOnWindows(filepath.Join(dir, name))
+	}
 	h, err := c.opts.Resolver.OpenDir(dir, c.opts.Policy.WithoutProcessPaths())
 	if err != nil {
 		return safefs.Other
@@ -130,6 +147,9 @@ func (c *runCtx) pythonEntry(dir, name string) safefs.Kind {
 // environments. Read only a regular leaf, without following a final link.
 // A nil result with missing=false means the layout is unconfirmed.
 func (c *runCtx) pythonSiteFile(path string, limit int64) (data []byte, missing bool) {
+	if goosWindows {
+		return c.fileOnWindows(path, limit)
+	}
 	pol := c.opts.Policy.WithoutProcessPaths()
 	h, err := c.opts.Resolver.OpenDir(filepath.Dir(path), pol)
 	if err != nil {
@@ -179,7 +199,7 @@ func (c *runCtx) pythonPathOverride(exe string) bool {
 	}
 	for _, at := range []string{exe, f.Path} {
 		bin := filepath.Dir(at)
-		if c.pythonEntry(bin, filepath.Base(at)+"._pth") != safefs.Missing || c.pythonEntry(bin, "pyvenv.cfg") != safefs.Missing {
+		if c.pythonEntry(bin, filepath.Base(at)+"._pth") != safefs.Missing || c.pthOnWindows(bin) || c.pythonEntry(bin, "pyvenv.cfg") != safefs.Missing {
 			return true
 		}
 		cfg, missing := c.pythonSiteFile(filepath.Join(filepath.Dir(bin), "pyvenv.cfg"), 16384)
@@ -196,7 +216,7 @@ func (c *runCtx) projectPython(py string) bool {
 	cfg, _ := c.pythonSiteFile(filepath.Join(filepath.Dir(filepath.Dir(py)), "pyvenv.cfg"), 16384)
 	for _, line := range strings.Split(strings.ReplaceAll(string(cfg), "\r", "\n"), "\n") {
 		key, home, _ := strings.Cut(line, "=")
-		home = filepath.Clean(pyStrip(home))
+		home = filepath.Clean(unix.FromNative(pyStrip(home)))
 		if asciiLower(pyStrip(key)) == "home" && pythonPath(home) && c.projectDir(home) {
 			return true
 		}
@@ -245,7 +265,7 @@ func (c *runCtx) brewStart(lib []string) string {
 }
 
 var harmlessImport = regexp.MustCompile(`^(?:` +
-	`import (?:_virtualenv|abrt_exception_handler3(?:_container)?)` +
+	`import (?:_virtualenv|abrt_exception_handler3(?:_container)?|pywin32_bootstrap)` +
 	`|import os; var = 'SETUPTOOLS_USE_DISTUTILS'; enabled = os\.environ\.get\(var, '(?:local|stdlib)'\) == 'local'; enabled and __import__\('_distutils_hack'\)\.add_shim\(\);` +
 	// setuptools left has_mfs out some time after 68.1.
 	`|import sys, types, os;(?:has_mfs = sys\.version_info > \(3, 5\);)?p = os\.path\.join\(sys\._getframe\(1\)\.f_locals\['sitedir'\], \*\((?:'\w+',? ?)+\)\);` +
@@ -305,6 +325,9 @@ func (c *runCtx) harmlessStart(dir, name string, pip bool) bool {
 			}
 			return false
 		}
+		if goosWindows {
+			line = strings.ReplaceAll(unix.FromNative(line), `\`, "/")
+		}
 		if line[0] != '/' {
 			line = dir + "/" + line
 		}
@@ -329,7 +352,7 @@ func (c *runCtx) harmlessStart(dir, name string, pip bool) bool {
 // in one of its folders.
 func pythonModule(name string) string {
 	module, ext, file := strings.Cut(name, ".")
-	if file && !strings.HasSuffix(ext, "py") && !strings.HasSuffix(ext, "pyc") && !strings.HasSuffix(ext, "so") {
+	if file && !strings.HasSuffix(ext, "py") && !strings.HasSuffix(ext, "pyc") && !strings.HasSuffix(ext, "so") && !(goosWindows && strings.HasSuffix(ext, "pyd")) {
 		return ""
 	}
 	return module
@@ -344,19 +367,19 @@ func (c *runCtx) pipCommand(py, bin string, env []string) (cmd []string, note st
 		return nil, "", false, pipUnclear
 	}
 	if c.projectPython(py) {
-		return nil, "", false, d66Detail("python3", "from a project directory")
+		return nil, "", false, d66Detail(pythonCmd, "from a project directory")
 	}
 	ask := func(start ...string) (l pythonLayout, ok bool) {
 		out, ok := c.runTool(bin, env, append([]string{"-I", "-S", "-B", "-c", pythonLayoutQuery}, start...)...)
-		return l, ok && len(out) < probe.ToolOutputLimit && json.Unmarshal([]byte(out), &l) == nil && len(l.Lib) > 0 &&
+		return l, ok && len(out) < probe.ToolOutputLimit && json.Unmarshal([]byte(out), &l) == nil && l.fromNative() && len(l.Lib) > 0 &&
 			!slices.ContainsFunc(slices.Concat(l.Lib, l.Sites, []string{l.Exe, l.Prefix}), func(p string) bool { return !pythonPath(p) })
 	}
 	l, ok := ask()
-	if !ok || l.Exe != py && (c.pythonPathOverride(l.Exe) || c.pipStartupBlocked(l.Exe)) {
+	if !ok || !samePath(l.Exe, py) && (c.pythonPathOverride(l.Exe) || c.pipStartupBlocked(l.Exe)) {
 		return nil, "", false, pipUnclear
 	}
 	if slices.ContainsFunc(append(l.Lib, filepath.Dir(l.Exe)), c.projectDir) {
-		return nil, "", false, d66Detail("python3", "from a project directory")
+		return nil, "", false, d66Detail(pythonCmd, "from a project directory")
 	}
 	brew := c.brewStart(l.Lib)
 	var left []string

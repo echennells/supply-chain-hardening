@@ -2,12 +2,15 @@ package probe
 
 import (
 	"encoding/json"
-	"path/filepath"
+	"maps"
+	filepath "path"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -23,15 +26,20 @@ func (search *toolSearch) quiet() *toolSearch {
 	return &own
 }
 
-// there: a shell can start p. An npm or pnpm of Windows, in the PATH of WSL,
-// has a .cmd beside it and reads the settings of Windows.
+// there: a shell can start p, and it reads the settings of this system. The
+// folders of Windows in the PATH of WSL come last, so what lies there counts
+// only if nothing else is found before it.
 func (search *toolSearch) there(p string) bool {
-	dirs := []string{filepath.Dir(p)}
-	if !onPath(search.r, filepath.Base(p), dirs) {
+	name := filepath.Base(p)
+	if !onPath(search.r, name, []string{filepath.Dir(p)}) {
 		return false
 	}
-	_, err := search.r.Peek(p+".cmd", 0)
-	return err != nil
+	f, err := search.r.Peek(p, HeadOfScript)
+	if err != nil || !search.r.WindowsDrive(f.Path) {
+		return true
+	}
+	first, _ := firstOnPath(search.r, name, search.path)
+	return first == p && !CopyOfWindows(search.r, f)
 }
 
 // versionOf asks the npm or pnpm at p for its version. If sch does not run it,
@@ -53,12 +61,18 @@ func (search *toolSearch) versionOf(name, p string, env []string) (v *policy.Ver
 			return v, false
 		}
 	}
+	if beside := besideProgram(p, name); beside != "" {
+		return own.packageVersion(name, beside), false
+	}
 	f, err := own.r.Peek(p, 0)
 	if err != nil {
 		return nil, false
 	}
 	if filepath.Base(f.Path) == "volta-shim" {
 		return nil, true // what it has is in the folders that versions looks into
+	}
+	if own.r.WindowsDrive(f.Path) { // a script of npm in Windows, for a package beside it
+		return own.packageVersion(name, filepath.Join(filepath.Dir(f.Path), "node_modules", name, "package.json")), false
 	}
 	dir := filepath.Dir(filepath.Dir(f.Path)) // PACKAGE/bin/npm-cli.js
 	if filepath.Base(dir) == name {
@@ -143,11 +157,16 @@ func ScriptBlockWhy(r *trust.Resolver, pol trust.Policy, name, home, wd string, 
 // goes before these files, so without the block sch would undo it. rewritten is
 // a file whose line sch takes for its own (npmrc.OwnBlock).
 func (search *toolSearch) ownBlockWhy(res *Result, home string, env map[string]string, sys *sysDirs, childEnv []string) (why, rewritten string) {
-	files := []string{"/etc/npmrc", res.NpmGlobalConfig, search.globalConfig(env, childEnv)}
+	files := []string{"/etc/npmrc", res.NpmGlobalConfig}
+	if f := search.globalConfig(env, childEnv); f != "" {
+		files = append(files, f)
+	} else {
+		files = append(files, search.namedGlobals(home, env)...)
+	}
 	prefix := func(p string) { files = append(files, filepath.Join(p, "etc", "npmrc")) }
 	for _, p := range search.programs("npm", home, env, sys) {
 		if search.there(p) {
-			prefix(filepath.Dir(filepath.Dir(p)))
+			prefix(npmPrefix(p))
 		}
 	}
 	packages, _ := managerFolders("npm", home, env, sys)
@@ -167,10 +186,13 @@ func (search *toolSearch) ownBlockWhy(res *Result, home string, env map[string]s
 		if config != "" {
 			files = append(files, filepath.Join(config, "pnpm", "rc"))
 		}
+		if onWindows && home != "" {
+			files = append(files, filepath.Join(home, "AppData", "Local", "pnpm", "config", "rc"))
+		}
 	}
 	var seen []string
 	for _, f := range files {
-		if f == "" || slices.Contains(seen, f) {
+		if f == "" || f == "/dev/null" || slices.Contains(seen, f) {
 			continue
 		}
 		seen = append(seen, f)
@@ -206,6 +228,61 @@ func (search *toolSearch) globalConfig(env map[string]string, childEnv []string)
 		return ""
 	}
 	return cleanAbsEnv(lastNonEmptyLine(out))
+}
+
+var npmVariable = regexp.MustCompile(`\$\{([^}?]+)\??\}`)
+
+// namedGlobals are npm's global files as the environment and ~/.npmrc name them,
+// for an npm that sch does not ask. As in npm (MEASURED), the name of the file goes
+// before a prefix, and a prefix in the environment before one in ~/.npmrc. For two
+// names of the file the measured answer is not the usual one, so both count.
+func (search *toolSearch) namedGlobals(home string, env map[string]string) []string {
+	named := map[string][]string{}
+	add := func(key, value string) { // value as npm reads it
+		value = npmVariable.ReplaceAllStringFunc(value, func(v string) string {
+			name := npmVariable.FindStringSubmatch(v)[1]
+			if _, ok := env[name]; onWindows && !ok {
+				name = strings.ToUpper(name)
+			}
+			return unix.Native(env[name])
+		})
+		if strings.HasPrefix(value, "~/") || onWindows && strings.HasPrefix(value, `~\`) {
+			value = unix.Native(home) + value[1:]
+		}
+		if value != "" {
+			named[key] = append(named[key], cleanAbsEnv(fromSession(value)))
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		if l := strings.ToLower(k); l == "npm_config_globalconfig" || l == "npm_config_prefix" {
+			add(strings.TrimPrefix(l, "npm_config_"), unix.Native(env[k]))
+		}
+	}
+	asked := named["prefix"] != nil
+	for i, dir := range []string{home, cleanAbsEnv(env["HOME"])} {
+		if dir == "" || i > 0 && dir == home {
+			continue
+		}
+		data, _ := Content(search.r, dir+"/.npmrc", maxOutput)
+		for _, set := range npmrc.Settings(data) {
+			if set.Key == "globalconfig" || set.Key == "prefix" && !asked {
+				add(set.Key, set.Value)
+			}
+		}
+	}
+	if files := named["globalconfig"]; files != nil {
+		return files
+	}
+	if named["prefix"] == nil {
+		add("prefix", unix.Native(env["PREFIX"]))
+	}
+	var files []string
+	for _, p := range named["prefix"] {
+		if p != "" {
+			files = append(files, filepath.Join(p, "etc", "npmrc"))
+		}
+	}
+	return files
 }
 
 // blockWhy names an npm or pnpm (name) that needs the block, "" for none: one
@@ -289,6 +366,7 @@ func (search *toolSearch) programs(name, home string, env map[string]string, sys
 			}
 		}
 	}
+	dirs = append(dirs, installDirs(home)...)
 	for _, d := range absPathEntries(env["PATH"]) {
 		dirs = append(dirs, filepath.Clean(d))
 	}

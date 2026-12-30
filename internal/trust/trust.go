@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 // Package trust holds the one trust rule of supply-chain-hardening (engineering
 // rules 1.1 and 1.10). Every other package asks this one; none has a second rule.
@@ -19,13 +19,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
+	filepath "path"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 
-	"golang.org/x/sys/unix"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 )
 
 // MaxLinks is the most symbolic links one lookup follows (Linux's MAXSYMLINKS).
@@ -45,6 +45,8 @@ type Policy struct {
 	noChown bool
 	// noProcessPaths also applies as links are expanded during the walk.
 	noProcessPaths bool
+	// onWay: judged only as a folder on the way to an entry (addOnlyOnWay).
+	onWay bool
 }
 
 // WithoutProcessPaths refuses the conventional process and descriptor
@@ -107,9 +109,9 @@ func (p Policy) PrivateGroup() int { return p.upgGID }
 
 func (p Policy) String() string {
 	if p.uid < 0 {
-		return "root"
+		return systemName
 	}
-	s := "root or uid " + strconv.Itoa(p.uid)
+	s := systemName + " or " + accountName(p.uid)
 	if p.upgGID >= 0 {
 		s += " (private group " + strconv.Itoa(p.upgGID) + ")"
 	}
@@ -124,13 +126,13 @@ func (p Policy) owns(uid uint32) bool {
 // file). It is the rule itself; walk calls it on every component.
 func (p Policy) Judge(path string, info Info) error {
 	if !p.owns(info.UID) {
-		reason := "not owned by root"
+		reason := "not owned by " + systemName
 		if p.uid > 0 {
-			reason = "owned by neither root nor uid " + strconv.Itoa(p.uid)
+			reason = "owned by neither " + systemName + " nor " + accountName(p.uid)
 		}
 		return refuse(path, reason, info)
 	}
-	if info.Mode&0o002 != 0 {
+	if info.Mode&0o002 != 0 && !(addOnlyOnWay && p.onWay && info.Mode&0o1000 != 0) {
 		return refuse(path, "writable by others", info)
 	}
 	if info.Mode&0o020 != 0 && !(p.upgGID >= 0 && uint64(info.GID) == uint64(p.upgGID)) {
@@ -154,7 +156,7 @@ func (e *Error) Error() string {
 	b.WriteString(": ")
 	b.WriteString(e.Reason)
 	if e.Owner >= 0 {
-		fmt.Fprintf(&b, " (%s, owner uid %d, mode %04o)", kindWord(e.Mode), e.Owner, e.Mode&0o7777)
+		b.WriteString(" (" + ownerNote(e.Path, kindWord(e.Mode), e.Owner, e.Mode) + ")")
 	}
 	if e.Err != nil {
 		b.WriteString(": ")
@@ -192,6 +194,10 @@ func kindWord(mode uint32) string {
 // with other bytes stays printable ASCII, so report.Quote prints it as it is
 // and a command in it (ShellWord) can still be pasted.
 func Quote(s string) string {
+	s = displayed(s)
+	if q, ok := quoteDisplayed(s); ok {
+		return q
+	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c <= ' ' || c >= 0x7f || c == '"' || c == '\\' {
@@ -306,6 +312,11 @@ type Resolver struct {
 	idmapCache        map[idmapKey]idmapEntry
 	outsideAccepted   map[string]bool
 	outsideUnverified map[string]bool
+
+	drivesOnce sync.Once
+	drives     []string // see WindowsDrive
+	folderMu   sync.Mutex
+	folders    map[string]map[string]bool // see notOnDrive
 }
 
 // OutsideAcceptedDirs returns sorted paths accepted under decision 17/21 after
@@ -429,7 +440,7 @@ func checkExecFD(fd int, path string, info Info) error {
 	if !info.IsRegular() {
 		return refuse(path, "not a regular file", info)
 	}
-	if info.Mode&0o111 == 0 {
+	if !executable(path, info) {
 		return refuse(path, "not executable", info)
 	}
 	nosuid, err := onNosuidMount(fd)
@@ -499,6 +510,7 @@ const (
 type frame struct {
 	fd       int
 	path     string // physical path below the root, for messages and Handle.Path
+	text     string // on Windows, the path by which it was reached (route)
 	own      bool   // the walk opened fd and must close it
 	walkOnly bool   // opened for walking only (O_PATH): reopened before it is returned
 }
@@ -534,7 +546,9 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 		return nil, "", err
 	}
 	links := 0
+	way := route{base: start, atRoot: atRoot}
 	for len(comps) > 0 {
+		way.arrived(stack, len(comps))
 		c := comps[0]
 		comps = comps[1:]
 		cur := stack[len(stack)-1]
@@ -575,15 +589,34 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			}
 			// A link's own mode means nothing (rule 1.10); its owner does.
 			if !p.owns(linfo.UID) {
-				reason := "a link not owned by root"
+				reason := "a link not owned by " + systemName
 				if p.uid > 0 {
-					reason = "a link owned by neither root nor uid " + strconv.Itoa(p.uid)
+					reason = "a link owned by neither " + systemName + " nor " + accountName(p.uid)
 				}
 				return nil, "", refuse(path, reason, linfo)
+			}
+			if ownWay && linfo.Mode&0o022 != 0 {
+				return nil, "", refuse(path, "writable by others", linfo)
+			}
+			if last && inProgramsFolder(c) {
+				if _, err := r.statJudge(cur, p); err != nil {
+					return nil, "", err
+				}
 			}
 			links++
 			if links > MaxLinks {
 				return nil, "", failed(path, fmt.Sprintf("more than %d links on the way", MaxLinks), nil)
+			}
+			if ownWay {
+				if stack, comps, err = way.follow(r, stack, c, target, linfo, comps); err != nil {
+					return nil, "", err
+				}
+				on := p
+				on.onWay = true
+				if _, err := r.statJudge(stack[len(stack)-1], on); err != nil {
+					return nil, "", err
+				}
+				continue
 			}
 			if strings.HasPrefix(target, "/") {
 				for _, f := range stack {
@@ -610,9 +643,11 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			if err != nil {
 				return nil, "", lookupError(path, err)
 			}
-			f := frame{fd: fd, path: path, own: true, walkOnly: walkDirFlags != unix.O_RDONLY}
+			f := frame{fd: fd, path: join(cur.path, trueName(fd, c)), text: cur.text + "/" + c, own: true, walkOnly: walkDirFlags != unix.O_RDONLY}
 			stack = append(stack, f)
-			if _, err := r.statJudge(f, p); err != nil {
+			on := p
+			on.onWay = true // what the walk ends at is judged again below
+			if _, err := r.statJudge(f, on); err != nil {
 				return nil, "", err
 			}
 		case unix.S_IFREG:
@@ -621,6 +656,11 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			}
 			if want == wantDir || want == wantSearchDir {
 				return nil, "", failed(path, "not a directory", unix.ENOTDIR)
+			}
+			if inProgramsFolder(c) {
+				if _, err := r.statJudge(cur, p); err != nil {
+					return nil, "", err
+				}
 			}
 			if want == wantExec {
 				if err := checkExecLeaf(cur.fd, c, path, p); err != nil {
@@ -633,6 +673,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			if err != nil {
 				return nil, "", lookupError(path, err)
 			}
+			path = join(cur.path, trueName(fd, c))
 			f := frame{fd: fd, path: path, own: true}
 			got, err := r.statJudge(f, p)
 			if err != nil {
@@ -702,6 +743,9 @@ func (r *Resolver) statJudge(f frame, p Policy) (Info, error) {
 		return Info{}, failed(f.path, "cannot be examined", err)
 	}
 	info := StatInfo(&st)
+	if r.WindowsDrive(f.path) {
+		return info, refuse(f.path, "on a drive of Windows, whose real access rights WSL does not show", info)
+	}
 	if err := p.Judge(f.path, info); err != nil && !r.checkOutsideIDMap(f.fd, f.path, info, p) {
 		return info, err
 	}
@@ -832,6 +876,9 @@ func (h *Handle) File() *os.File { return h.f }
 // Path is where the walk found it, below the resolver root, links resolved.
 // For messages and comparisons only: never open it again.
 func (h *Handle) Path() string { return h.path }
+
+// Executable reports whether the system would start the file.
+func (h *Handle) Executable() bool { return executable(h.path, h.info) }
 
 // Info is what fstat said when the handle was judged.
 func (h *Handle) Info() Info { return h.info }

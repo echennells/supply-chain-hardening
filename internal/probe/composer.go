@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package probe
 
@@ -6,7 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
-	"path/filepath"
+	filepath "path"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/composer"
@@ -27,13 +27,14 @@ func ComposerBuilds() ComposerCatalog {
 // The boolean distinguishes an unknown build from an unsafe lookup.
 func (builds ComposerCatalog) Identify(r *trust.Resolver, pol trust.Policy, path string) (composer.Build, bool) {
 	const limit = 8 << 20
-	f, err := r.OpenFile(path, pol)
+	archive := composerArchive(r, path)
+	f, err := r.OpenFile(archive, pol)
 	if err != nil {
 		return composer.Build{}, false
 	}
 	defer f.Close()
 	info := f.Info()
-	if !info.IsRegular() || info.Mode&0111 == 0 || info.Size <= 0 || info.Size > limit {
+	if !info.IsRegular() || archive == path && !f.Executable() || info.Size <= 0 || info.Size > limit {
 		return composer.Build{}, false
 	}
 	sum := sha256.New()

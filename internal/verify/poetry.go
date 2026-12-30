@@ -1,10 +1,10 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
 import (
 	"bytes"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -108,6 +108,9 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 	if c.isRoot || c.env["PYTHONPATH"] != "" || c.env["PYTHONHOME"] != "" || c.env["PYTHONPLATLIBDIR"] != "" {
 		return nil
 	}
+	if goosWindows {
+		return c.poetryOnWindows(launcher)
+	}
 	r, pol := c.opts.Resolver, c.opts.Policy.WithoutProcessPaths()
 	f, err := r.OpenFile(launcher, pol)
 	if err != nil {
@@ -127,7 +130,7 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 		return nil
 	}
 	defer interp.Close()
-	if info := interp.Info(); !info.IsRegular() || info.Mode&0o111 == 0 || c.projectDir(filepath.Dir(interp.Path())) {
+	if info := interp.Info(); !info.IsRegular() || !interp.Executable() || c.projectDir(filepath.Dir(interp.Path())) {
 		return nil
 	}
 	var rec poetryRecords
@@ -292,6 +295,15 @@ func poetryMetadata(record string, data []byte) policy.Version {
 func PoetryWaits(data []byte, days int) bool {
 	got, valid := poetryAge(data, 0)
 	return valid && got >= days
+}
+
+// PoetryAge is the wait in days that a Poetry config.toml sets, 0 for none.
+func PoetryAge(data []byte) int {
+	days, valid := poetryAge(data, 0)
+	if !valid {
+		return 0
+	}
+	return days
 }
 
 // Only credit an unambiguous positive decimal integer. A missing key in a

@@ -12,7 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"path/filepath"
+	filepath "path"
 	"slices"
 	"strconv"
 	"strings"

@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package safefs
 
@@ -7,8 +7,8 @@ import (
 	"crypto/sha256"
 	"fmt"
 
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
-	"golang.org/x/sys/unix"
 )
 
 // ApplyPending is deliberately outside the set of sweepable temporary files.
@@ -21,7 +21,7 @@ func CheckPending(d *trust.Handle) error {
 		return err
 	}
 	if m.Kind != Missing {
-		return fmt.Errorf("unfinished apply at %s/%s; preserve records and backups, then review changed files before clearing the marker", trust.Quote(d.Path()), ApplyPending)
+		return fmt.Errorf("unfinished apply at %s; preserve records and backups, then review changed files before clearing the marker", trust.Quote(d.Path()+"/"+ApplyPending))
 	}
 	return nil
 }

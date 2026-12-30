@@ -1,10 +1,10 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package root
 
 import (
 	"fmt"
-	"path/filepath"
+	filepath "path"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
@@ -111,6 +111,17 @@ func (c RemovalContext) Refusal(dest, what string, present func(string) bool) st
 	return what + sep + where +
 		". Way out: make " + d + " what you want by hand, then run sch remove --forget=" + d + scope +
 		" (it drops " + d + " from sch's record and touches no file)"
+}
+
+// AwayRefusal is Refusal for a file on a drive or a share that is not there now.
+// To forget the file is the way out only if that will not come back.
+func (c RemovalContext) AwayRefusal(dest, drive string) string {
+	body, _, _ := strings.Cut(c.Refusal(dest, "cannot be reached: "+drive+" is not there now", nil), ". Way out: ")
+	scope := ""
+	if c.HomeOnly {
+		scope = " --home-only"
+	}
+	return body + ". Way out: connect it and run sch remove again. If it will not come back, run sch remove --forget=" + shellWord(dest) + scope
 }
 
 // ApplyWayOut ends the refusal of an apply for a file its record names and

@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -176,6 +176,9 @@ func envAtLeastAsStrict(name, layer, session string) bool {
 	f := envOrders[name]
 	return f != nil && f(layer, session)
 }
+
+// AtLeastAsStrict is envAtLeastAsStrict for apply (Windows).
+func AtLeastAsStrict(name, layer, own string) bool { return envAtLeastAsStrict(name, layer, own) }
 
 // trueIsStricter: of the two words the template writes, true is the
 // stricter (scripts off; an exact version saved).

@@ -1,7 +1,7 @@
 package verify
 
 import (
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"strings"
@@ -35,7 +35,10 @@ const (
 // mount; "ln -snf <shared> <install folder>").
 var (
 	vscodeServerRoot = regexp.MustCompile(`^\.vscode-server(-insiders)?/(bin/[0-9a-f]{40}(-insider)?(-web)?(-legacy)?|cli/servers/(Stable|Insiders)-[0-9a-f]{40}(-web)?/server)$`)
-	vscodeSharedRoot = regexp.MustCompile(`^/vscode(/vscode-server(-insiders)?)?/bin/(linux-x64|linux-arm64|linux-armhf|linux-alpine|alpine-arm64)/[0-9a-f]{40}(-insider)?(-web)?(-legacy)?$`)
+	// The place of the helper in an installed VS Code for Windows, whose own
+	// folder has another name after each update (MEASURED, 1.151.1).
+	vscodeWindowsCopy = regexp.MustCompile(`/User/globalStorage/vscode\.git/askpass/[0-9a-f]{16}$`)
+	vscodeSharedRoot  = regexp.MustCompile(`^/vscode(/vscode-server(-insiders)?)?/bin/(linux-x64|linux-arm64|linux-armhf|linux-alpine|alpine-arm64)/[0-9a-f]{40}(-insider)?(-web)?(-legacy)?$`)
 )
 
 // askpassHelper is a VS Code install whose git helper GIT_ASKPASS names.
@@ -61,13 +64,15 @@ func (c *runCtx) vscodeAskpass(v string) askpassHelper {
 		return none
 	}
 	r, ok := strings.CutSuffix(dist, "/extensions/git/dist")
-	if !ok {
+	if !ok && !(goosWindows && vscodeWindowsCopy.MatchString(dist)) {
 		return none
 	}
 	h := askpassHelper{dist: dist, pol: c.opts.Policy}
 	switch rel, _ := strings.CutPrefix(r, strings.TrimSuffix(c.opts.Home, "/")+"/"); {
 	case c.opts.Home != "" && vscodeServerRoot.MatchString(rel), !goosDarwin && vscodeSharedRoot.MatchString(r):
 		h.root, h.server = r, true
+	case goosWindows: // a copy that VS Code makes for each account, or an archive that was unpacked
+		h.root = dist
 	case goosDarwin && strings.HasSuffix(r, ".app/Contents/Resources/app"):
 		h.root = strings.TrimSuffix(r, "/Resources/app")
 	case !goosDarwin && strings.HasSuffix(r, "/resources/app"):
@@ -96,7 +101,11 @@ func (c *runCtx) vscodeAskpassNode(v string) bool {
 	}
 	switch {
 	case h.server:
-		if v != h.root+"/node" {
+		if v != h.root+"/node" && !(goosWindows && v == h.root+"/node.exe") {
+			return false
+		}
+	case goosWindows:
+		if !slices.Contains([]string{"code.exe", "code - insiders.exe"}, strings.ToLower(filepath.Base(v))) || c.projectDir(filepath.Dir(v)) {
 			return false
 		}
 	case goosDarwin:
@@ -115,7 +124,7 @@ func (c *runCtx) vscodeAskpassNode(v string) bool {
 		return false
 	}
 	defer f.Close()
-	return f.Info().IsRegular() && f.Info().Mode&0o111 != 0
+	return f.Info().IsRegular() && f.Executable()
 }
 
 // vscodeAskpassMain reports whether v is askpass-main.js beside the
@@ -142,5 +151,5 @@ func (c *runCtx) sshAskpass(v string) bool {
 		return false
 	}
 	defer h.Close()
-	return h.Info().IsRegular() && h.Info().Mode&0o111 != 0 && slices.Contains(sshAskpassNames, filepath.Base(h.Path()))
+	return h.Info().IsRegular() && h.Executable() && slices.Contains(sshAskpassNames, filepath.Base(h.Path()))
 }

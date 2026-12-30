@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package root
 
@@ -10,8 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"os"
-	"path/filepath"
+	filepath "path"
 	"slices"
 	"strings"
 
@@ -21,8 +20,8 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
-	"golang.org/x/sys/unix"
 )
 
 // maxConfigFile caps existing config files root reads for merging/self-check.
@@ -749,7 +748,7 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 		}
 		// Public previews receive a redacted record and report that
 		// private hashes could not be checked. Root still verifies them.
-		if prevEnt.Prior == PriorBackup && !(e.DryRun && os.Geteuid() != 0) {
+		if prevEnt.Prior == PriorBackup && !(e.DryRun && unix.Geteuid() != 0) {
 			// Validate with the very same checks that removal will use.
 			digest, ok := ParseSHA256(prevEnt.BackupSHA256)
 			if !ok {
@@ -1174,7 +1173,7 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, o Options, rec
 	const zwcWhy = "/etc/zshenv.zwc is there, and zsh reads it instead of /etc/zshenv when it is not older, so the block might never be read; take /etc/zshenv.zwc away"
 	ent, existing, err := safefs.ReadFile(h, name, maxConfigFile)
 	if err != nil {
-		if s.dest == ZshenvPath && e.DryRun && os.Geteuid() != 0 && (errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM)) {
+		if s.dest == ZshenvPath && e.DryRun && unix.Geteuid() != 0 && (errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM)) {
 			// ZSH2-1: a preview as the person (sch preflight) of a file
 			// only root may read. ZFU1-1: what root's apply judges from the
 			// file's stat and the entries beside it, in the order it does,

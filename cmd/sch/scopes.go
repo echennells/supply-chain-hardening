@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package main
 
@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"path/filepath"
+	filepath "path"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/plan"
@@ -17,9 +17,9 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/verify"
-	"golang.org/x/sys/unix"
 )
 
 // With an external XDG directory there are two user records. Each keeps
@@ -32,7 +32,8 @@ type sharedFiles struct {
 	own, other     root.Record
 	recordDir      string
 	record         safefs.Entry
-	unread         map[string]bool // as in flags
+	variables      map[string]root.VariableEntry // for the record of this run, nil to keep the ones in it
+	unread         map[string]bool               // as in flags
 	err            error
 	steps          map[string]sharedStep
 	aliases        map[string]string
