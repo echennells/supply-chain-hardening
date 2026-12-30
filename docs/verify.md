@@ -209,7 +209,12 @@ the installation from a known-clean environment.
 <a id="it-never-runs-code-a-checkout-supplies"></a>
 ## How the verifier handles a checkout
 
-`sch verify` reports on the account's own defaults. **It does not judge the
+The following describes ordinary verification. When explicitly requested,
+[`sch verify --project`](v3/project-review.md) adds an independent recursive
+file scan to the host report and exit decision. Its `project_scan` field
+is omitted by default. Add `--extended` for additional rules. Host counts remain unchanged.
+
+Ordinary `sch verify` reports on the account's own defaults. **It does not judge the
 project in the current folder.** The files of a project change no row and no exit
 code, also where they switch a protection off. So a result without gaps does not
 mean that a project is safe to install.

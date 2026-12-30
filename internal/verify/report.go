@@ -26,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/projectscan"
 	"github.com/echennells/supply-chain-hardening/internal/sources"
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 )
@@ -99,7 +100,9 @@ type Report struct {
 	// to install, takes packages from elsewhere than the person's own settings.
 	ProjectSources []ProjectSource `json:"project_sources"`
 
-	meta []rowMeta // unexported parallel slice for --fail-on=config & tools_seen
+	// The opt-in scan is independent of the host row counts.
+	ProjectScan *projectscan.Report `json:"project_scan,omitempty"`
+	meta        []rowMeta           // unexported parallel slice for --fail-on=config & tools_seen
 
 	noSource bool // --block-source-builds is recorded
 	fixedCut bool // --fixed-cutoff is recorded
@@ -285,9 +288,14 @@ func (r Report) WeakPresentCount() int {
 	return n
 }
 
-// ExitCode returns 0 when passing or 1 when failing under strict and failOn
-// ("any", "config", or "never").
+// ExitCode applies the host policy and the optional project check.
+// An incomplete requested scan is an operational error, even in report-only mode.
 func (r Report) ExitCode(strict bool, failOn string) int {
+	if r.ProjectScan != nil {
+		if code := r.ProjectScan.ExitCode(strict); code == 2 || (code == 1 && failOn != "never") {
+			return code
+		}
+	}
 	if failOn == "never" {
 		return 0
 	}
@@ -396,6 +404,12 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 		failOn = "any"
 	}
 	flags := "--fail-on=" + failOn
+	if r.ProjectScan != nil {
+		flags += " --project"
+		if r.ProjectScan.Extended {
+			flags += " --extended"
+		}
+	}
 	if opts.Strict {
 		flags += " --strict"
 	}
@@ -412,7 +426,11 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 		cfgGaps, tcGaps := r.GapCounts()
 		fmt.Fprintf(w, "        %d configuration gap(s), %d toolchain gap(s). See the affected rows for details.\n", cfgGaps, tcGaps)
 	} else {
-		fmt.Fprintln(w, "RESULT: no gaps.")
+		if r.ProjectScan != nil {
+			fmt.Fprintln(w, "HOST RESULT: no host gaps. Project findings follow separately.")
+		} else {
+			fmt.Fprintln(w, "RESULT: no gaps.")
+		}
 	}
 	if r.Result.Weaks > 0 {
 		fmt.Fprintf(w, "        %d row(s) WEAK with limited evidence or caveats, including %d PRESENT. See --verbose.\n", r.Result.Weaks, r.WeakPresentCount())
@@ -425,6 +443,10 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 	}
 	fmt.Fprintln(w)
 	r.formatProject(w)
+	if r.ProjectScan != nil {
+		fmt.Fprintln(w)
+		r.ProjectScan.Print(w)
+	}
 }
 
 // formatProject says what the rows leave out. Nothing in it is a verdict on the

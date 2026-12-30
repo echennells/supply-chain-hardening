@@ -1,0 +1,185 @@
+//go:build linux || darwin
+
+package projectscan
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/cgi"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAuthFromExplicitInput(t *testing.T) {
+	for _, input := range []string{"", "user", ":empty", "user:", "u:p\nother:secret\n", "u:tab\t", "u:" + strings.Repeat("A", 8192)} {
+		if _, ok := readCredentials(strings.NewReader(input)); ok {
+			t.Fatal("accepted malformed credentials")
+		}
+	}
+	if a, ok := readCredentials(strings.NewReader("user:dummy:token\r\n")); !ok || a.user != "user" || a.token != "dummy:token" {
+		t.Fatal("cannot read credentials")
+	}
+	if a, ok := readCredentials(nil); !ok || a.user != "" {
+		t.Fatal("anonymous request requires no credentials")
+	}
+}
+
+func TestNetworkScope(t *testing.T) {
+	for _, s := range []string{"127.0.0.1", "0.0.0.0", "169.254.169.254", "192.168.0.1", "100.64.0.1", "::1", "fd00::1", "::ffff:10.0.0.1", "168.63.129.16"} {
+		if publicDestination(netip.MustParseAddr(s)) {
+			t.Fatalf("non-public destination %s", s)
+		}
+	}
+	if safeDial("tcp", "8.8.8.8:443", nil) != nil || safeDial("tcp", "8.8.8.8:80", nil) == nil {
+		t.Fatal("unexpected HTTPS port policy")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestGitHTTPLimits(t *testing.T) {
+	const discovery = "/repo/info/refs?service=git-upload-pack"
+	for _, tc := range []struct {
+		name, key, path string
+		size            int64
+		status, want    int
+		blocked         bool
+	}{
+		{"wrong session", "no", discovery, 1, 200, 404, true},
+		{"unrelated path", "ok", "/other", 1, 200, 404, true},
+		{"write operation", "ok", "/repo/info/refs?service=git-receive-pack", 1, 200, 404, true},
+		{"redirect", "ok", discovery, 1, 302, 502, false},
+		{"oversize", "ok", discovery, 50, 200, 502, false},
+		{"chunked oversize", "ok", discovery, -1, 200, 200, false},
+		{"success", "ok", discovery, 4, 200, 200, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			h := gitHTTP{url: "https://git.example.org/test", key: "ok", left: 4}
+			h.client = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				called = true
+				if r.URL.String() != "https://git.example.org/test/info/refs?service=git-upload-pack" || r.Header.Get("X-Sch-Session") != "" || r.Header.Get("Authorization") != "" {
+					t.Fatal("leaked a header or used the wrong endpoint")
+				}
+				data := "test"
+				if tc.size < 0 {
+					data += "overflow"
+				}
+				return &http.Response{Body: io.NopCloser(strings.NewReader(data)), ContentLength: tc.size, Header: http.Header{"Content-Type": {"application/x-git-upload-pack-advertisement"}}, StatusCode: tc.status}, nil
+			})
+			r := httptest.NewRequest("GET", tc.path, nil)
+			r.Header.Set("X-Sch-Session", tc.key)
+			r.Header.Set("Authorization", "ignored")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if called == tc.blocked || w.Code != tc.want || w.Code == 200 && w.Body.Len() > 4 || h.failed != (!tc.blocked && tc.name != "success") {
+				t.Fatalf("unexpected response status=%d called=%v failed=%v", w.Code, called, h.failed)
+			}
+		})
+	}
+}
+
+// Exercise real Git negotiation on loopback with an authenticated TLS server.
+// No live hosting account, access token or external network is needed.
+func TestPrivateGitTips(t *testing.T) {
+	const bin = "/usr/bin/git"
+	if _, err := os.Stat(bin); err != nil {
+		t.Skip("system Git unavailable")
+	}
+	root := t.TempDir()
+	repo := filepath.Join(root, "fixture")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command(bin, args...)
+		cmd.Dir = repo
+		cmd.Env = []string{"HOME=" + root, "PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("Git fixture failed: %v %s", err, out)
+		}
+	}
+	git("init", "-q", "--template=", "-b", "main")
+	write := func(name, data string) {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func() {
+		git("add", ".")
+		git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture")
+	}
+	write("package.json", "{}")
+	commit()
+	git("switch", "-qc", "old")
+	write("package.json", `{"scripts":{"dev":"node init"}}`)
+	write("init", "// inert")
+	commit()
+	git("switch", "-q", "main")
+	backend := cgi.Handler{Path: bin, Args: []string{"http-backend"}, Dir: root, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + root}}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, p, ok := r.BasicAuth()
+		if r.Header.Get("X-Sch-Session") != "" {
+			t.Error("local key reached the upstream server")
+		}
+		if !ok || u != "example" || p != "dummy" {
+			w.WriteHeader(401)
+			return
+		}
+		backend.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		name string
+		auth credentials
+		all  bool
+		tips int
+	}{
+		{"anonymous", credentials{}, false, 0},
+		{"default", credentials{"example", "dummy"}, false, 1},
+		{"all", credentials{"example", "dummy"}, true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			ok := cloneViaHTTP(ctx, bin, tmp, server.URL+"/fixture/.git", tc.all, tc.auth, server.Client().Transport)
+			if ok != (tc.tips != 0) {
+				t.Fatalf("unexpected fetch result %v", ok)
+			}
+			if !ok {
+				return
+			}
+			dir := filepath.Join(tmp, "objects.git")
+			cfg, err := os.ReadFile(filepath.Join(dir, "config"))
+			if err != nil || strings.Contains(string(cfg), "dummy") || strings.Contains(string(cfg), server.URL) {
+				t.Fatal("unexpected clone config")
+			}
+			s := scanner{ctx: ctx, left: maxTotal, Report: Report{Complete: true}}
+			s.readRefs(gitReader{ctx, bin, dir})
+			if !s.Complete || s.Branches != tc.tips || len(s.Findings) != tc.tips-1 {
+				t.Fatalf("unexpected report %+v", s.Report)
+			}
+			if tc.all && (s.Findings[0].Rule != "npm-init" || s.Findings[0].Ref != "refs/heads/old") {
+				t.Fatal("wrong branch for finding")
+			}
+		})
+	}
+}
+
+func TestGitOutputBudget(t *testing.T) {
+	sink := cappedOutput{limit: 4}
+	if _, err := sink.Write([]byte("large")); err == nil || sink.data.Len() != 0 {
+		t.Fatal("Git output was not bounded")
+	}
+}
