@@ -63,6 +63,13 @@ func (r *Resolver) look(path string, n int, noProcessPaths bool) (Peeked, error)
 	case len(path) > maxLinkTarget:
 		return Peeked{}, failed(path[:64]+"...", "longer than PATH_MAX", nil)
 	}
+	if r.notOnDrive(path) {
+		return Peeked{}, lookupError(path, unix.ENOENT)
+	}
+	return r.lookFrom(path, n, noProcessPaths)
+}
+
+func (r *Resolver) lookFrom(path string, n int, noProcessPaths bool) (Peeked, error) {
 	root, err := r.rootFrame()
 	if err != nil {
 		return Peeked{}, err
@@ -77,7 +84,9 @@ func (r *Resolver) look(path string, n int, noProcessPaths bool) (Peeked, error)
 	}()
 	comps := strings.Split(path[1:], "/")
 	links := 0
+	way := route{base: root, atRoot: true}
 	for len(comps) > 0 {
+		way.arrived(stack, len(comps))
 		c := comps[0]
 		comps = comps[1:]
 		cur := stack[len(stack)-1]
@@ -97,7 +106,7 @@ func (r *Resolver) look(path string, n int, noProcessPaths bool) (Peeked, error)
 		if noProcessPaths && processPath(where) {
 			return Peeked{}, failed(where, "process-dependent path", nil)
 		}
-		if len(c) > 255 {
+		if tooLong(c) {
 			return Peeked{}, failed(where, "an entry name longer than 255 bytes", nil)
 		}
 		var st unix.Stat_t
@@ -111,9 +120,15 @@ func (r *Resolver) look(path string, n int, noProcessPaths bool) (Peeked, error)
 			if links > MaxLinks {
 				return Peeked{}, failed(where, "more than 40 links on the way", unix.ELOOP)
 			}
-			target, _, err := readLinkFD(cur.fd, c, where)
+			target, link, err := readLinkFD(cur.fd, c, where)
 			if err != nil {
 				return Peeked{}, err
+			}
+			if ownWay {
+				if stack, comps, err = way.follow(r, stack, c, target, link, comps); err != nil {
+					return Peeked{}, err
+				}
+				continue
 			}
 			if strings.HasPrefix(target, "/") {
 				for _, f := range stack {
@@ -129,7 +144,7 @@ func (r *Resolver) look(path string, n int, noProcessPaths bool) (Peeked, error)
 			if err != nil {
 				return Peeked{}, lookupError(where, err)
 			}
-			stack = append(stack, frame{fd: fd, path: join(cur.path, trueName(fd, c)), own: true})
+			stack = append(stack, frame{fd: fd, path: join(cur.path, trueName(fd, c)), text: cur.text + "/" + c, own: true})
 		default:
 			if len(comps) > 0 {
 				return Peeked{}, failed(where, "not a directory", unix.ENOTDIR)

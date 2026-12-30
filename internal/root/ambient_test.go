@@ -145,6 +145,7 @@ var purePkgs = map[string]string{
 	"strconv":         "number formatting",
 	"strings":         "string functions",
 	"sync":            "locks and once-values",
+	"unicode/utf16":   "text of a Windows variable to and from bytes",
 	"unicode/utf8":    "UTF-8 decoding",
 }
 
@@ -364,6 +365,11 @@ var ambientAllow = map[string]allow{
 	"syscall.ENOEXEC": {why: whyErrno, in: []string{"internal/probe.runTool"}},
 	"syscall.ENOSYS":  {why: whyErrno},
 	"unix.Sysctl":     {why: "kern.osrelease, to know whether freadlink exists; a sysctl name, not a path", in: []string{"internal/trust.probeFreadlink"}, notPath: true, constArg: 1, constVals: []string{"kern.osrelease"}},
+	// The name of the kernel says WSL 1; uname(2) asks for nothing else.
+	"unix.Uname":             {why: "the release of the running kernel, to know WSL 1", in: []string{"internal/safefs.OnWSL1"}},
+	"unix.Utsname":           {why: "what uname(2) fills", in: []string{"internal/safefs.OnWSL1"}},
+	"unix.Utsname.Release":   {why: "what uname(2) fills", in: []string{"internal/safefs.OnWSL1"}},
+	"unix.ByteSliceToString": {why: whyString, in: []string{"internal/safefs.OnWSL1"}},
 
 	// Paths resolved against the working directory: constant absolute only.
 	"unix.Open": {why: "the resolver's root; trust.Open refuses a relative one (System passes \"/\"). Decision 17: this process's own gid map and the kernel's overflow gid (enforced constant paths; the descriptor must be on procfs)",
@@ -438,7 +444,7 @@ var ambientAllow = map[string]allow{
 	"unix.EACCES": {why: whyErrno}, "unix.EBADF": {why: whyErrno}, "unix.EBUSY": {why: whyErrno},
 	"unix.EEXIST": {why: whyErrno}, "unix.EINVAL": {why: whyErrno}, "unix.EISDIR": {why: whyErrno},
 	"unix.ELOOP": {why: whyErrno}, "unix.ENODATA": {why: whyErrno}, "unix.ENOENT": {why: whyErrno},
-	"unix.ENOSYS": {why: whyErrno}, "unix.ENOTDIR": {why: whyErrno}, "unix.ENOTEMPTY": {why: whyErrno}, "unix.ENOTSUP": {why: whyErrno},
+	"unix.ENOSYS": {why: whyErrno}, "unix.ENOTDIR": {why: whyErrno}, "unix.ENOTEMPTY": {why: whyErrno}, "unix.ENOTSUP": {why: whyErrno}, "unix.ENXIO": {why: whyErrno},
 	"unix.EOPNOTSUPP": {why: whyErrno}, "unix.EPERM": {why: whyErrno}, "unix.EWOULDBLOCK": {why: whyErrno},
 }
 

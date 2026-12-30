@@ -24,3 +24,6 @@ func renameNoReplace(olddirfd int, oldname string, newdirfd int, newname string)
 	}
 	return err
 }
+
+// OnWSL1 is for Linux.
+func OnWSL1() bool { return false }

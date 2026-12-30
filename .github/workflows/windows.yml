@@ -1,11 +1,20 @@
 name: Windows (v3)
 
-# test: the packages whose tests run on Windows, on x64 and ARM.
+# test: all unit tests, on x64 and ARM.
 # roundtrip: preflight, apply, verify and remove in the real profile of the
 # runner's account, an administrator, and of an ordinary one.
+# project: a project's own settings do not let a young release in.
 # gaps: sch verify with the real tools, after apply and with weaker settings.
 # sessions: Git Bash, the launcher py, a project with programs of its own.
+# places: links, drives, volumes and access lists that are not the usual ones.
 # store: a Python whose pip can have settings of its own.
+# drives: a home folder, a tool's folder, a project and sch.exe on a network
+# share, on ReFS and a Dev Drive, and on drives without permissions.
+# race: the race detector, which needs the C compiler of the machine.
+# fuzz: a bounded run of the targets for paths, links and access lists.
+# attack: sch ended before each of its changes, stopped by a signal, and another
+# account that swaps the folders and files it is at work in.
+# wsl: the sch of Linux in WSL, on Ubuntu and Debian.
 
 on:
   push:
@@ -14,6 +23,7 @@ on:
       - '**.go'
       - 'go.mod'
       - 'go.sum'
+      - 'tests/fuzz/smoke.sh'
       - 'tests/windows/**'
       - '.github/workflows/windows.yml'
   pull_request:
@@ -21,6 +31,7 @@ on:
       - '**.go'
       - 'go.mod'
       - 'go.sum'
+      - 'tests/fuzz/smoke.sh'
       - 'tests/windows/**'
       - '.github/workflows/windows.yml'
   workflow_dispatch:
@@ -38,7 +49,7 @@ jobs:
   test:
     name: "test (${{ matrix.runner }})"
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -52,7 +63,8 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: false
       - run: go vet ./...
-      - run: go test ./internal/sys ./internal/trust ./internal/safefs ./internal/composer ./internal/envfile ./internal/gemrc ./internal/goenv ./internal/npmrc ./internal/policy ./internal/probe ./internal/report ./internal/selfcheck ./internal/sources ./internal/verify
+      # verify's tests alone took between 7 and 13 minutes.
+      - run: go test -timeout 25m ./...
 
   roundtrip:
     name: "round trip (${{ matrix.runner }})"
@@ -81,6 +93,37 @@ jobs:
       - name: the same as an ordinary account
         shell: pwsh
         run: ./tests/windows/as-user.ps1 C:\sch\sch.exe; exit $LASTEXITCODE
+
+  project:
+    name: "a project's own settings (${{ matrix.what }}, ${{ matrix.runner }})"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, what: npm, tools: npm=12.2.3 npm=11.19.1 npm=11.10.0}
+          - {runner: windows-2025, what: pnpm, tools: pnpm=12.29.0 pnpm=11.29.1 pnpm=11.0.2 pnpm=10.34.10}
+          - {runner: windows-2025, what: others, tools: poetry=2.5.3 poetry=2.4.0 cargo=here composer=here}
+          - {runner: windows-11-arm, what: newest, tools: npm=12.2.3 pnpm=12.29.0 poetry=2.5.3 cargo=here}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+      - name: projects that switch the wait off
+        shell: pwsh
+        env:
+          TOOLS: ${{ matrix.tools }}
+        run: python -B tests/windows/project.py C:\sch\sch.exe C:\lab\tools @($env:TOOLS -split ' ')
 
   gaps:
     name: "gaps (${{ matrix.what }}, ${{ matrix.runner }})"
@@ -124,7 +167,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [projects, shells, pythons]
+        part: [projects, shells, folders, elsewhere, pythons]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -143,6 +186,31 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: python -B tests/windows/sessions.py C:\sch\sch.exe $env:PART
+
+  places:
+    name: "unusual places (${{ matrix.runner }})"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-11-arm]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+      - name: links, drives, volumes and access lists
+        shell: pwsh
+        run: python -B tests/windows/places.py C:\sch\sch.exe
 
   store:
     name: Python from the Microsoft Store
@@ -164,3 +232,115 @@ jobs:
       - name: pip's settings
         shell: pwsh
         run: ./tests/windows/store.ps1 C:\sch\sch.exe
+
+  drives:
+    name: "other drives (${{ matrix.part }})"
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [homes, variables, folders, projects, program]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+      - name: network shares, FAT32, exFAT, ReFS, a Dev Drive
+        shell: pwsh
+        env:
+          PART: ${{ matrix.part }}
+        run: python -B tests/windows/drives.py C:\sch\sch.exe $env:PART
+
+  race:
+    name: race detector
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - run: go test -race -timeout 30m ./...
+        env:
+          CGO_ENABLED: '1'
+
+  fuzz:
+    name: fuzz smoke
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - run: bash tests/fuzz/smoke.sh
+        shell: pwsh
+
+  attack:
+    name: "attack (${{ matrix.part }}, ${{ matrix.runner }})"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025]
+        part: [interrupts-1, interrupts-2, signals, swaps-1, swaps-2, swaps-3, storm]
+        include:
+          - runner: windows-11-arm
+            part: storm
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+      - name: Interruptions, and another account
+        shell: pwsh
+        env:
+          PART: ${{ matrix.part }}
+        run: python -B tests/windows/attack.py C:\sch\sch.exe $env:PART
+
+  wsl:
+    name: WSL
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+          $env:GOOS = 'linux'
+          go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch ./cmd/sch
+      - name: Ubuntu, Debian and WSL 1
+        shell: pwsh
+        run: ./tests/windows/wsl.ps1 C:\sch\sch.exe C:\sch\sch; exit $LASTEXITCODE

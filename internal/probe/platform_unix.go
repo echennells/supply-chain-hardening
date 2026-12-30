@@ -17,6 +17,13 @@ import (
 
 const onWindows = false
 
+// OneShell is for Windows.
+const OneShell = ""
+
+// listSigns are the signs that end an entry of PATH, for a program that sch starts.
+// A folder with one of them in its name would be handed on as two others.
+const listSigns = ":"
+
 func hostGlob(pattern string) ([]string, error) { return hostpath.Glob(pattern) }
 
 // programFiles are the names under which a shell finds the program p.
@@ -32,6 +39,15 @@ func moreGlobs(tool, home string, env map[string]string) []string { return nil }
 
 // npmPrefix is npm's folder for global packages, from the place of its program.
 func npmPrefix(p string) string { return filepath.Dir(filepath.Dir(p)) }
+
+func (search *toolSearch) npmOfNode(bin string, env, args []string) (out string, ok, done bool) {
+	return "", false, false
+}
+
+// Unseen: what this account cannot look up, its tools cannot read either.
+func Unseen(path string, err error) bool { return false }
+
+func (search *toolSearch) partsOurs(p string, h *trust.Handle) bool { return true }
 
 // besideProgram is the package.json of the npm or pnpm that p starts, where p
 // is no link into it.
@@ -55,6 +71,8 @@ func ofSystem(h *trust.Handle) bool { return true }
 
 // ourEnv is the environment as the rest of sch reads it.
 func ourEnv(env map[string]string) map[string]string { return env }
+
+func fromSession(v string) string { return v }
 
 // composerArchive is the archive that the program at path starts.
 func composerArchive(r *trust.Resolver, path string) string { return path }

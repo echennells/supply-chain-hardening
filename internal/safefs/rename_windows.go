@@ -13,3 +13,6 @@ var errNoExclusiveRename = errors.New("this filesystem cannot rename without rep
 func renameNoReplace(olddirfd int, oldname string, newdirfd int, newname string) error {
 	return unix.RenameNoReplace(olddirfd, oldname, newdirfd, newname)
 }
+
+// OnWSL1 is for Linux.
+func OnWSL1() bool { return false }

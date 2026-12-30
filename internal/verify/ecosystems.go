@@ -41,10 +41,7 @@ func (c *runCtx) findTool(name string) (virt, bin string, ok bool) {
 		sites, why = c.toolShims(name, virt)
 	}
 	if why != "" {
-		if c.d66 == nil {
-			c.d66 = map[string]string{}
-		}
-		c.d66[name] = why
+		c.notAsked(name, why)
 		return "", "", false
 	}
 	if bin == "" {
@@ -53,6 +50,14 @@ func (c *runCtx) findTool(name string) (virt, bin string, ok bool) {
 	c.checkedTools[name] = virt
 	c.noteShims(name, bin, sites)
 	return virt, bin, true
+}
+
+// notAsked keeps why verify does not use the answers of a tool.
+func (c *runCtx) notAsked(name, why string) {
+	if c.d66 == nil {
+		c.d66 = map[string]string{}
+	}
+	c.d66[name] = why
 }
 
 func (c *runCtx) absRow(protection, detail string) {
@@ -97,6 +102,13 @@ func (c *runCtx) checkNpm() {
 	raw, cfg, parsedJSON := ask(npmEnv)
 	if legacyWait {
 		jsonQuery.end = time.Now().UTC()
+	}
+	if u, _ := cfg["userconfig"].(string); !goosWindows && len(u) > 2 && u[1:3] == `:\` {
+		// A script of the account's own can start the npm of Windows too.
+		c.notAsked("npm", d66Detail("npm", fromWindows+trust.Quote(virt)))
+		c.absRow("npm lifecycle scripts blocked", "")
+		c.absRow("npm age gate", "")
+		return
 	}
 	if parsedJSON {
 		c.npmCfg = cfg
@@ -1493,14 +1505,15 @@ func (c *runCtx) pythonEnv(py string) string {
 func (c *runCtx) limitOtherPips(checked, program, launcher string) {
 	var other []string
 	for _, cmd := range []string{"pip", "pip3"} {
-		i, path, _ := c.shellHit(cmd, nil)
+		i, path, f := c.shellHit(cmd, nil)
 		if i < 0 {
 			continue
 		}
-		if goosWindows && c.pipVer != nil && c.pathEntries[i].project { // no rare case there, see looksHereFirst
-			why, _, _ := c.copyGap(i, path, trust.Peeked{})
-			c.limitPip(StatusGAP, d66Detail(cmd, why))
-			continue
+		if goosWindows && c.pipVer != nil && (c.pathEntries[i].project || c.pathEntries[i].one) { // no rare case there, see looksHereFirst
+			if why, _, _ := c.copyGap(i, path, f); why != "" {
+				c.limitPip(StatusGAP, d66Detail(cmd, why))
+				continue
+			}
 		}
 		differs := path == "" || c.pathEntries[i].project || !goosWindows && filepath.Dir(path) != filepath.Dir(program)
 		if goosWindows {

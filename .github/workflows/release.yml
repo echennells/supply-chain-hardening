@@ -17,12 +17,16 @@ name: release
 # at the newest release on that major. Push v2.1.0 and `v2` moves to it.
 # Pre-releases (v2.1.0-rc.1) get a GitHub Release but do NOT move `v2` —
 # a consumer pinned to @v2 must never be handed a release candidate.
+#
+# The pre-releases of v3 are the Go program sch. release-sch.yml builds and
+# publishes them.
 
 on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-*'
+      - '!v3.[0-9]+.[0-9]+-*'
   workflow_dispatch:
     inputs:
       tag:
@@ -53,6 +57,7 @@ jobs:
           set -euo pipefail
           tag="${INPUT_TAG:-$REF_NAME}"
           case "$tag" in
+            v3.*-*) echo "::error::release-sch.yml publishes '$tag'"; exit 1 ;;
             v[0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "::error::'$tag' is not a vX.Y.Z tag"; exit 1 ;;
           esac

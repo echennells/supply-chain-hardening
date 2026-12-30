@@ -13,8 +13,14 @@ import (
 )
 
 // UserEnv returns a copy of the invoking non-root user's environment, or nil
-// when euid == 0 (decision 1, rule 1.4).
+// when euid == 0 (decision 1, rule 1.4). On Windows most names in it are in
+// capitals (ourEnv).
 func UserEnv() map[string]string {
+	return ourEnv(readUserEnv())
+}
+
+// SessionEnv is UserEnv with the names and values as the session has them.
+func SessionEnv() map[string]string {
 	return readUserEnv()
 }
 
@@ -55,6 +61,10 @@ func DefaultSearchDirs(home string) []string {
 func MergeUniqueDirs(a, b []string) []string {
 	return mergeUniqueDirs(a, b)
 }
+
+// SplitsPath reports whether the folder dir would be more than one entry of the PATH
+// that a program of sch gets.
+func SplitsPath(dir string) bool { return strings.ContainsAny(dir, listSigns) }
 
 // FilterTrustedDirs keeps only directories judged trusted by r under pol.
 func FilterTrustedDirs(r *trust.Resolver, pol trust.Policy, dirs []string) (relDirs, hostDirs []string) {

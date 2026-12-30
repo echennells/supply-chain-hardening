@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/sys/unix"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/root"
@@ -199,6 +199,7 @@ func TestZFU2_1PipRowsReadPipsSpellings(t *testing.T) {
 // CONTROL: on 239079e the first cases are OK and the last is WEAK
 // "(missing: NPM_CONFIG_IGNORE_SCRIPTS)".
 func TestZFU2_4PropagationComparesEverySpelling(t *testing.T) {
+	testfs.NotOnWindows(t, "sch prints no line for a shell of Unix on Windows")
 	testfs.RequireRoot(t)
 	profile, zshenv, want := d45Values(t, func(*render.Settings) {})
 	later := fixedNow.Add(-1 * 3600e9).UTC().Format("2006-01-02T15:04:05Z")
@@ -242,6 +243,7 @@ func TestZFU2_4PropagationComparesEverySpelling(t *testing.T) {
 // Linux, round 2E-zshenv-followup2-2). CONTROL: on 239079e neither text
 // names sch remove.
 func TestZFU2_5TheEarlierLayerNamesTheWayOut(t *testing.T) {
+	testfs.NotOnWindows(t, "sch prints no line for a shell of Unix on Windows")
 	testfs.RequireRoot(t)
 	profile, zshenv, _ := fullLayer(t)
 	for _, tc := range []struct {
