@@ -14,12 +14,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-11-arm]
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        part: [library, own, tests, storm-1, storm-2, storm-3, storm-4, storm-5, storm-6]
         include:
-          - {os: windows-2025, n: 1}
-          - {os: windows-2025, n: 2}
-          - {os: windows-2025, n: 3}
-          - {os: windows-2025, n: 4}
+          - {os: windows-2025, part: library}
+          - {os: windows-2025, part: own}
+          - {os: windows-2025, part: tests}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -39,5 +38,8 @@ jobs:
         shell: pwsh
         run: |
           Write-Output '=== trial starts'
-          python -B tests/windows/attack.py C:\sch\sch.exe storm
+          $p = '${{ matrix.part }}'
+          if ($p -like 'storm*') { python -B tests/windows/attack.py C:\sch\sch.exe storm }
+          elseif ($p -eq 'tests') { go test ./internal/sys ./internal/safefs ./internal/trust 2>&1 | Select-Object -Last 40 }
+          else { $env:WHOSE = $p; go test -count=1 -run 'TestLoop' -v ./internal/sys 2>&1 | Select-Object -First 25 }
           Write-Output "=== trial ends, last exit code $LASTEXITCODE"
