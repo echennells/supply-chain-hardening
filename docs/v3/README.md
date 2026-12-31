@@ -1251,6 +1251,9 @@ against the tool in the current session.
     rows when the yarn found is a Corepack shim (its PATH entry resolves to
     corepack's `dist/` or `shims/`), the pnpm rows when the pnpm found is;
     a yarn or pnpm installed on its own reads no `COREPACK_HOME`.
+    A home where only root can write that tool's releases, such as one that
+    a system image sets for every account, is not a redirect on Linux and
+    macOS: `sch verify` asks the release there.
   - `PIP_PYTHON` (pip runs itself under that program): both pip rows.
   - `BUNDLER_VERSION`, exactly (RubyGems runs that Bundler; 2.4.20 has no
     cooldown): the Bundler row.
@@ -1686,7 +1689,8 @@ against the tool in the current session.
       Network access through Corepack, automatic pinning, download prompts
       and loading its environment file are disabled for these queries.
       A non-default cache still leaves the affected npm, yarn or pnpm
-      shim rows at `GAP` (decision 58). There is no separate lookup for
+      shim rows at `GAP` (decision 58), unless only root can write that
+      tool's releases there. There is no separate lookup for
       a standalone npx executable. Finding a release in the cache does
       not establish that its settings hold. A node-gyp under a redirected
       cache is outside the tool's own files (ZFU2f-1, -2, -6).

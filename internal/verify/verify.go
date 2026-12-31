@@ -99,6 +99,7 @@ type runCtx struct {
 	wantPnpmRC       bool
 	checkedTools     map[string]string // tool -> virtual path graded
 	yarnCorepack     bool              // a followed Yarn path reaches Corepack
+	corepackSystem   map[string]bool   // corepackSwitched: may only the system write this tool's releases
 	yarnModern       bool              // Yarn reported version 2 or later
 	pnpmVer          policy.Version    // the pnpm found, when it reported a version (decision 58)
 	denoVer          policy.Version    // reuse the existing version probe for the wrapper row

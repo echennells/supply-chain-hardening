@@ -3,6 +3,9 @@
 package verify
 
 import (
+	"errors"
+	"io"
+	"io/fs"
 	filepath "path"
 	"strings"
 	"unicode/utf8"
@@ -10,6 +13,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/root"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
 // Decision 60: a variable outside the families that picks a directory a
@@ -30,7 +34,8 @@ type locFunc func(env map[string]string, home string) (dir, by string)
 
 // verifyLocEnv is the reference for directory changes. For Corepack the
 // reference stays the default cache, even when a probe can use another
-// one. A successful query alone does not vouch for that release (decision 58).
+// one. A successful query alone does not vouch for that release (decision 58);
+// a home that only the system can write does (corepackSwitched).
 func (c *runCtx) verifyLocEnv() map[string]string {
 	e := map[string]string{}
 	if c.opts.Home != "" {
@@ -108,7 +113,6 @@ func envSet(env map[string]string, name string) (string, bool) {
 // and resolved directories. An unusable selection must not fall through
 // to a different release under HOME. /dev/null cannot contain a cache.
 func (c *runCtx) corepackChildHome() string {
-	const off = "/dev/null/corepack"
 	dir, by := corepackHome(c.env, c.opts.Home)
 	// Check before filepath.Join can hide a parent component.
 	base := c.opts.Home
@@ -116,18 +120,92 @@ func (c *runCtx) corepackChildHome() string {
 		base = c.env[by]
 	}
 	if probe.CleanAbsEnv(base) == "" || probe.CleanAbsEnv(dir) == "" || c.projectEntry(dir) {
-		return off
+		return corepackOff
 	}
 	h, err := c.opts.Resolver.OpenDir(dir, c.opts.Policy)
 	if err != nil {
-		return off
+		return corepackOff
 	}
 	defer h.Close()
 	if c.projectEntry(h.Path()) {
-		return off
+		return corepackOff
 	}
 	return h.HostPath()
 }
+
+// corepackSwitched reports whether the home the session picks can make the
+// shim behind row run a release that verify did not ask. verify asks the
+// shim with that same home (corepackChildHome). Where only the system can
+// write what is in it for that tool, as in an image that sets COREPACK_HOME
+// for every account, the release is as much the machine's own as the shim
+// is. A home the user or another account can write stays a switch: a good
+// answer does not vouch for what is in it.
+func corepackSwitched(c *runCtx, row string) bool {
+	if !corepackFound(c, row) {
+		return false
+	}
+	tool, _, _ := strings.Cut(row, " ")
+	system, done := c.corepackSystem[tool]
+	if !done {
+		system = c.corepackOfSystem(tool)
+		if c.corepackSystem == nil {
+			c.corepackSystem = map[string]bool{}
+		}
+		c.corepackSystem[tool] = system
+	}
+	return !system
+}
+
+// corepackOfSystem reports whether nobody but the system can write the home
+// the session picks, the file that names each tool's release, and every
+// release of tool, down to the last file. On Windows the answer is no: the
+// rights of the current account do not show in a mode there.
+func (c *runCtx) corepackOfSystem(tool string) bool {
+	if goosWindows || c.corepackChildHome() == corepackOff {
+		return false
+	}
+	r, pol := c.opts.Resolver, trust.Root().WithoutProcessPaths()
+	home, _ := corepackHome(c.env, c.opts.Home)
+	for _, d := range []string{home, filepath.Join(home, "v1")} {
+		h, err := r.OpenDir(d, pol)
+		if err != nil {
+			return false
+		}
+		h.Close()
+	}
+	h, err := r.OpenFile(filepath.Join(home, "lastKnownGood.json"), pol)
+	if err == nil {
+		h.Close()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	left := 50000 // pnpm 10 has about 1,000 files
+	var all func(dir string, depth int) bool
+	all = func(dir string, depth int) bool {
+		h, err := r.OpenDir(dir, pol)
+		if err != nil || depth > 40 {
+			return false
+		}
+		defer h.Close()
+		names, err := h.File().Readdirnames(left + 1)
+		if left -= len(names); err != nil && err != io.EOF || left < 0 {
+			return false
+		}
+		for _, name := range names {
+			p := filepath.Join(dir, name)
+			if f, err := r.OpenFile(p, pol); err == nil {
+				f.Close()
+			} else if !all(p, depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	return all(filepath.Join(home, "v1", tool), 0)
+}
+
+// corepackOff cannot contain a cache.
+const corepackOff = "/dev/null/corepack"
 
 // corepackHome is Corepack's home folder (Corepack 0.36.0,
 // dist/lib/corepack.cjs getCorepackHomeFolder, CHECKED): COREPACK_HOME ??
