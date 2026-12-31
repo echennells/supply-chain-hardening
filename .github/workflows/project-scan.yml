@@ -1,0 +1,73 @@
+name: Project scan on macOS
+
+# The qa/ ref allows isolated runs of the development commit without
+# invoking every v3 host and release test. No credentials go to the tests.
+on:
+  push:
+    branches: ['qa/project-scan-*', 'v3/**']
+    paths:
+      - 'cmd/sch/project_*.go'
+      - 'cmd/sch/scan.go'
+      - 'internal/projectscan/**'
+      - 'tests/projectscan/**'
+      - '.github/workflows/project-scan.yml'
+  pull_request:
+    paths:
+      - 'cmd/sch/project_*.go'
+      - 'cmd/sch/scan.go'
+      - 'internal/projectscan/**'
+      - 'tests/projectscan/**'
+      - '.github/workflows/project-scan.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15, arch: arm64}
+          - {os: macos-15-intel, arch: x86_64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.25.14'
+          cache: false
+      - name: Confirm native platform and build
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          test "$(id -u)" != 0
+          /usr/bin/git --version
+          go version
+          go mod verify
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/sch" ./cmd/sch
+      - name: Scanner, Git relay and launch regressions
+        run: |
+          set -euo pipefail
+          go test -race -v -count=1 ./internal/projectscan | tee "$RUNNER_TEMP/scanner.log"
+          grep -q -- '--- PASS: TestPrivateGitTips/all ' "$RUNNER_TEMP/scanner.log"
+          go test -race -v -count=1 -run '^TestProject' ./cmd/sch ./internal/verify
+      - name: Case-insensitive files, Homebrew and live npm
+        if: success() || failure()
+        run: python3 -I -B tests/projectscan/macos.py "$RUNNER_TEMP/sch"
+      - name: CLI and interpreter policy
+        if: success() || failure()
+        run: python3 -I -B tests/projectscan/check.py "$RUNNER_TEMP/sch"
+      - name: Extended patterns and controls
+        if: success() || failure()
+        run: python3 -I -B tests/projectscan/extended.py "$RUNNER_TEMP/sch"
