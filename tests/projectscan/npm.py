@@ -26,6 +26,11 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
         assert p.returncode == rc, (cmd[1:3], p.returncode, p.stderr[:150])
         return p.stdout, p.stderr
 
+    def scan(*args, rc=0):
+        report = json.loads(run(sch, 'scan', '--json', *args, rc=rc)[0])
+        assert report['complete'], report
+        return report
+
     def package(command):
         (project / 'package.json').write_text(json.dumps({'name': 'offline-demo', 'version': '1.0.0',
                                                          'scripts': {'dev': command}}))
@@ -33,18 +38,17 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
     node = run('node', '--version')[0].strip()
     npm = run('npm', '--version')[0].strip()
     package('echo DEMO_STARTED')
-    cmd = ['--', 'npm', 'run', 'dev']
-    assert 'DEMO_STARTED' in run(sch, 'exec', '--project', *cmd)[0].splitlines()
+    assert 'DEMO_STARTED' in run('npm', 'run', 'dev')[0].splitlines()
+    assert not scan()['findings']
     package('node init && echo DEMO_STARTED')
     (project / 'init').write_text('// This file is deliberately empty.\n')
     assert 'DEMO_STARTED' in run('npm','run','dev')[0].splitlines()
-    out, err = run(sch, 'exec', '--project', *cmd, rc=126)
-    assert 'DEMO_STARTED' not in out and 'npm-init' in err
+    assert [f['rule'] for f in scan(rc=1)['findings']] == ['npm-init']
     # A case variant must never replace a recognized scripts object.
     (project / 'package.json').write_text(json.dumps({
         'name':'offline-demo', 'version':'1.0.0',
         'scripts': {'dev':'node init && echo DEMO_STARTED'}, 'SCRIPTS':None}))
-    out, err = run(sch,'exec','--extended','--project','--strict',*cmd,rc=126)
-    assert 'DEMO_STARTED' not in out and 'npm-init' in err
-    print(json.dumps(dict(node=node, npm=npm, clean_started=True, control_started=True,
-                          marked_refused=True, mixed_case_refused=True, refusal=126)))
+    assert 'DEMO_STARTED' in run('npm','run','dev')[0].splitlines()
+    assert 'npm-init' in [f['rule'] for f in scan('--extended', '--strict', rc=1)['findings']]
+    print(json.dumps(dict(node=node, npm=npm, clean_passed=True, control_started=True,
+                          marked_found=True, mixed_case_found=True)))

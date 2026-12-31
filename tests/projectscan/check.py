@@ -215,35 +215,21 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
     check('separate host report', 'project_scan' not in before and before['rows']==after['rows']
           and before['result']==after['result'] and after['project_scan']==scan(1))
     check('report-only policy',call(sch,'verify','--project','--quiet','--fail-on=never').stdout=='')
-    launch = [sch,'exec','--project','--','/usr/bin/touch',str(marker)]
-    stopped = call(*launch,expected=(126,))
-    check('blocked before child', 'npm-init' in stopped.stderr and not marker.exists())
     package('echo demo')
     init.unlink()
     css.symlink_to(target)
-    call(*launch,expected=(126,))
-    check('incomplete refuses launch',not marker.exists())
+    check('linked asset is incomplete',not scan(2)['complete'])
     css.unlink()
-    call(*launch)
-    check('clean launch passes',marker.exists())
-    marker.unlink()
+    check('no launch command',call(sch,'exec','--project','--','/usr/bin/touch',str(marker),expected=(2,)).stdout==''
+          and not marker.exists())
     cfg=project/'.npmrc'
     cfg.write_text('strict-ssl=false\n')
     check('ordinary scan scope',not scan()['findings'])
     check('extended only',scan(0,'--extended')['findings'][0]['rule']=='tls-disabled')
     host=json.loads(call(sch,'verify','--project','--extended','--json','--fail-on=never').stdout)
     check('extended verify',host['project_scan']==scan(0,'--extended'))
-    check('extended gated strict',call(sch,'exec','--project','--strict','--extended',*launch[3:],expected=(126,)) and not marker.exists())
-    call(sch,'exec','--project','--extended',*launch[3:])
-    check('extended advisory launch',marker.exists())
-    marker.unlink()
+    check('extended strict',scan(1,'--extended','--strict')==scan(0,'--extended'))
     cfg.unlink()
-    demo=project/'demo'
-    demo.write_text('#!/bin/sh\nexit 0\n')
-    demo.chmod(0o700)
-    check('in-tree command refused',call(sch,'exec','--project','--',str(demo),expected=(126,)).returncode==126)
-    demo.unlink()
-    check('no default launch',call(sch,'exec','--','echo','demo',expected=(2,)).returncode==2)
     check('no hidden install',not (home/'.sch/bin').exists())
     check('scan help', 'auth-stdin' in call(sch,'scan','--help').stdout)
     check('separate scope flags',call(sch,'verify','--extended',expected=(2,)).returncode==2)
@@ -255,28 +241,6 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
     cfg.symlink_to(target)
     check('linked agent settings',not scan(2,'--extended')['complete'])
     cfg.unlink()
-    check('project help anywhere', 'usage:' in call(sch,'exec','--project','--help').stdout)
-    check('flag ordering and child status',
-          call(sch,'exec','--strict','--project','--','/usr/bin/false',expected=(1,)).returncode==1)
-    interpreter = project/'local-interpreter'
-    interpreter.write_text('#!/bin/sh\nexit 7\n')
-    interpreter.chmod(0o700)
-    external = tools/'outside-script'
-    external.write_text('#!'+str(interpreter)+'\n')
-    external.chmod(0o700)
-    check('external script pointing into checkout',
-          call(sch,'exec','--project','--',str(external),expected=(126,)).returncode==126)
-    alias = tools/'alias-interpreter'
-    alias.symlink_to(interpreter)
-    external.write_text('#!/usr/bin/env alias-interpreter\n')
-    check('env interpreter alias into checkout',
-          call(sch,'exec','--project','--',str(external),expected=(126,)).returncode==126)
-    interpreter.unlink()
-    alias.unlink()
-    external.write_text('#!/bin/sh\nexit 13\n')
-    check('trusted script status',
-          call(sch,'exec','--project','--',str(external),expected=(13,)).returncode==13)
-    external.unlink()
     link = project/'ordinary-link'
     link.symlink_to(target)
     linked = scan()

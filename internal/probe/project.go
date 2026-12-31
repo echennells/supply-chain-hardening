@@ -227,16 +227,6 @@ func EnvInterpreter(head string) (string, bool) {
 // A direct path is unaffected by filtering the child's PATH. Use the caller's
 // existing read policy for every link in a chain of interpreter scripts.
 func (c *ProjectPaths) Interpreter(head string, header func(string) (string, bool)) (string, bool) {
-	return c.interpreter(head, header, false)
-}
-
-// LaunchInterpreter requires every interpreter to exist during an explicit
-// launch. Discovery can keep looking for other tools when one is missing.
-func (c *ProjectPaths) LaunchInterpreter(head string, header func(string) (string, bool)) (string, bool) {
-	return c.interpreter(head, header, true)
-}
-
-func (c *ProjectPaths) interpreter(head string, header func(string) (string, bool), required bool) (string, bool) {
 	for depth := 0; strings.HasPrefix(head, "#!"); depth++ {
 		line, _, ended := strings.Cut(head[2:], "\n")
 		if depth >= 8 || (!ended && len(head) >= 256) {
@@ -254,7 +244,7 @@ func (c *ProjectPaths) interpreter(head string, header func(string) (string, boo
 		if err != nil {
 			// A missing interpreter cannot start a program here. PATH
 			// fallbacks are checked separately even if this copy fails.
-			if !required && errors.Is(err, fs.ErrNotExist) {
+			if errors.Is(err, fs.ErrNotExist) {
 				return EnvInterpreter(head)
 			}
 			return "", false

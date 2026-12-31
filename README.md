@@ -7,7 +7,7 @@ describes the implemented features and current limits.
 
 Before opening an unfamiliar workspace, run `sch scan --extended DIR` as an
 ordinary account. See [project review](docs/v3/project-review.md) for offline
-checks, Git branch tips, comparisons and optional checks before launch.
+checks, Git branch tips and comparisons.
 
 ## Quick start
 

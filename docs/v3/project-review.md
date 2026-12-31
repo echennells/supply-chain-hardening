@@ -11,7 +11,6 @@ without findings cannot establish that a checkout is safe.
 | Add the file scan to host verification | `sch verify --project --extended` | Linux, macOS, Windows |
 | Include locally known Git tips | `sch scan --all-branches` | Linux, WSL, macOS |
 | Review a public or private Git remote | `sch scan --remote "$url" --all-branches` | Linux, WSL, macOS |
-| Check before an explicit launch | `sch exec --project -- npm run dev` | Linux, WSL, macOS |
 
 On native Windows use a local directory. Git modes need a trusted
 `/usr/bin/git` and return incomplete when unavailable. A Linux installation
@@ -177,9 +176,9 @@ sch scan --extended --json /path/to/project
 sch scan --extended --baseline "$reviewed_commit" --all-branches
 ```
 
-`--extended` is optional on `scan`, `verify --project` and `exec --project`.
+`--extended` is optional on `scan` and `verify --project`.
 Each rule below produces a review item. The two comparison rules also need
-a local `scan --baseline`. Review items only affect exit status or launch
+a local `scan --baseline`. Review items only affect the exit status
 when you request `--strict`.
 
 | Signals | What to review |
@@ -206,47 +205,20 @@ installed tools. The scan stays separate from host counts.
 
 ```sh
 sch verify --project --json
-sch exec --project -- npm run dev
-sch exec --project --extended --strict -- npm run build
 ```
 
 * Ordinary `sch verify` keeps its existing behavior.
   `verify --project` adds `project_scan` to JSON. A high finding contributes
   exit 1 even with `--fail-on=config`. Review items affect `--strict`.
   `--fail-on=never` suppresses status 1. An incomplete check still returns 2.
-* `exec --project` scans the current directory and refuses to start the
-  command on high findings or incomplete scans (exit 126). `--strict`
-  also refuses review items. An empty selection prints a notice and leaves
-  launch permitted. A successful launch passes through the child status.
-  Choose an installed executable by name or clean absolute path. The
-  launcher checks the selected executable and its script interpreters. It
-  refuses ambiguous chains, shared writable tool directories outside its
-  private group policy, and executable paths on mounts refused by the
-  executable trust check. This can include shared Homebrew or container
-  installations. A tool visible to host verification may therefore be
-  refused here. The launcher refuses relative and project-local tools and filters untrusted
-  and project directories out of the child PATH. It does not install
-  wrappers, evaluate a shell command or rewrite a user's files.
-* After resolving the tool, the launcher walks the checkout a second time.
-  It compares the set of selected paths, file identities, modes, sizes and
-  digests of the bytes scanned. It also compares the presence of recognized
-  init entry points. The same exclusions, prefix lengths and limits apply to
-  both passes. The extra pass costs time on large checkouts. Plain `scan`
-  and `verify --project` still make one local pass.
-* Immediately before starting the command, the launcher repeats the trust
-  and PATH checks for the executable and its interpreter chain. It compares
-  the requested and resolved names, file identities, metadata and headers.
-  If a check fails or detects a change, the launcher refuses with exit 126.
-  Review the change and retry from a stable checkout.
-* Linux launches native commands through the checked file descriptor.
-  Scripts and macOS launches use the resolved path. Each check observes
-  files at a point in time. A file can still change after its final check,
-  including while the launcher checks other files. The launcher neither
-  freezes the checkout nor checks every file a tool may load.
-* Direct package manager calls are unchanged. A child can read files outside
-  the scanned tree or after they change. It inherits the rest of your
-  environment, including secrets. Use process isolation when an
-  execution sandbox is needed.
+* To let a command depend on the result, join the two yourself, for example
+  `sch scan && npm run dev`. Status 0 needs a complete scan without high
+  findings. Scan the folder that holds the project's `package.json`: npm, pnpm
+  and Yarn look for it in the folders above too, and the scan does not.
+* A clean result is no permission to run a project. The scan knows a set of
+  patterns, reads files at one point in time and starts nothing. A program can
+  read other files, later changes and the rest of your environment, including
+  secrets. Use process isolation when you need a sandbox.
 * Use an ordinary account. On Unix these commands refuse project scans
   as root. No files are repaired or quarantined. Use `scan` alone for
   file-only review, since ordinary host verification can start tools.

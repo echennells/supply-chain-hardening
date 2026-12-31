@@ -218,8 +218,6 @@ var ambientAllow = map[string]allow{
 	"flag.(*FlagSet).PrintDefaults": {why: "the explicit scan argument list and its help", in: []string{"cmd/sch.cmdScan"}},
 	"os.Interrupt":                  {why: "cancel scans and clean up Git subprocesses and temporary data", in: []string{"cmd/sch.cmdScan"}},
 	"signal.NotifyContext":          {why: "cancel scans and clean up Git subprocesses and temporary data", in: []string{"cmd/sch.cmdScan"}},
-	"exec.LookPath":                 {why: "the caller's choice, checked again as an absolute trusted path outside the project", in: []string{"cmd/sch.launchProject", "cmd/sch.trustedInterpreters"}, cwdPath: 1, varPathIn: []string{"cmd/sch.launchProject", "cmd/sch.trustedInterpreters"}},
-	"syscall.Exec":                  {why: "explicit non-root launch of a trusted absolute executable after a scan", in: []string{"cmd/sch.launchProject"}, cwdPath: 1, varPathIn: []string{"cmd/sch.launchProject"}},
 	"os.(*File).ReadDir":            {why: "list open project directories and identify links", in: []string{"internal/projectscan.scanner.walk"}},
 	"os.ModeIrregular":              {why: "identify Windows junctions during non-root checkout review", in: []string{"internal/projectscan.scanner.walk"}},
 	"os.ModeSymlink":                {why: "list open project directories and identify links", in: []string{"internal/projectscan.scanner.walk"}},
@@ -281,7 +279,7 @@ var ambientAllow = map[string]allow{
 	"http.(*Request).Context":                {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
 	"http.Header.Values":                     {why: "reject ambiguous Git content encodings", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
 	"mime.ParseMediaType":                    {why: "parse only a Git response media type with optional parameters", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
-	"os.SameFile":                            {why: "compare the opened Git root or the selected files in two local launch checks", in: []string{"internal/projectscan.scanner.gitScan", "internal/projectscan.launchView.observe"}},
+	"os.SameFile":                            {why: "compare the opened Git root with the named one", in: []string{"internal/projectscan.scanner.gitScan"}},
 	"http.Header.Get":                        {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
 	"http.Header.Set":                        {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
 	"http.MaxBytesReader":                    {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
@@ -303,7 +301,7 @@ var ambientAllow = map[string]allow{
 
 	// The process itself.
 	"os.Geteuid":      {why: "the process's own effective uid"},
-	"os.Getegid":      {why: "the process's own effective gid", in: []string{"internal/sys", "internal/trust.readOwnGroups", "internal/projectscan.UserAllowed", "cmd/sch.launchProject"}},
+	"os.Getegid":      {why: "the process's own effective gid", in: []string{"internal/sys", "internal/trust.readOwnGroups", "internal/projectscan.UserAllowed"}},
 	"unix.Geteuid":    {why: "the process's own effective uid"},
 	"unix.Getegid":    {why: "the process's own effective gid"},
 	"unix.FromNative": {why: whyString},
@@ -512,7 +510,6 @@ var ambientAllow = map[string]allow{
 	"unix.Statfs_t.*": {why: whyStat},
 	"unix.Rlimit.*":   {why: whyStat},
 
-	"unix.Timespec":      {why: "record descriptor change and modification times for non-root launch checks", in: []string{"cmd/sch.(package)"}},
 	"unix.Timespec.Sec":  {why: whyStat + " (cache invalidation on ctime change; decision 21)", in: []string{"internal/trust.statCtime"}},
 	"unix.Timespec.Nsec": {why: whyStat + " (cache invalidation on ctime change; decision 21)", in: []string{"internal/trust.statCtime"}},
 
@@ -1542,7 +1539,6 @@ func ambientControls(t *testing.T, s *scanner, mod, all []listedPkg) {
 	cases := []struct{ id, pkg, src, want string }{
 		{"project-net.Listen", m + "internal/root", "package root\nimport \"net\"\nfunc unrelated() { net.Listen(\"tcp4\", \"127.0.0.1:0\") }\n", "net.Listen is allowed only in"},
 		{"project-os.RemoveAll", m + "internal/root", "package root\nimport \"os\"\nfunc unrelated() { os.RemoveAll(\"/tmp\") }\n", "os.RemoveAll is allowed only in"},
-		{"project-syscall.Exec", m + "internal/root", "package root\nimport \"syscall\"\nfunc unrelated() { syscall.Exec(\"/bin/true\", nil, nil) }\n", "syscall.Exec is allowed only in"},
 		// Review 4 bypasses & Review 3 N11a-d
 		{"A00", m + "internal/root", "package root\nimport \"os\"\nvar _ = os.Getenv(\"SCH_POC4\")\n", "os.Getenv is allowed only in"},
 		{"A01", m + "internal/trust", "package trust\nimport \"golang.org/x/sys/unix\"\nvar poc4Env = unix.Environ()\n", "unix.Environ (in internal/trust.(package)) is not on the reviewed list"},

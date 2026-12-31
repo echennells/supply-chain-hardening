@@ -22,20 +22,6 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
     assert p.returncode == 1 and report['complete'] and report['files_examined'] == 2, report
     assert [(f['path'], f['rule']) for f in report['findings']] == [('Package.json', 'npm-init')]
     print('Case-insensitive checkout and original spelling passed', flush=True)
-    manifest.write_text('{}')
-    brew = Path(shutil.which('brew'))
-    # A shared writable installation can be intentionally refused. Check
-    # which policy decision was reached separately from the private npm run.
-    version = subprocess.check_output([brew, '--version'], text=True).splitlines()[0]
-    p = subprocess.run([sch, 'exec', '--project', '--', brew, '--version'],
-                       cwd=project, capture_output=True, text=True, timeout=60)
-    if p.returncode == 126:
-        assert 'sch exec: refused:' in p.stderr, p.stderr[:200]
-        print(version, 'refused by tool policy', p.stderr.strip(), flush=True)
-    else:
-        assert p.returncode == 0 and version in p.stdout, (p.returncode, p.stderr[:200])
-        print(version, 'launch allowed', flush=True)
-
     # Copy the self-contained Node distribution from setup-node. Never
     # chmod the runner's shared directories or change the trust policy.
     tools = root / 'tools'

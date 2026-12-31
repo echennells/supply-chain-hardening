@@ -1,7 +1,7 @@
 # supply-chain-hardening v3 (`sch`)
 
 v3 is a single static Go binary, `sch`, built in gated steps on `v3/main`. It
-implements `scan`, `exec --project`, `preflight`, `apply`, `verify`, `remove`, `root-apply`, and
+implements `scan`, `preflight`, `apply`, `verify`, `remove`, `root-apply`, and
 `root-remove` with strict privilege separation between your user configs and
 root-owned system configs.
 
@@ -10,9 +10,8 @@ root-owned system configs.
 Use [`sch scan`](project-review.md) as an ordinary account to inspect
 working files offline. `--extended` adds agent, editor, package manager and
 build settings. On Linux, WSL and macOS, `--remote` requests read-only
-HTTPS Git access, and `sch exec --project -- COMMAND` checks the current
-checkout before an explicit launch. `sch verify --project` reports the local
-scan separately. No scan is enabled by default in ordinary host commands.
+HTTPS Git access. `sch verify --project` reports the local scan
+separately. sch never starts a project's program after a scan. No scan is enabled by default in ordinary host commands.
 
 ## Choose the scope before applying
 

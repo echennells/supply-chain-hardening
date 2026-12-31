@@ -27,7 +27,7 @@ also includes these targets and keeps its separate stall checks.
 ## Project scanning
 
 See [the project scan tests](tests/projectscan/README.md) for offline checks
-of checkout review, Git comparisons, the HTTPS transport and launch behavior.
+of checkout review, Git comparisons and the HTTPS transport.
 
 ## Composer compatibility
 
