@@ -113,7 +113,7 @@ func d45Cases(t *testing.T, want map[string]string) (strict, weak []d45Case) {
 	}
 	// Not comparable, though some look stricter.
 	for _, c := range []d45Case{
-		{"NPM_CONFIG_ALLOW_GIT", "NONE"}, {"pnpm_config_minimum_release_age_exclude", "[ ]"},
+		{"NPM_CONFIG_ALLOW_GIT", "NONE"}, {"NPM_CONFIG_IGNORE_EXTENSION", "false"}, {"pnpm_config_minimum_release_age_exclude", "[ ]"},
 		{"GOSUMDB", "sum.golang.org+033de0ae+Ac4zctda0e5eza+HJyk9SxEdh+s3Ux18htTTAD8OuAn8"},
 		{"GONOSUMDB", ","}, {"GOPRIVATE", ","}, {"GOPROXY", "off"}, {"GONOPROXY", ","}, {"GOINSECURE", ","},
 		{"GOFLAGS", "-mod=readonly -trimpath"}, {"GOTOOLCHAIN", "path"},

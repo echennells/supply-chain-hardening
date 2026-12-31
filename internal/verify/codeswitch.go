@@ -177,6 +177,7 @@ var (
 	bundlerRows   = []string{"bundler publish-age gate"}
 	composerRows  = []string{"composer config in effect", "composer lifecycle scripts blocked", "composer plugin execution blocked", "composer audit blocking", "composer publish-age gate"}
 	cargoRows     = []string{"cargo publish-age gate"}
+	denoRows      = []string{"deno publish-age gate"}
 	// The tools that read a file under XDG_CONFIG_HOME verify reads too.
 	xdgRows      = slices.Concat(pnpmRows, uvRows, pipRows, poetryRows, goRows, bunRows, composerRows)
 	wsDoes       = "pnpm reads the pnpm-workspace.yaml and runs the .pnpmfile.cjs there"

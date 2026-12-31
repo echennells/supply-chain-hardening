@@ -447,6 +447,7 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 	// Two removals must not both defer restoration to the other
 	// installation. Use the same home marker as apply. Recheck the
 	// location and snapshot under the marker before reading the peer.
+	restored, unsaved := false, false
 	if !dryRun {
 		refused := func(err error) ([]report.Result, bool) {
 			return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: err.Error()}}, true
@@ -456,6 +457,12 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 			return refused(err)
 		}
 		defer func() {
+			// Files went back and the record still lists them: the same as after
+			// a crash here, so the marker stays, as writeUser leaves it.
+			if last := len(rows) - 1; restored && unsaved {
+				rows[last].Detail = root.WithNote(rows[last].Detail, "files above are already back, so "+safefs.ApplyPending+" stays in your home until you have looked at them")
+				return
+			}
 			if err := complete(); err != nil {
 				rows = append(rows, report.Result{Index: len(rows) + 1, Op: "record", Dest: filepath.Join(home, safefs.ApplyPending), Outcome: report.Refused, Detail: err.Error()})
 				found = true
@@ -619,6 +626,7 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		}
 		if done {
 			delete(remaining.Files, dest)
+			restored = restored || res.Outcome != string(safefs.Unchanged)
 		}
 		results = append(results, res)
 	}
@@ -667,6 +675,7 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 			rr.Outcome = "would update"
 		} else {
 			data, merr := encodeUserRecord(remaining)
+			unsaved = true
 			if merr != nil {
 				rr.Outcome, rr.Detail = report.Refused, merr.Error()
 			} else {
@@ -674,7 +683,7 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 				if _, werr := safefs.CreateOrReplace(recDirH, root.RecordName, data, safefs.Options{UID: -1, GID: -1, Mode: userRecordMode, Prev: &prev, InPlace: inPlace}); werr != nil {
 					rr.Outcome, rr.Detail = report.Refused, werr.Error()
 				} else {
-					rr.Outcome = "updated"
+					rr.Outcome, unsaved = "updated", false
 				}
 			}
 		}
@@ -684,6 +693,7 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 	letGo()
 	out, rerr := safefs.RemoveFile(recDirH, root.RecordName, safefs.Options{UID: euid, DryRun: dryRun, Prev: &prev})
 	if rerr != nil {
+		unsaved = true
 		return append(results, report.Result{Index: nextIdx(), Op: "record", Dest: recPath, Outcome: report.Refused, Detail: rerr.Error()}), true
 	}
 	results = append(results, report.Result{Index: nextIdx(), Op: "record", Dest: recPath, Outcome: outLabel(out), Reason: "user's record of what sch wrote"})

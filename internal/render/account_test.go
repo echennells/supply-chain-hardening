@@ -12,7 +12,7 @@ import (
 // and an npm that would warn about a name does not get it.
 func TestAccountVariables(t *testing.T) {
 	s := Defaults()
-	s.Decisions.CargoWait = true
+	s.Decisions.CargoWait, s.Decisions.NpmIgnoreExtension = true, true
 	names := func(f Facts) string {
 		f.Now = time.Date(2026, 12, 3, 20, 31, 7, 0, time.UTC)
 		vars, err := AccountVariables(s, f)
@@ -47,8 +47,8 @@ func TestAccountVariables(t *testing.T) {
 		npm  policy.Version
 		want string
 	}{
-		{nil, "NPM_CONFIG_MIN_RELEASE_AGE NPM_CONFIG_ALLOW_GIT " + rest},
-		{policy.Version{12, 2, 3}, "NPM_CONFIG_MIN_RELEASE_AGE NPM_CONFIG_ALLOW_GIT " + rest},
+		{nil, "NPM_CONFIG_MIN_RELEASE_AGE NPM_CONFIG_ALLOW_GIT NPM_CONFIG_IGNORE_EXTENSION " + rest},
+		{policy.Version{12, 2, 3}, "NPM_CONFIG_MIN_RELEASE_AGE NPM_CONFIG_ALLOW_GIT NPM_CONFIG_IGNORE_EXTENSION " + rest},
 		{policy.Version{11, 9, 0}, "NPM_CONFIG_ALLOW_GIT " + rest},
 		{policy.Version{11, 5, 2}, rest},
 	} {

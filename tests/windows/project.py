@@ -188,7 +188,7 @@ before = account.new_session()
 check(not account.of_sch(before), "the account has none of the variables")
 print(sch(session(before, None), "apply"))
 after = account.new_session()
-check(account.of_sch(after).keys() == account.OF_SCH, "a new session has all of them")
+check(account.complete(after), "a new session has all of them")
 for name, of, status in ("before", before, "GAP"), ("new", after, "OK"):
     row = propagation(session(of, None))
     check(row["status"] == status, f"{name} session: verify says {row['status']} {row['detail']}")

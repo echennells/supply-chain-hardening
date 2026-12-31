@@ -937,6 +937,226 @@ scv_pnpm_get() { # <kebab-case key> -> the value pnpm reports from its files
       -u npm_config_minimum_release_age -u NPM_CONFIG_MINIMUM_RELEASE_AGE \
       pnpm config get "$1" 2>/dev/null </dev/null) | head -1 | tr -d '\r '
 }
+# The reader of a project's package.json, package.json5 or package.yaml, for pnpm. The last
+# two are read as far as people write them, and anything else there that has to do with
+# packageManager is an error. Keep equal to the one in action/harden.sh (tests/ci/18-release.bats).
+SCV_PNPM_MANIFEST_PY='import json, re, sys
+STR = r"\x22(?:[^\x22\\\x00-\x1f]|\\[\x22\\/bfnrt]|\\u[0-9a-fA-F]{4})*\x22"
+ESC = r"\\[\x22\x27\\/bfnrt]|\\u[0-9a-fA-F]{4}"
+JSON5 = re.compile(r"[ \t\n\r]+|//[^\n\r\u2028\u2029]*|/\*(?s:.*?)\*/|\x22(?:[^\x22\\\x00-\x1f]|" + ESC + r")*\x22|\x27(?:[^\x27\\\x00-\x1f]|" + ESC + r")*\x27|[{}\[\]:,]|[A-Za-z_$][\w$]*|[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?")
+FLOW = re.compile(r"[ \n\r]+|" + STR + r"|\x27[^\x27\n\r]*\x27(?!\x27)|[{}\[\]:,]|[\w@^~<=.*+$/][^{}\[\],:\x22\x27#&\n\r]*")
+KEY = re.compile(r"(?:\x22([^\x22\\]*)\x22|\x27([^\x27]*)\x27|([\w$./~^+(][^\s\x22\x27:#]*(?::[^\s\x22\x27:#]+)*)) *:(?: +(.*))?$")
+def tokens(t, kind):  # JSON5, or {..} and [..] of YAML, as Python data
+    out, at = [], 0
+    while at < len(t):
+        m = kind.match(t, at)
+        if not m:
+            raise ValueError
+        s, at = m.group(0), m.end()
+        if s[0] in " \t\n\r" or s[:2] in ("//", "/*"):
+            continue
+        if s in "}]" and out and out[-1] == ",":
+            out.pop()
+        if kind is JSON5 and s[0] in "\x22\x27":
+            s = "\x22" + re.sub(r"\\.|\x22", lambda m: {"\\\x27": "\x27", "\x22": "\\\x22"}.get(m.group(0), m.group(0)), s[1:-1]) + "\x22"
+        elif s[0] == "\x27":
+            s = json.dumps(s[1:-1])
+        elif s[0] == "\x22" or s in "{}[]:," or kind is JSON5 and s in ("true", "false", "null"):
+            pass
+        else:
+            s = json.dumps(s.strip())
+        out.append(s)
+    return json.loads(" ".join(out))
+def scalar(v):  # what stands behind a key or a dash, on this line alone
+    if v[:1] in ("\x22", "\x27"):
+        m = re.match("(?:(" + STR + r")|\x27((?:[^\x27]|\x27\x27)*)\x27)(?: *| +#.*)$", v)
+        if not m:
+            raise ValueError
+        return json.loads(m.group(1)) if m.group(1) else m.group(2).replace("\x27\x27", "\x27")
+    v = re.split(r"(?:^|(?<= ))#", v, maxsplit=1)[0].rstrip(" ")
+    if v[:1] in ("{", "["):
+        return tokens(v, FLOW)
+    if v and v[0] in "&*!|>%@`,]}#" or re.search(r":(?: |$)", v) or re.match(r"[-?:](?: |$)", v):
+        raise ValueError
+    return v
+def yaml(t):
+    if "\t" in t:
+        raise ValueError
+    if t.lstrip(" \r\n")[:1] in ("{", "["):
+        return tokens(t, FLOW)
+    d = {}
+    at = [[-1, d, None, ""]]  # the open mappings: column of the key, content, column of its keys, name
+    text = flat = dash = None  # deeper lines: of a text; not allowed; part of a list
+    first = True
+    for line in re.split(r"\r\n|\n|\r", t):
+        s = line.strip(" ")
+        n = len(line) - len(line.lstrip(" "))
+        if not s or text is not None and n > text:
+            continue
+        text = None
+        if s[0] == "#" or first and s == "---":
+            continue
+        first = False
+        if flat is not None and n > flat or s in ("---", "..."):
+            raise ValueError
+        flat = None
+        start = n
+        while s == "-" or s[:2] == "- ":
+            if dash is None or n < dash:
+                while at[-1][0] > n:
+                    at.pop()
+                if at[-1][2] is not None or at[-1][3] in ("", "packageManager"):
+                    raise ValueError
+                dash = n
+            if n - start > 100:
+                raise ValueError
+            n += len(s) - len(s[1:].lstrip(" "))
+            s = s[1:].lstrip(" ")
+        if dash is not None and n <= dash:
+            dash = None
+        if not s:
+            continue
+        m = KEY.match(s)
+        if m and "<<" not in m.groups():
+            key, v = next(k for k in m.groups()[:3] if k is not None), m.group(4) or ""
+        elif start < n:
+            key, v = None, s
+        else:
+            raise ValueError
+        if re.match(r"[|>](?:[-+]?[1-9]?|[1-9][-+])(?: *| +#.*)$", v):
+            text, v = n if key is not None else start, "?"
+        else:
+            v = scalar(v)
+            if v != "" or key is None:
+                flat = n
+        if dash is not None:
+            continue
+        while at[-1][0] >= n:
+            at.pop()
+        if at[-1][2] not in (None, n):
+            raise ValueError
+        at[-1][2] = n
+        at[-1][1][key] = v if v != "" else {}
+        if v == "":
+            at.append([n, at[-1][1][key], None, key])
+    return d
+def manifest(name):  # a package.json, .json5 or .yaml. ValueError: not read exactly
+    with open(name, encoding="utf-8-sig", errors="replace") as f:
+        t = f.read()
+    try:
+        if name.endswith(".json"):
+            d = json.loads(t, parse_int=float)
+        else:
+            d = yaml(t) if name.endswith(".yaml") else tokens(t, JSON5)
+    except (ValueError, RecursionError) as e:
+        # pnpm takes no version from a package.json that is no JSON (MEASURED, 10.34.10 and
+        # 12.31.0). The others may hold the name, also spelled with an escape, and so may one
+        # that is nested deeper than an older Python follows.
+        if (isinstance(e, RecursionError) or not name.endswith(".json")) and (re.search("packageManager|neverBuilt", t) or re.search(
+                r"[^\W\d_bfnrtv]|[\r\n\u2028\u2029]", "".join(re.findall(r"\\(.)", t, re.S)))):
+            raise ValueError
+        d = {}
+    return d if isinstance(d, dict) else {}
+def pnpms(d):  # what packageManager and devEngines say about pnpm, each a version or None
+    v, e = d.get("packageManager"), d.get("devEngines")
+    e = e.get("packageManager") if isinstance(e, dict) else None
+    own = re.match(r"pnpm@[\s=v]*(\d+\.\d+\.\d+)", v) if isinstance(v, str) else None
+    dev = None
+    if v == "?":
+        raise ValueError
+    for p in e if isinstance(e, list) else [e]:
+        if dev is None and isinstance(p, dict) and p.get("name") in ("pnpm", "?") and p.get("onFail") not in ("warn", "ignore"):
+            if "?" in (p["name"], p.get("version")):
+                raise ValueError
+            dev = re.search(r"\d+(\.\d+)?(\.\d+)?", str(p.get("version")))
+    return own and own.group(1), dev and dev.group(0) + ".0" * (2 - dev.group(0).count("."))
+'
+# scv_pnpm_project <pnpm version>: what the project here says about install scripts that
+# the host's settings do not show, one line: "names<TAB>version<TAB>file" for a pnpm
+# before 10.26, which this pnpm downloads and starts ("?": it may name one, in a form not
+# read here), or "all<TAB>setting<TAB>file<TAB>the first number of the pnpm that runs".
+# MEASURED with 10.26.0, 10.34.10, 11.29.1 and 12.31.0: a complete version in
+# packageManager counts in all, and devEngines, which goes first, from 11 on.
+# dangerouslyAllowAllBuilds counts in pnpm-workspace.yaml in all, and in .npmrc in 10.
+# neverBuiltDependencies, even an empty one, makes 10 run all others. What counts is the
+# pnpm that runs in the end, the named one. pnpm looks at the root of the workspace, and
+# without one at the working directory, for package.json, package.json5 or package.yaml.
+# The files are read, pnpm is not started here.
+scv_pnpm_project() {
+  local at=$PWD d=$PWD major=${1%%.*} v f key
+  [ "$PWD" != / ] || return 0
+  while [ -n "$d" ]; do
+    if [ -f "$d/pnpm-workspace.yaml" ]; then at=$d; break; fi
+    d=${d%/*}
+  done
+  f="$at/package.json"
+  [ -f "$f" ] || f="$at/package.json5"
+  [ -f "$f" ] || f="$at/package.yaml"
+  if [ -f "$f" ]; then
+    if have python3; then
+      v=$(run_bounded 20 python3 -I -c "$SCV_PNPM_MANIFEST_PY"'
+name, new = sys.argv[1], int(sys.argv[2]) >= 11
+try:
+    d = manifest(name)
+    own, dev = pnpms(d)
+    v = new and dev or own
+    if v:
+        print("names\t" + v)
+    n = d.get("pnpm")
+    if isinstance(n, dict) and n.get("neverBuiltDependencies") is not None:
+        print("never")
+except (ValueError, RecursionError):
+    print("names\t?")
+' "$f" "$major" 2>/dev/null) || v=failed
+    else
+      v=failed
+    fi
+    # Without a python3 that works, the text has to do.
+    if [ "$v" != failed ]; then
+      :
+    elif [ "$f" = "$at/package.json" ]; then
+      v=$(scv_cfg_text "$f" | sed -n 's/.*packageManager["'"'"']*[[:space:]]*:[[:space:]]*["'"'"']*pnpm@\([0-9]*\.[0-9]*\.[0-9]*\).*/names	\1/p; s/.*neverBuiltDependencies["'"'"']*[[:space:]]*:.*/never/p')
+    else
+      v=$(grep -q packageManager "$f" && printf 'names\t?\n')
+    fi
+    d=$(printf '%s\n' "$v" | sed -n 's/^names	//p' | head -1)
+    if [ "$d" = "?" ] || { [ -n "$d" ] && ! scv_ver_ge "$d" 10.26; }; then printf 'names\t%s\t%s\n' "$d" "$f"; return 0; fi
+    [ -z "$d" ] || major=${d%%.*}
+    case "$major$v" in 10*never*) printf 'all\tpnpm.neverBuiltDependencies\t%s\t10\n' "$f"; return 0 ;; esac
+  fi
+  f="$at/pnpm-workspace.yaml"
+  # The key where a line, "{" or "," begins it. A "#" after a space starts a comment.
+  key="^(([^#]|[^[:space:]]#)*[{,[:space:]])?[\"']?KEY[\"']?[[:space:]]*:[[:space:]]*"
+  if [ -f "$f" ]; then
+    if [ -n "$(scv_cfg_text "$f" | grep -E "${key/KEY/dangerouslyAllowAllBuilds}[\"']?(true|True|TRUE)")" ]; then
+      printf 'all\tdangerouslyAllowAllBuilds\t%s\t%s\n' "$f" "$major"; return 0
+    fi
+    if [ "$major" = 10 ] && [ -n "$(scv_cfg_text "$f" | grep -E "${key/KEY/neverBuiltDependencies}")" ]; then
+      printf 'all\tneverBuiltDependencies\t%s\t10\n' "$f"; return 0
+    fi
+  fi
+  if [ "$major" = 10 ]; then
+    for f in "$PWD/.npmrc" "$at/.npmrc"; do
+      if [ -f "$f" ] && [ -n "$(scv_cfg_text "$f" | grep -E "^[[:space:]]*[\"']?dangerously-allow-all-builds[\"']?[[:space:]]*=[[:space:]]*[\"']?true")" ]; then
+        printf 'all\tdangerously-allow-all-builds\t%s\t10\n' "$f"; return 0
+      fi
+    done
+  fi
+  return 0
+}
+# scv_pnpm_old_blocked <pnpm version> <ignore-scripts as it reports it>: whether the files
+# of this account block the scripts of a pnpm 10 or older. pnpm 10 has answered that. 11
+# and 12 do not read those files: ~/.npmrc goes first, then the rc.
+scv_pnpm_old_blocked() {
+  local f v
+  if [ "${1%%.*}" = 10 ]; then [ "$2" = true ]; return; fi
+  for f in "$HOME/.npmrc" "$(scv_pnpm_dir)/rc"; do
+    [ -f "$f" ] || continue
+    v=$(scv_cfg_text "$f" | sed -n 's/^[[:space:]]*ignore-scripts[[:space:]]*=[[:space:]]*\([a-z]*\).*/\1/p' | tail -1)
+    if [ -n "$v" ]; then [ "$v" = true ]; return; fi
+  done
+  return 1
+}
 if ! have pnpm; then
   row "N/A" - "pnpm" "pnpm not installed"
 elif command -v requested >/dev/null 2>&1 && ! requested pnpm; then
@@ -970,11 +1190,44 @@ else
     esac
   else
     pns=$(scv_pnpm_get ignore-scripts)
-    case "$pns" in
-      true)
+    pnproj=$(scv_pnpm_project "$pnv")
+    pnpv=$(printf '%s' "$pnproj" | cut -f2); pnpf=$(printf '%s' "$pnproj" | cut -f3)
+    pnnamed=""
+    case "$pnproj" in
+      names*)
+        pnnamed=$pnpv
+        if scv_pnpm_old_blocked "$pnv" "$pns"; then pnproj=""
+        elif [ "$pnpv" = "?" ] && ! scv_ver_ge "$pnv" 10.26; then pnproj=""
+        else pns=named; fi ;;
+      all*)
+        # The pnpm that runs is the named one, and 10 and 11 read different files. What the
+        # one here reports then says nothing about the other.
+        case "$(printf '%s' "$pnproj" | cut -f4):$pnM" in
+          10:10) ;;
+          10:*) if scv_pnpm_old_blocked "$pnv" "$pns"; then pnproj=""; else pns=false; fi ;;
+          *:10) if ! grep -qE '^ignoreScripts:[[:space:]]*true' "$(scv_pnpm_dir)/config.yaml" 2>/dev/null; then pns=false; fi ;;
+        esac ;;
+    esac
+    case "$pns:$pnnamed" in
+      "named:?")
+        row WEAK PARSED "pnpm lifecycle scripts blocked" "$pnpf may name an older pnpm, in a form that is not read here, and pnpm $pnv would start that one. Before 10.26 pnpm does not leave all install scripts to the project's approvals, and before 10 it runs every one. Nothing blocks them here. Run the hardening again now that the project is there. $pnwhere" ;;
+      named:*)
+        row GAP PARSED "pnpm lifecycle scripts blocked" "$pnpf names pnpm $pnpv, which pnpm $pnv starts in its place. Before 10.26 pnpm does not leave all install scripts to the project's approvals, and before 10 it runs every one. Nothing blocks them here. Run the hardening again now that the project is there. $pnwhere" ;;
+      true:*)
         row OK PARSED "pnpm lifecycle scripts blocked" "pnpm $pnv reports ignore-scripts=true" ;;
-      false)
-        if [ -n "$pnallow" ]; then
+      false:*)
+        # A switch that approves every package outranks each list, also that of
+        # pnpm_built_dependencies.
+        pnall=$(scv_pnpm_get dangerously-allow-all-builds)
+        if [ "$pnall" = true ]; then
+          row GAP PARSED "pnpm lifecycle scripts blocked" "pnpm $pnv reports dangerously-allow-all-builds=true, so every install script runs. $pnwhere"
+        elif [ -n "$pnproj" ]; then
+          row GAP PARSED "pnpm lifecycle scripts blocked" "$pnpf sets $pnpv, so pnpm runs install scripts that nobody approved by name"
+        elif [ -z "$pnallow" ] && scv_ver_ge "$pnv" 10.26; then
+          # The hardening leaves these to pnpm's own list of approved packages. pnpm
+          # before 10.26 ran the prepare script of a package from Git without asking it.
+          row OK PARSED "pnpm lifecycle scripts blocked" "pnpm $pnv runs an install script of a dependency only if the project approves it"
+        elif [ -n "$pnallow" ]; then
           row WEAK PARSED "pnpm lifecycle scripts blocked" \
             "pnpm $pnv reports ignore-scripts=false because pnpm_built_dependencies allows $pnallow: pnpm 10+ still refuses every other dependency's build script, and a project's own lifecycle scripts run"
         else
@@ -989,6 +1242,11 @@ else
     if [ "$pnM" -lt 10 ] 2>/dev/null || { [ "$pnM" = 10 ] && [ "$pnm" -lt 16 ] 2>/dev/null; }; then
       scv_toolchain_gap pnpm.age-gate FUNCTIONAL "pnpm age gate" \
         "pnpm $pnv does NOT implement minimumReleaseAge (added in pnpm 10.16.0): it prints the key back ('${pna:-<nothing>}') and enforces nothing. Only a pnpm upgrade closes this$(scv_where_cmd pnpm)"
+    elif [ "$pnnamed" = "?" ]; then
+      row WEAK PARSED "pnpm age gate" "$pnpf may name an older pnpm, in a form that is not read here, and pnpm $pnv would start that one. Before 10.16.0 pnpm has no waiting period. $pnwhere"
+    elif [ -n "$pnnamed" ] && ! scv_ver_ge "$pnnamed" 10.16; then
+      scv_toolchain_gap pnpm.age-gate PARSED "pnpm age gate" \
+        "$pnpf names pnpm $pnnamed, which pnpm $pnv starts in its place, and which has no waiting period (added in pnpm 10.16.0). Only a newer pnpm in that file closes this"
     else
       case "$pna" in
         ''|undefined|null)
@@ -1546,6 +1804,28 @@ bun_entrypoint_mode() { # $1 = path to the entry point
   esac
 }
 
+# The script of a DEPENDENCY, for a bunfig that leaves scripts to bun's own list. In
+# the caller's real environment, from a package in a local file, so without a network.
+# $1 = yes: the project lists the package in trustedDependencies.
+# Prints: ran | blocked | failed   (nothing, rc 1, if the directory could not be made)
+bun_dep_arm() {
+  local proj rc trust=""
+  proj=$(mktemp -d 2>/dev/null) || return 1
+  [ "$1" != yes ] || trust=',"trustedDependencies":["sch-probe-dep"]'
+  { mkdir -p "$proj/d/package" "$proj/p" \
+      && printf '{"name":"sch-probe-dep","version":"1.0.0","scripts":{"postinstall":"echo ran > \\"%s/dep-ran\\""}}\n' "$proj" > "$proj/d/package/package.json" \
+      && tar -czf "$proj/p/dep.tgz" -C "$proj/d" package \
+      && printf '{"name":"sch-probe","version":"1.0.0","dependencies":{"sch-probe-dep":"file:./dep.tgz"}%s}\n' "$trust" > "$proj/p/package.json"; } 2>/dev/null \
+    || { rm -rf "$proj"; return 1; }
+  ( cd "$proj/p" && run_bounded 90 bun install ) >/dev/null 2>&1 </dev/null
+  rc=$?
+  if   [ -f "$proj/dep-ran" ]; then printf 'ran\n'
+  elif [ "$rc" -ne 0 ];        then printf 'failed\n'
+  else                              printf 'blocked\n'
+  fi
+  rm -rf "$proj"
+}
+
 # One arm. $1 = synthetic HOME, or "-" to keep the caller's real environment.
 # Each arm gets its OWN fresh project dir, so no arm ever runs a second install
 # over the node_modules a previous arm created.
@@ -1590,6 +1870,23 @@ if have bun && bun_requested; then
     # Do not even run the fixture in this state: in bunx mode `bun install`
     # execs whatever `install` is on PATH.
     row GAP FUNCTIONAL "bun install scripts blocked" "the bun entry point at $bpath does not run in bun mode (\`bun --help\` reported '$bmode'), so \`bun install\` never reaches bun's installer and no bunfig key is enforced — see the runtime row"
+  elif grep -qE '^[[:space:]]*ignoreScripts[[:space:]]*=[[:space:]]*false' "$bcfg" 2>/dev/null; then
+    b_un=$(bun_dep_arm no); b_tr=$(bun_dep_arm yes)
+    case "$b_un/$b_tr" in
+      blocked/ran)
+        row OK FUNCTIONAL "bun install scripts blocked" "bun $bver did not run the install script of a dependency that the project does not list in trustedDependencies, and ran it once it was listed" ;;
+      ran/*)
+        row GAP FUNCTIONAL "bun install scripts blocked" "bun $bver RAN the install script of a dependency that the project does not list in trustedDependencies" ;;
+      blocked/blocked)
+        if [ "$(bun_scripts_arm -)" = blocked ]; then
+          row OK FUNCTIONAL "bun install scripts blocked" "bun $bver ran no install script, not even one that the project lists in trustedDependencies: npm's ignore-scripts=true reaches this bun"
+        else
+          row WEAK FUNCTIONAL "bun install scripts blocked" "bun $bver did not run a dependency's install script, but not either once trustedDependencies listed it, so the check proves nothing"
+        fi ;;
+      */failed|failed/*)
+        row GAP FUNCTIONAL "bun install scripts blocked" "\`bun install\` exits non-zero in your environment, so nothing could be checked. Check $bcfg" ;;
+      *) row WEAK PRESENT "bun install scripts blocked" "probe infrastructure failed (mktemp or tar); nothing was measured" ;;
+    esac
   else
     b_eff=$(bun_scripts_arm -)
     if [ -z "$b_eff" ]; then
@@ -1740,7 +2037,7 @@ if have bun && bun_requested; then
       b_dur_ok=0
       case "$braw" in
         \"[0-9]*[smhdw]\"|\'[0-9]*[smhdw]\')
-          [ -n "$bver" ] && [ "$(printf '1.4.4\n%s\n' "$bver" | sort -V | head -1)" = "1.4.4" ] && b_dur_ok=1 ;;
+          [ -n "$bver" ] && scv_ver_ge "$bver" 1.4.4 && b_dur_ok=1 ;;
       esac
       case "$b_dur_ok:$braw" in
         1:*)       row WEAK PRESENT "bun install age gate" "bun $bver implements the key and accepts the duration string $braw that $bcfg sets (bun 1.4.4+; older bun refuses the whole bunfig on a string) — but the value is read from OUR file, not from bun: bun has no config readback and the gate only fires against a registry, which a read-only verifier must not exercise" ;;
@@ -1792,6 +2089,31 @@ bun_wrapper_dispatch() { # $1 = bun|bunx, rest = the argv to test
   rm -rf "$tmp"
 }
 
+# scv_bun_itself: "always" or "without node_modules", and the bunfig.toml of a project here
+# whose scripts start the real bun. With [run] bun = true, bun puts itself first on their
+# PATH, as bun and as node, so the wrapper is not in between (MEASURED on 1.1.20 to
+# 1.5.0). It then fetches what is missing where there is no node_modules, and with
+# [install] auto = "force", "fallback" or true everywhere. Read as text, in any table.
+scv_bun_itself() {
+  local d=$PWD t key="^([^#]*[{,.[:space:]])?[\"']?KEY[\"']?[[:space:]]*=[[:space:]]*"
+  while :; do
+    if [ -f "$d/bunfig.toml" ]; then
+      t=$(scv_cfg_text "$d/bunfig.toml")
+      if printf '%s\n' "$t" | grep -qE "${key/KEY/bun}true"; then
+        if printf '%s\n' "$t" | grep -qE "${key/KEY/auto}([\"']disable[\"']|false)"; then return 0; fi
+        if printf '%s\n' "$t" | grep -qE "${key/KEY/auto}([\"'](fallback|force)[\"']|true)"; then
+          printf 'always\t%s\n' "$d/bunfig.toml"
+        else
+          printf 'without\t%s\n' "$d/bunfig.toml"
+        fi
+        return 0
+      fi
+    fi
+    [ -n "$d" ] || return 0
+    d=${d%/*}
+  done
+}
+
 if have bun && bun_requested; then
   bver=$(scv_at_root bun --version 2>/dev/null | head -1 | tr -d '\r')
   bpath=$(scv_our_wrapper bun 2>/dev/null) || bpath=$(command -v bun 2>/dev/null)
@@ -1824,8 +2146,15 @@ if have bun && bun_requested; then
       row GAP FUNCTIONAL "bun runtime auto-install blocked" "the wrapper at $bpath does not put --no-install FIRST for \`bun run app.js\` (observed argv began '$(printf '%s\n' "$brun" | head -1)'); bun consumes the flag only before the runtime target, so runtime auto-install is live"
     elif printf '%s\n' "$binst" | grep -qx -- '--no-install'; then
       row GAP FUNCTIONAL "bun runtime auto-install blocked" "the wrapper at $bpath injects --no-install into \`bun install\` as well — that is the bunx wrapper sitting at bun's path; package management is broken"
+    elif [ "$(printf '%s\n' "$brun" | sed -n 2p)" != "-c=" ]; then
+      row GAP FUNCTIONAL "bun runtime auto-install blocked" "the wrapper at $bpath does not put -c= behind --no-install for \`bun run app.js\`; a project whose bunfig.toml sets auto under [install] then gets the downloads back. Run the hardening again"
+    elif bself=$(scv_bun_itself) && [ -n "$bself" ]; then
+      case "$bself" in
+        always*) row GAP PRESENT "bun runtime auto-install blocked" "${bself#*	} sets bun = true under [run], so a bun or node in a script of this project goes past the wrapper, and with auto under [install] it fetches missing packages and runs them" ;;
+        *) row WEAK PRESENT "bun runtime auto-install blocked" "${bself#*	} sets bun = true under [run], so a bun or node in a script of this project goes past the wrapper, and fetches missing packages where there is no node_modules" ;;
+      esac
     else
-      row OK  FUNCTIONAL "bun runtime auto-install blocked" "the deployed wrapper hands real bun \`--no-install run app.js\` and leaves \`bun install\` untouched (observed argv); bun $bver's own --help still lists --no-install — help-text evidence, since bun accepts unknown flags SILENTLY (MEASURED: \`bun --no-such-flag -e 'console.log(1)'\` printed 1, rc 0), so acceptance alone would prove nothing"
+      row OK  FUNCTIONAL "bun runtime auto-install blocked" "the deployed wrapper hands real bun \`--no-install -c= run app.js\` and leaves \`bun install\` untouched (observed argv); bun $bver's own --help still lists --no-install — help-text evidence, since bun accepts unknown flags SILENTLY (MEASURED: \`bun --no-such-flag -e 'console.log(1)'\` printed 1, rc 0), so acceptance alone would prove nothing"
     fi
   fi
 else
@@ -2157,9 +2486,9 @@ deno_field() { printf '%s\n' "$1" | grep "^$2|" | head -1 | sed "s/^$2|//"; }
 # has no config file to fall back on", which is no longer true.
 deno_npm_fallback() { # prints the min-release-age value deno would read, or fails
   [ -n "$dver" ] || return 1
-  [ "$(printf '2.8.0\n%s\n' "$dver" | sort -V | head -1)" = "2.8.0" ] || return 1
+  scv_ver_ge "$dver" 2.8.0 || return 1
   _dnf=""
-  if [ "$(printf '2.9.0\n%s\n' "$dver" | sort -V | head -1)" = "2.9.0" ]; then
+  if scv_ver_ge "$dver" 2.9.0; then
     _dnf="${NPM_CONFIG_MIN_RELEASE_AGE:-${npm_config_min_release_age:-}}"
   fi
   [ -n "$_dnf" ] || _dnf=$(sed -n 's/^[[:space:]]*min-release-age[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$HOME/.npmrc" 2>/dev/null | tail -1)
@@ -2732,7 +3061,7 @@ if have uv; then
       # actionable without the verifier guessing a path.
       case "$uvmode" in
         ok)
-          if [ "$uvnb" = "All" ] || [ -n "$uvcut" ]; then
+          if [ "$uvnb" = "All" ] || [ -n "$uvcut" ] || [ -n "$uvspan" ]; then
             row OK FUNCTIONAL "uv config in effect" \
               "uv $uvver started and reports non-default settings, so a config uv reads is live"
           else
@@ -2761,8 +3090,16 @@ if have uv; then
           "uv rejects its own config, so no-build is not in effect; sdists would build"
       else
         case "$uvnb" in
-          All) row OK  PARSED "uv sdist builds blocked" \
-                 "uv reports no_build=All - wheels only, setup.py from an sdist cannot execute" ;;
+          All)
+            uvsrc=""
+            [ -f "${OUTPUT_FILE:-}" ] && uvsrc=$(grep '^python_source_packages=' "$OUTPUT_FILE" 2>/dev/null | tail -1 | cut -d= -f2-)
+            if [ -n "$uvsrc" ]; then
+              row WEAK PARSED "uv sdist builds blocked" \
+                "uv reports no_build=All, and python_source_packages lets it build $uvsrc: their setup.py runs, the one of any other sdist cannot"
+            else
+              row OK PARSED "uv sdist builds blocked" \
+                "uv reports no_build=All - wheels only, setup.py from an sdist cannot execute"
+            fi ;;
           None|'') row GAP PARSED "uv sdist builds blocked" \
                  "uv reports no_build=${uvnb:-<absent>} - no config uv READS sets no-build; sdists execute setup.py" ;;
           *) row WEAK PARSED "uv sdist builds blocked" \
@@ -3284,7 +3621,7 @@ if have python3 && { ! command -v requested >/dev/null 2>&1 || requested pip; };
   pvpre=$(printf '%s\n' "$pvseed" | sed -n 2p); pvseed=$(printf '%s\n' "$pvseed" | sed -n 1p)
   if [ -z "$pvseed" ]; then
     row "N/A" - "pip venv age gate" "this python3 has no ensurepip, so python3 -m venv cannot seed a pip here"
-  elif [ "$(printf '26.0\n%s\n' "$pvseed" | sort -V | head -1)" = "26.0" ]; then
+  elif scv_ver_ge "$pvseed" 26.0; then
     pvcut=$(scv_pip_venv_cutoff "$pvpre")
     pvnow=$(date -u +%s 2>/dev/null); pvc=$(scv_epoch "$pvcut")
     case "$pvcut" in
@@ -3345,7 +3682,7 @@ if have poetry && { ! command -v requested >/dev/null 2>&1 || requested pip; }; 
   powant=$(scv_window_days)
   if [ -z "$pov" ]; then
     row WEAK PRESENT "poetry publish-age gate" "could not read a version from poetry; the gate was not checked"
-  elif [ "$(printf '2.4.0\n%s\n' "$pov" | sort -V | head -1)" != "2.4.0" ]; then
+  elif ! scv_ver_ge "$pov" 2.4.0; then
     scv_toolchain_gap pip.poetry-age-gate PARSED "poetry publish-age gate" \
       "poetry $pov has no solver.min-release-age (added in 2.4.0), and it reads neither pip.conf nor uv.toml, so a release published minutes ago still resolves$(scv_where_cmd poetry)"
   else
@@ -3523,7 +3860,7 @@ else
   gonum=${gov#go}
   gotcname=""
   case "$gotc" in go[0-9]*) case "$gotc" in *+*) ;; *) gotcname=$gotc ;; esac ;; esac
-  if [ -n "$gonum" ] && [ "$(printf '1.21\n%s\n' "$gonum" | sort -V | head -1)" != "1.21" ]; then
+  if [ -n "$gonum" ] && ! scv_ver_ge "$gonum" 1.21; then
     row OK PARSED "go toolchain switching" \
       "$gov predates toolchain switching (GOTOOLCHAIN, added in go1.21), so it never downloads a toolchain a go.mod asks for"
   elif [ -n "$gotcname" ] && [ "$gotcname" = "$gov" ]; then
@@ -5297,7 +5634,7 @@ else
   # bcd_who is bundler's own account of the layer that window comes from (see
   # bundler_layer); bcd_whok=1 when bundler gave one.
   bcd_has=0; bcd=""; bcd_src="reports"; bcd_who=""; bcd_whok=0
-  if [ -n "$bver" ] && [ "$(printf '4.0.13\n%s\n' "$bver" | sort -V | head -1)" = "4.0.13" ]; then
+  if [ -n "$bver" ] && scv_ver_ge "$bver" 4.0.13; then
     bcd_has=1
     bcd=$("$bundler_bin" config get cooldown --parseable 2>/dev/null | sed -n 's/^cooldown=//p' | head -1)
     if bcd_who=$(bundler_layer cooldown); then bcd_whok=1; else bcd_who=""; fi
@@ -5518,7 +5855,7 @@ else
     # larger. MEASURED: it installs an older version inside the window and
     # refuses an exact pin to a too-new one.
     bgv=$(scv_at_root gem --version 2>/dev/null | head -1 | tr -d '\r')
-    if [ -n "$bgv" ] && [ "$(printf '4.1.0\n%s\n' "$bgv" | sort -V | head -1)" = "4.1.0" ]; then
+    if [ -n "$bgv" ] && scv_ver_ge "$bgv" 4.1.0; then
       bgem="RubyGems $bgv applies the same window to \`gem install\`/\`gem update\` (it installs an older version; an exact pin to a newer one is refused)"
     else
       bgem="RubyGems ${bgv:-<unknown>} has no cooldown (added in 4.1.0), so \`gem install\` is not age-gated"

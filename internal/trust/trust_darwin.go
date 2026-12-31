@@ -37,7 +37,7 @@ var oExecOK = func() bool { return freadlinkOK() }
 // may do (MEASURED on macos-15, arm64 and Intel, for /usr/bin/sudo, run
 // 48431242277), and the descriptor is judged as any other: owner, mode, ACL,
 // nosuid. Before 2d-macos-acl this caller judged an fstatat result and saw no
-// ACL. What it can open neither way is judged by unopenable. A macOS without
+// ACL. What it can open neither way is refused (unopenable). A macOS without
 // O_EXEC (before 13) cannot read such a binary's ACL at all, so it is refused
 // there: it may be one the caller can run, such as sudo (MAC1-3).
 func checkExecLeaf(curfd int, name, path string, p Policy) error {
@@ -65,17 +65,16 @@ func checkExecLeaf(curfd int, name, path string, p Policy) error {
 	return checkExecFD(fd, path, got)
 }
 
-// unopenable judges, under the root policy, an executable that a caller other
+// unopenable refuses, under the root policy, an executable that a caller other
 // than root can open neither O_RDONLY nor O_EXEC on a macOS that has O_EXEC
 // (13 and later): one the caller may not execute (0100, which only root may
 // run, or one whose ACL denies it execute; O_EXEC and execve need the same
-// right). As before 2d-macos-acl it goes by fstatat on curfd (already
-// verified root-owned and not writable by group or others from /), requires
-// the same device (macOS has no file-level bind mounts), and checks nosuid on
-// curfd; it does not see the file's ACL. The caller cannot run such a file
-// itself. Root, once started, judges the sch binary it was handed, ACL
-// included, but never the sudo that started it (MAC1-7): sudo (04511) is
-// judged by its caller, through its O_EXEC descriptor in checkExecLeaf.
+// right). Its ACL cannot be seen, and the caller may be about to have sudo start
+// it as root: another account that the ACL lets write it would then run as root.
+// What fstatat shows gives the reason where that is already enough. Root, once
+// started, judges the sch binary it was handed, ACL included, but never the sudo
+// that started it (MAC1-7): sudo (04511) is judged by its caller, through its
+// O_EXEC descriptor in checkExecLeaf.
 func unopenable(curfd int, name, path string, p Policy) error {
 	var dirSt, st unix.Stat_t
 	if err := unix.Fstat(curfd, &dirSt); err != nil {
@@ -94,7 +93,10 @@ func unopenable(curfd int, name, path string, p Policy) error {
 	if uint64(st.Dev) != uint64(dirSt.Dev) {
 		return refuse(path, "sits on a different filesystem from its directory", got)
 	}
-	return checkExecFD(curfd, path, got)
+	if err := checkExecFD(curfd, path, got); err != nil {
+		return err
+	}
+	return refuse(path, "may be neither read nor run by this account, so its ACL cannot be checked", got)
 }
 
 // sysFreadlink is freadlink(2): read a link through a descriptor on the link

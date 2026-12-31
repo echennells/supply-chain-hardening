@@ -279,6 +279,8 @@ var ambientAllow = map[string]allow{
 	"exec.Cmd.SysProcAttr":          {why: "a new session and a parent-death signal", in: []string{"internal/proc.command"}},
 	"exec.Cmd.WaitDelay":            {why: "bounds how long a killed or exited child's pipes are waited for (S3C2-5 for probe.runProgram)", in: append([]string{"internal/probe.runProgram"}, inProc...)},
 	"exec.ErrWaitDelay":             {why: "the error WaitDelay gives", in: append([]string{"internal/probe.runTool", "internal/probe.runProgram"}, inProc...)},
+	"unix.(*Timespec).Nano":         {why: "a time that fstatat gave, as a number; a wrapper compares Cargo.toml with Cargo.lock", in: []string{"internal/trust.Resolver.lookFrom"}},
+	"syscall.Exec":                  {why: "replace a non-root PATH wrapper with the trusted, absolute tool or sfw in the invoking session; replace refuses uid 0", in: []string{"internal/wrapper.replace"}, cwdPath: 1, varPathIn: []string{"internal/wrapper.replace"}},
 	"syscall.SysProcAttr":           {why: "a new session and a parent-death signal", in: []string{"internal/proc.command"}},
 	"syscall.SysProcAttr.Setsid":    {why: "the child gets no controlling terminal", in: []string{"internal/proc.command"}},
 	"syscall.SysProcAttr.Pdeathsig": {why: "the child never outlives root-apply", in: []string{"internal/proc.command"}},

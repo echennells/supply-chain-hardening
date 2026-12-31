@@ -101,7 +101,7 @@ func withRegistry(t *testing.T, account, machine []winvars.Value) *registry {
 func wanted(t *testing.T, hours int, f render.Facts) []render.Variable {
 	t.Helper()
 	s := render.Defaults()
-	s.ReleaseAgeHours, s.Decisions.CargoWait = hours, true
+	s.ReleaseAgeHours, s.Decisions.CargoWait, s.Decisions.NpmIgnoreExtension = hours, true, true
 	f.Now = nowUTC()
 	vars, err := render.AccountVariables(s, f)
 	if err != nil {
@@ -160,7 +160,7 @@ func TestVariablesComeBackExactly(t *testing.T) {
 		wanted(t, 48, render.Facts{}),
 	}
 	for name, before := range priorStates() {
-		for stop := -1; stop < 70; stop++ {
+		for stop := -1; stop < 80; stop++ {
 			g := withRegistry(t, slices.Clone(before), nil)
 			start := g.shown()
 			g.left = stop
@@ -234,6 +234,7 @@ func TestVariablesBesideOnesOwn(t *testing.T) {
 		"pnpm_config_minimum_release_age_exclude": "kept: " + ownList,
 		"CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE": "replaced: ", // Cargo reads capitals only
 		"NPM_CONFIG_ALLOW_GIT":                    "created: ",
+		"NPM_CONFIG_IGNORE_EXTENSION":             "created: ",
 	} {
 		if got[name] != want {
 			t.Errorf("%s: %q, want %q", name, got[name], want)
@@ -245,7 +246,7 @@ func TestVariablesBesideOnesOwn(t *testing.T) {
 			t.Errorf("%s in the record: %+v", name, e)
 		}
 	}
-	if len(vs.record) != 10 {
+	if len(vs.record) != 11 {
 		t.Errorf("%d variables in the record", len(vs.record))
 	}
 	// pnpm 11.0.4 reads its names in small letters only.
@@ -259,7 +260,7 @@ func TestVariablesBesideOnesOwn(t *testing.T) {
 		t.Errorf("a second apply changes something: %v", outcomes(again.preview()))
 	}
 	rs, left := removeVariables(t.Context(), throughRecord(t, vs.record), false)
-	if g.shown() != before || len(left) != 0 || len(rs) != 7 {
+	if g.shown() != before || len(left) != 0 || len(rs) != 8 {
 		t.Errorf("remove: %v, in the record %v\n%s\nwant\n%s", outcomes(rs), left, g.shown(), before)
 	}
 	// Where nothing in the record is of sch, remove does not even ask.
@@ -367,7 +368,7 @@ func TestVariablesApplyAndRemove(t *testing.T) {
 	}
 	for _, args := range [][]string{{"preflight"}, {"apply", "--dry-run"}} {
 		out := run(0, args...)
-		has(args[0], out, variablesLabel, "would create  variable        NPM_CONFIG_ALLOW_GIT=none", "would replace variable        NPM_CONFIG_MIN_RELEASE_AGE=2: "+inPlaceOfOwn, "10 variables checked, 10 would change", sessionNote)
+		has(args[0], out, variablesLabel, "would create  variable        NPM_CONFIG_ALLOW_GIT=none", "would replace variable        NPM_CONFIG_MIN_RELEASE_AGE=2: "+inPlaceOfOwn, "11 variables checked, 11 would change", sessionNote)
 		if g.shown() != start || g.told != 0 {
 			t.Fatalf("%s changed the variables: %s", args[0], g.shown())
 		}
@@ -376,7 +377,7 @@ func TestVariablesApplyAndRemove(t *testing.T) {
 	g.record = func() {
 		data, _ := tr.Read(record)
 		rec, err := root.ParseRecord([]byte(data))
-		if e := rec.Variables["NPM_CONFIG_MIN_RELEASE_AGE"]; err != nil || len(rec.Variables) != 10 || e.Prior == nil || e.Prior.Text() != "1" {
+		if e := rec.Variables["NPM_CONFIG_MIN_RELEASE_AGE"]; err != nil || len(rec.Variables) != 11 || e.Prior == nil || e.Prior.Text() != "1" {
 			t.Errorf("the record at the first change: %v %+v", err, rec.Variables)
 		}
 		if !tr.Exists("/var/roothome/.sch-apply-pending") {
@@ -384,7 +385,7 @@ func TestVariablesApplyAndRemove(t *testing.T) {
 		}
 	}
 	has("apply", run(0, "apply"), "created       variable        NPM_CONFIG_ALLOW_GIT=none", sessionNote)
-	if g.told != 1 || len(g.account) != 11 || tr.Exists("/var/roothome/.sch-apply-pending") {
+	if g.told != 1 || len(g.account) != 12 || tr.Exists("/var/roothome/.sch-apply-pending") {
 		t.Fatalf("told %d: %s", g.told, g.shown())
 	}
 	before := tr.Snapshot()
@@ -413,8 +414,8 @@ func TestVariablesApplyAndRemove(t *testing.T) {
 		t.Errorf("after --env-layer=false:\n%s\nwant\n%s", g.shown(), start)
 	}
 	run(0, "apply")
-	has("remove --dry-run", run(0, "remove", "--dry-run"), "would restore variable        NPM_CONFIG_MIN_RELEASE_AGE", "10 variables checked, 10 would change")
-	has("remove", run(0, "remove"), variablesLabel, "restored      variable        NPM_CONFIG_MIN_RELEASE_AGE", "10 variables checked, 10 changed", sessionAfter)
+	has("remove --dry-run", run(0, "remove", "--dry-run"), "would restore variable        NPM_CONFIG_MIN_RELEASE_AGE", "11 variables checked, 11 would change")
+	has("remove", run(0, "remove"), variablesLabel, "restored      variable        NPM_CONFIG_MIN_RELEASE_AGE", "11 variables checked, 11 changed", sessionAfter)
 	if g.shown() != start || tr.Exists(record) {
 		t.Errorf("after remove:\n%s\nwant\n%s", g.shown(), start)
 	}
@@ -460,7 +461,7 @@ func TestVariablesApplyAndRemove(t *testing.T) {
 	// next remove.
 	run(0, "apply")
 	g.stuck = npmAgeName
-	has("a remove that cannot write", run(1, "remove"), "refused       variable        "+npmAgeName+": cannot be written: access is denied", "1 refused; 9 variables checked, 9 changed")
+	has("a remove that cannot write", run(1, "remove"), "refused       variable        "+npmAgeName+": cannot be written: access is denied", "1 refused; 10 variables checked, 10 changed")
 	g.stuck = ""
 	has("the next one", run(0, "remove"), "restored      variable        "+npmAgeName)
 	if g.shown() != start || tr.Exists(record) {

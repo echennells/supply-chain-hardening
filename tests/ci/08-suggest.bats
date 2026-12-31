@@ -75,7 +75,7 @@ EOF
   run suggest
   [ "$status" -eq 0 ]
   [[ "$output" != *"pnpm_built_dependencies: '"* ]]
-  [[ "$output" == *"no per-package build allowlist for npm"* ]]
+  [[ "$output" == *"changes pnpm's config only"* ]]
   [[ "$output" == *"npm rebuild sharp sqlite3 --ignore-scripts=false"* ]]
   [[ "$output" == *"npm approve-scripts sharp sqlite3"* ]]
 }
@@ -97,13 +97,13 @@ EOF
   [[ "$output" != *"npm rebuild"* ]]
 }
 
-@test "a yarn project is told there is no allowlist for it, not handed the pnpm input" {
+@test "a yarn project is told where its own list goes, not handed the pnpm input" {
   echo '{"dependencies":{"sharp":"^0.33"}}' > "$FIX/package.json"
   : > "$FIX/yarn.lock"
   run suggest
   [ "$status" -eq 0 ]
   [[ "$output" != *"pnpm_built_dependencies: '"* ]]
-  [[ "$output" == *"no per-package build allowlist for either"* ]]
+  [[ "$output" == *"dependenciesMeta: {NAME: {built: true}}"* && "$output" == *"trustedDependencies"* ]]
 }
 
 @test "a scoped pnpm package survives the version strip intact" {

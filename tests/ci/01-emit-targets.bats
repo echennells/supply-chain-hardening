@@ -199,7 +199,7 @@ run_gitlab_job() {
   } > "$TEST_TMP/job.sh"
   run env -i PATH="${TEST_BIN}:${PATH}" HOME="$TEST_HOME" \
     GRADLE_USER_HOME="${TEST_HOME}/.gradle" TMPDIR="$TEST_TMP" WRITE_ETC=false \
-    ECOSYSTEMS=npm GITLAB_CI=true CI_PROJECT_DIR="$PROJ" CI_JOB_ID=4242 \
+    ECOSYSTEMS="${GITLAB_ECOSYSTEMS:-npm}" GITLAB_CI=true CI_PROJECT_DIR="$PROJ" CI_JOB_ID=4242 \
     bash "$TEST_TMP/job.sh"
 }
 
@@ -216,9 +216,11 @@ run_gitlab_job() {
 }
 
 @test "gitlab example: the dotenv job copies the env file it just wrote" {
-  sed --version >/dev/null 2>&1 || skip "the example's sed -i is GNU sed"
-  run_gitlab_job build-with-dotenv
+  GITLAB_ECOSYSTEMS=npm,go,composer run_gitlab_job build-with-dotenv
   [ "$status" -eq 0 ]
+  # GitLab takes each value literally: no quotes, no backslashes.
+  assert_file_contains "$PROJ/hardening.env" "GOPROXY=https://proxy.golang.org,direct"
+  [ -z "$(grep -F "\\" "$PROJ/hardening.env")" ]
   assert_file_contains "$PROJ/hardening.env" "NPM_CONFIG_IGNORE_SCRIPTS=true"
   # Not `! grep`: bats does not fail a test on a negated command.
   [ -z "$(grep '^export ' "$PROJ/hardening.env")" ]

@@ -46,6 +46,7 @@ type Options struct {
 	JVMHome         string
 	WorkDir         string
 	Hostname        string
+	Self            string // the running sch, to compare wrappers with
 	Now             time.Time
 	Surface         string // "role" (default) or "ci"
 	ApplyRun        bool
@@ -100,6 +101,8 @@ type runCtx struct {
 	yarnCorepack     bool              // a followed Yarn path reaches Corepack
 	yarnModern       bool              // Yarn reported version 2 or later
 	pnpmVer          policy.Version    // the pnpm found, when it reported a version (decision 58)
+	denoVer          policy.Version    // reuse the existing version probe for the wrapper row
+	bunVer           policy.Version    // the bun found, when it reported a version
 	composerVer      policy.Version    // matched Composer archive, nil when unconfirmed
 	uvUserFile       bool              // a user uv.toml was present or could not be ruled out
 	uvVer            policy.Version    // UV_NO_SYSTEM_CONFIG requires uv 0.11.16 or newer
@@ -112,6 +115,15 @@ type runCtx struct {
 	goRoot           string            // GOROOT the go found reports in a clean environment (decision 60)
 	judgedEnv        map[string]bool   // envKey of each variable the redirect row judges by value (decision 59)
 	omittedChildDirs map[string]bool
+
+	otherWrapperRecord    *root.Record
+	wrapperFirst, wrapped map[string]bool
+	wrapperGaps           map[string]string
+	wrapperless           map[string]string // a tool that apply gave no wrapper, and why
+	wrapperOld            map[string]bool   // a copy of another build
+	policyGap             string
+	wrapperPolicy         wrapper.Policy
+
 	// layerCompared: envKey of each env layer variable whose value the
 	// propagation row compared with this session's (ZFU2f-10).
 	layerCompared map[string]bool
@@ -253,6 +265,7 @@ func Run(opts Options) Report {
 			rep.ProjectFiles[i].Path = sanitizeText(rep.ProjectFiles[i].Path)
 		}
 		c.readSessionPath()
+		c.unwrapSession()
 		rawCaller := c.notProject(probe.SafePathDirs(c.env["PATH"]))
 		merged := probe.MergeUniqueDirs(rawCaller, c.notProject(probe.DefaultSearchDirs(opts.Home)))
 		var trustedHost []string
@@ -278,6 +291,7 @@ func Run(opts Options) Report {
 	if isRoot {
 		c.runRootChecks()
 	} else {
+		c.inspectWrappers()
 		c.runUserChecks()
 	}
 
@@ -335,7 +349,7 @@ func (c *runCtx) loadRecords() {
 			c.intent.HomeOnly = false
 			c.intent.EnvLayer = sys.EnvLayer
 			c.intent.Podman = sys.Podman
-			c.intent.Wrappers = sys.Wrappers
+			c.intent.Wrappers = sys.Wrappers || c.userRec.Intent.Wrappers || c.otherWrapperRecord != nil
 			c.intent.AgentHost = sys.AgentHost
 			c.intent.PythonSafePath = sys.PythonSafePath
 			c.intent.UVExcludeNewerEnv = sys.UVExcludeNewerEnv
@@ -358,7 +372,6 @@ func (c *runCtx) loadRecords() {
 		c.wantEnvLayer = c.intent.EnvLayer
 		c.wantPnpmRC = c.intent.PnpmBlockExoticSubdeps
 		c.wantNoSource = c.intent.BlockSourceBuilds
-		c.report.fixedCut = c.intent.FixedCutoff
 	} else {
 		// No recorded intent yet: check the env layer if sch's file (the
 		// profile.d script, or its block in /etc/zshenv) is there.
@@ -366,12 +379,80 @@ func (c *runCtx) loadRecords() {
 	}
 
 	c.wantNoSource = c.wantNoSource || c.opts.blockSource
-	c.report.noSource = c.wantNoSource
 	if c.opts.ReleaseAgeHours > 0 && policy.CheckHours(c.opts.ReleaseAgeHours) == nil {
 		c.wantHours = c.opts.ReleaseAgeHours
 		h := c.opts.ReleaseAgeHours
 		c.report.MinAgeHours = &h
 	}
+	c.setAdvice()
+}
+
+// setAdvice keeps the options for the advice to apply again.
+func (c *runCtx) setAdvice() {
+	c.report.options = c.applyOptions(c.intent, c.homeOnly, c.wantHours, c.wantNoSource)
+	c.report.sysOptions = c.report.options
+	// A person's record for their own files beside that of the system: the advice
+	// about their files must not change the machine, nor that about the machine
+	// take over what they chose for themselves. Each comes from its own record.
+	own, sys := c.userRec.Intent, c.sysRec.Intent
+	if !c.hasUserRec || own == nil || !own.HomeOnly || c.homeOnly {
+		return
+	}
+	options := func(in *root.Intent, homeOnly bool) string {
+		hours := c.wantHours
+		if c.opts.ReleaseAgeHours == 0 && in.ReleaseAgeHours > 0 && policy.CheckHours(in.ReleaseAgeHours) == nil {
+			hours = in.ReleaseAgeHours
+		}
+		return c.applyOptions(in, homeOnly, hours, in.BlockSourceBuilds || c.opts.blockSource)
+	}
+	c.report.options = options(own, true)
+	if c.hasSysRec && sys != nil {
+		c.report.sysOptions = options(sys, false)
+	}
+}
+
+// applyOptions are the options of the recorded apply, also of what was declined:
+// sch apply remembers none of them itself. Without them the advice to run it
+// again would shorten a longer wait, or change more than the person asked for.
+func (c *runCtx) applyOptions(in *root.Intent, homeOnly bool, hours int, noSource bool) (options string) {
+	recorded := in != nil
+	if !recorded {
+		in = &root.Intent{}
+	}
+	wait := ""
+	if hours != defaultAgeHours {
+		wait = fmt.Sprintf(" --release-age-hours=%d", hours)
+	}
+	set := func(name string, v *bool) string {
+		if v == nil {
+			return ""
+		}
+		return fmt.Sprintf(" --%s=%t", name, *v)
+	}
+	mine := c.userRec.Intent
+	if !c.hasUserRec || mine == nil {
+		mine = &root.Intent{} // what this account chose is not known
+	}
+	for _, o := range []struct {
+		on   bool
+		text string
+	}{
+		{homeOnly, " --home-only"},
+		{wait != "", wait},
+		{in.AgentHost && !homeOnly, " --agent-host"},
+		{in.AgentHost && !homeOnly && mine.WrappersDeclined, " --wrappers=false"},
+		{recorded && !in.EnvLayer && !homeOnly, " --env-layer=false"},
+		{!homeOnly, set("python-safe-path", in.PythonSafePath) + set("uv-exclude-newer-env", in.UVExcludeNewerEnv)},
+		{in.Podman && !homeOnly, " --podman"},
+		{in.PnpmBlockExoticSubdeps, " --pnpm-block-exotic-subdeps"},
+		{noSource, " --block-source-builds"},
+		{in.FixedCutoff || mine.FixedCutoff, " --fixed-cutoff"},
+	} {
+		if o.on {
+			options += o.text
+		}
+	}
+	return options
 }
 
 // Records accept the same RFC3339 and calendar date formats as cutoffs.
@@ -632,7 +713,7 @@ func (c *runCtx) checkRebuildDrift() {
 	if !userHardened {
 		return
 	}
-	detail := "per-user hardening is present under HOME, but system files (/etc/npmrc and " + root.RecordDir + "/" + root.RecordName + ") are missing — if the container or host was rebuilt keeping only HOME, install sch as root and re-run sch apply (or use --home-only)"
+	detail := "per-user hardening is present under HOME, but system files (/etc/npmrc and " + root.RecordDir + "/" + root.RecordName + ") are missing — if the container or host was rebuilt keeping only HOME, install sch as root and re-run " + c.report.againSystem() + " (or use --home-only)"
 	if c.hasUserRec && c.userRec.Intent != nil && !c.userRec.Intent.HomeOnly {
 		c.report.add(StatusGAP, EvidencePresent, "system layer rebuild drift", detail, rowMeta{class: ClassConfig, skipTools: true})
 		return
@@ -880,12 +961,12 @@ func (c *runCtx) checkEnvLayerPropagation() {
 			why, again = c.zshenvWhyNot()
 		}
 		if c.wantEnvLayer {
-			detail := name + " is missing despite env_layer=true in declared intent; re-run sch apply"
+			detail := name + " is missing despite env_layer=true in declared intent; re-run " + c.report.againSystem()
 			if zshenvLayer() {
 				// Decision 36 and ZSH1-4: why, and whether applying again helps.
 				detail = why
 				if again {
-					detail += "; re-run sch apply"
+					detail += "; re-run " + c.report.againSystem()
 				}
 				detail += "; config files still apply"
 			}
@@ -1676,7 +1757,7 @@ func (c *runCtx) checkRootConfigFiles() {
 		full := dir + "/" + name
 		if !ok {
 			c.report.add(StatusGAP, EvidencePresent, protection,
-				fmt.Sprintf("%s is absent or untrusted; run sch apply", full),
+				fmt.Sprintf("%s is absent or untrusted; run %s", full, c.report.againSystem()),
 				rowMeta{class: ClassConfig, skipTools: true})
 			return
 		}
@@ -1740,7 +1821,7 @@ func (c *runCtx) checkZshenvBlockRow() {
 		// Decision 36: say why, and whether applying again helps.
 		why, again := c.zshenvWhyNot()
 		if again {
-			why += "; run sch apply"
+			why += "; run " + c.report.againSystem()
 		}
 		c.report.add(StatusGAP, EvidencePresent, protection, why, rowMeta{class: ClassConfig, skipTools: true})
 		return
@@ -1803,21 +1884,6 @@ func (c *runCtx) checkPodmanConfigs() {
 	c.report.add(StatusWEAK, EvidencePresent, "podman registry policy",
 		"/etc/containers/policy.json and registries.conf exist (custom or unverified content)",
 		rowMeta{skipTools: true})
-}
-
-func (c *runCtx) checkWrapperRows() {
-	for _, name := range wrapper.Names {
-		prot := name + " PATH wrapper"
-		if !c.wantWrappers {
-			c.report.add(StatusNA, EvidenceByDesign, prot,
-				"wrappers are not enabled in declared intent (v3 wrappers are scheduled for Phase 3)",
-				rowMeta{skipTools: true})
-			continue
-		}
-		c.report.add(StatusGAP, EvidencePresent, prot,
-			"wrappers requested in intent, but v3 wrapper logic is not built yet",
-			rowMeta{class: ClassToolchain, skipTools: true})
-	}
 }
 
 func (c *runCtx) checkJVMHome() {
@@ -1890,7 +1956,7 @@ func (c *runCtx) readTrustedRootFile(dir, name string) ([]byte, bool) {
 }
 
 func (c *runCtx) readTrustedRootFileMode(dir, name string) ([]byte, uint32, bool) {
-	return c.readTrustedRootFileCap(dir, name, maxConfigBytes)
+	return c.readTrustedRootFileCap(dir, name, root.MaxZshenvBytes) // what root's half merges into
 }
 
 // readTrustedRootFileCap is readTrustedRootFileMode reading up to limit bytes.

@@ -3,8 +3,6 @@
 package verify
 
 import (
-	"errors"
-	"io/fs"
 	"regexp"
 	"slices"
 	"strings"
@@ -65,13 +63,15 @@ func (c *runCtx) standIns(data []byte, child []string) (env, held []string) {
 }
 
 // pnpmStandIns does so for the files that pnpm reads its settings from. why is
-// what can still make its answers differ from those in the session.
+// what can still make its answers differ from those in the session. Only the
+// names in a file are used, so it may be one that other accounts can write:
+// Homebrew's folder is open to the administrators.
 func (c *runCtx) pnpmStandIns(files ...string) (why string) {
 	for _, path := range files {
-		data, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, path, maxConfigBytes)
-		if errors.Is(err, fs.ErrNotExist) || probe.CleanAbsEnv(path) == "" {
+		if probe.CleanAbsEnv(path) == "" {
 			continue
 		}
+		data, err := probe.Content(c.opts.Resolver, path, maxConfigBytes)
 		if err != nil {
 			why = "sch could not read " + trust.Quote(path) + ", and pnpm can leave that file out when a variable is missing"
 			continue

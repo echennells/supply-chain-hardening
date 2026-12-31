@@ -2,6 +2,7 @@ package npmrc
 
 import (
 	"bytes"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -261,10 +262,22 @@ func isPortDigits(s string) bool {
 	return n <= 65535
 }
 
+// topKey is the setting that npm files a name k under: ini splits a name at
+// its dots and leaves __proto__ out, so [__proto__.before.x] sets before
+// (MEASURED, npm 11.19.1). npm does not use __proto__.before itself, which
+// comes out the same here.
+func topKey(k string) string {
+	top, _ := topOfSplit(k)
+	return top
+}
+
 // projectScalar accepts one canonical top-level assignment. npm can
 // keep differently spelled keys separate. Treat aliases, competing
 // assignments and structured values as inconclusive, in either order.
 func projectScalar(data []byte, key string) (string, bool) {
+	if bytes.IndexByte(data, 0) >= 0 {
+		return "", false
+	}
 	var result string
 	found, section := false, false
 	for _, line := range splitNpmLines(strings.TrimPrefix(string(data), bom)) {
@@ -282,11 +295,11 @@ func projectScalar(data []byte, key string) (string, bool) {
 			continue
 		}
 		k := decodeKeyForScan(name)
-		top, _, _ := strings.Cut(strings.TrimSuffix(strings.ToLower(k), "[]"), ".")
-		if projectSensitiveKeys[top] != key {
+		if projectSensitiveKeys[topKey(strings.TrimSuffix(strings.ToLower(k), "[]"))] != key {
 			continue
 		}
-		if header || found || k != key {
+		// npm skips a line with one of these after the "=" (MEASURED, 11.19.1).
+		if header || found || k != key || strings.ContainsAny(value, "\u2028\u2029") {
 			return "", false
 		}
 		if !assigned {
@@ -327,6 +340,23 @@ func singleAgeDays(data []byte) (int, bool) {
 	return n, ok && err == nil && strings.Trim(fraction, "0") == ""
 }
 
+// denoWaitLine is a wait as Deno reads it (MEASURED, 2.8.0 and 2.9.10): a whole
+// number of days, in a line that ends at a newline alone, with a plain key. A
+// byte order mark is a part of the first line's key.
+var denoWaitLine = regexp.MustCompile(`(?m)^[ \t]*["']?min-release-age["']?[ \t]*=[ \t]*["']?([0-9]+)["']?[ \t]*(?:[;#][^\r\n]*)?\r?$`)
+
+// DenoWaitDays is UserWaitDays for Deno, which has its own reader: the last of
+// those lines must say what npm reads.
+func DenoWaitDays(data []byte) (int, bool) {
+	days, ok := UserWaitDays(data)
+	lines := denoWaitLine.FindAllSubmatch(data, -1)
+	if !ok || len(lines) == 0 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(string(lines[len(lines)-1][1]))
+	return days, err == nil && n == days
+}
+
 // EffectiveIgnoreScripts returns the effective top-level boolean value of
 // ignore-scripts in an npmrc file using npm's ini 6.0.0 line splitting (CRLF,
 // LF, lone CR), UTF-8 BOM stripping, JSON-escaped key decoding, [section]
@@ -363,9 +393,9 @@ func EffectiveIgnoreScripts(data []byte) (val, ok bool) {
 				return false, false
 			}
 			isArr := strings.HasSuffix(k, "[]")
-			lk := strings.ToLower(strings.TrimSuffix(k, "[]"))
+			lk := strings.TrimSuffix(k, "[]")
 			switch {
-			case lk == "ignore-scripts" || lk == "ignore_scripts" || lk == "ignorescripts":
+			case lk == scriptKey:
 				if isArr {
 					return false, false
 				}
@@ -375,7 +405,7 @@ func EffectiveIgnoreScripts(data []byte) (val, ok bool) {
 					return false, false
 				}
 				seen, val = true, false
-			case strings.HasPrefix(lk, "ignore-scripts."):
+			case topKey(lk) == scriptKey:
 				return false, false
 			}
 			continue
@@ -389,11 +419,11 @@ func EffectiveIgnoreScripts(data []byte) (val, ok bool) {
 			return false, false
 		}
 		isArr := strings.HasSuffix(k, "[]")
-		lk := strings.ToLower(strings.TrimSuffix(k, "[]"))
-		if strings.HasPrefix(lk, "ignore-scripts.") {
+		lk := strings.TrimSuffix(k, "[]")
+		if lk != scriptKey && topKey(lk) == scriptKey {
 			return false, false
 		}
-		if lk == "ignore-scripts" || lk == "ignore_scripts" || lk == "ignorescripts" {
+		if lk == scriptKey {
 			if isArr {
 				return false, false
 			}
@@ -401,14 +431,7 @@ func EffectiveIgnoreScripts(data []byte) (val, ok bool) {
 			if !decOK || strings.Contains(v, "${") {
 				return false, false
 			}
-			switch strings.ToLower(jsTrim(v)) {
-			case "true":
-				seen, val = true, true
-			case "false", "null", "":
-				seen, val = true, false
-			default:
-				seen, val = true, readsTrue(v) // such as 1 and yes
-			}
+			seen, val = true, readsTrue(v)
 		} else if lk == "no-ignore-scripts" {
 			if isArr {
 				return false, false
@@ -478,6 +501,7 @@ func ScanProjectOverrides(data []byte) (keys []string, uncertain bool) {
 	res, err := MergeWithOptions(data, true, projectOverrideProbeSettings, Options{
 		RemoveBefore:        true,
 		WarnWildcardExclude: true,
+		readBlocks:          true,
 	})
 	if err != nil {
 		uncertain = true
@@ -528,8 +552,7 @@ func ScanProjectOverrides(data []byte) (keys []string, uncertain bool) {
 				uncertain = true
 				continue
 			}
-			head, _, _ := strings.Cut(sec, ".")
-			if canon, ok := matchSensitiveKey(head); ok {
+			if canon, ok := matchSensitiveKey(topKey(sec)); ok {
 				found[canon] = true
 			}
 			continue
@@ -554,11 +577,8 @@ func ScanProjectOverrides(data []byte) (keys []string, uncertain bool) {
 			found[canon] = true
 			continue
 		}
-		head, _, hasDot := strings.Cut(lk, ".")
-		if hasDot {
-			if canon, ok := matchSensitiveKey(head); ok {
-				found[canon] = true
-			}
+		if canon, ok := matchSensitiveKey(topKey(lk)); ok {
+			found[canon] = true
 		}
 	}
 	if len(found) == 0 {

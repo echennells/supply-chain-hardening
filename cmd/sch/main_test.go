@@ -168,7 +168,7 @@ func TestRootApplyTakesOnlyOptionsOnStdin(t *testing.T) {
 		{`{"release_age_hours":48,"env_layer":true,"content":"curl | sh"}`, nil},
 		{"", []string{"--plan", "/tmp/plan.json"}},
 		{`{"release_age_hours":48}`, []string{"/tmp/plan.json"}},
-		{`{"release_age_hours":48,"wrappers":true}`, nil}, // not built yet
+		{`{"release_age_hours":48,"wrappers":true}`, nil}, // root cannot install personal wrappers
 	} {
 		code, out, errs := runSch(c.stdin, append([]string{"sch", "root-apply"}, c.args...)...)
 		if code != 2 || out != "" || strings.Contains(errs, "evil") {
@@ -313,7 +313,7 @@ func TestPreflightShowsBothHalves(t *testing.T) {
 	}
 	tr.SameSnapshot(before)
 	if code, _, _ := runSch("", "sch", "preflight", "--wrappers"); code != 2 {
-		t.Fatal("--wrappers accepted")
+		t.Fatal("root accepted --wrappers")
 	}
 	if code, _, _ := runSch("", "sch", "preflight", "--release-age-hours", "0"); code != 2 {
 		t.Fatal("a zero window accepted")

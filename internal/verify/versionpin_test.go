@@ -43,6 +43,13 @@ func TestProjectAsksForAnOlderVersion(t *testing.T) {
 		{"stable", map[string]string{"rust-toolchain.toml": "[toolchain]\nchannel = \"stable\"\ncomponents = [\"clippy\"]\n"}, nil, cargo, ""},
 		{"an old nightly", map[string]string{"rust-toolchain": "nightly-2025-06-01"}, nil, cargo, "One from before 12 November 2026 may have no waiting period"},
 		{"a new nightly", map[string]string{"rust-toolchain": "nightly-2026-12-01"}, nil, cargo, ""},
+		{"an old Rust after a byte order mark", map[string]string{"rust-toolchain.toml": "\ufeff[toolchain]\nchannel = \"1.80.0\"\n"}, nil, cargo, "this project asks for Rust 1.80.0"},
+		{"an old Rust in one line", map[string]string{"rust-toolchain.toml": "toolchain = {channel = \"1.80.0\"}\n"}, nil, cargo, "this project asks for Rust 1.80.0"},
+		{"an old Rust with a dot", map[string]string{"rust-toolchain.toml": "toolchain.channel = \"1.80.0\"\n"}, nil, cargo, "this project asks for Rust 1.80.0"},
+		{"an old Rust and a long string", map[string]string{"rust-toolchain.toml": "[toolchain]\nchannel = \"1.80.0\"\nprofile = \"\"\"minimal\"\"\"\n"}, nil, cargo, "cannot tell which Rust"},
+		{"an old Rust as a long string", map[string]string{"rust-toolchain.toml": "[toolchain]\nchannel = \"\"\"1.80.0\"\"\"\n"}, nil, cargo, "cannot tell which Rust"},
+		{"an old Rust with an escape", map[string]string{"rust-toolchain.toml": "[toolchain]\nchannel = \"1.8\\u0030.0\"\n"}, nil, cargo, "cannot tell which Rust"},
+		{"an old Rust in an escaped table", map[string]string{"rust-toolchain.toml": "[\"toolch\\u0061in\"]\nchannel = \"1.80.0\"\n"}, nil, cargo, "cannot tell which Rust"},
 		{"a folder of its own", map[string]string{"rust-toolchain.toml": "[toolchain]\npath = \"/x/zz\"\n"}, nil, cargo, "names a cargo of its own"},
 		{"components alone", map[string]string{"rust-toolchain.toml": "[toolchain]\ncomponents = [\"clippy\"]\n"}, nil, cargo, ""},
 	} {

@@ -365,3 +365,47 @@ func TestEffectiveIgnoreScriptsAndProjectOverrides(t *testing.T) {
 		t.Fatalf("harmless project .npmrc flagged: keys=%v unc=%v", keys, unc)
 	}
 }
+
+// The names that ini files under a setting although they begin with
+// __proto__ (MEASURED, npm 11.19.1), and lines that npm or Deno skips.
+func TestOddSpellings(t *testing.T) {
+	const own = "ignore-scripts=true\nmin-release-age=2\n"
+	for _, line := range []string{"__proto__.ignore-scripts.x=null", "[__proto__.ignore-scripts.x]"} {
+		if v, ok := EffectiveIgnoreScripts([]byte(own + line + "\n")); ok {
+			t.Errorf("%s: %v, want no answer", line, v)
+		}
+	}
+	for _, line := range []string{"__proto__.min-release-age.x=null", "[__proto__.min-release-age.x]", "min-release-age.x=null"} {
+		if n, ok := UserWaitDays([]byte(own + line + "\n")); ok {
+			t.Errorf("%s: %d days, want no answer", line, n)
+		}
+	}
+	block, err := Merge(nil, false, []byte("; Managed by x\n__proto__.before.x=null\n[__proto__.registry.x]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, in := range map[string]string{"plain": "__proto__.before.x=null\n[__proto__.registry.x]\n", "in a block with a good self-check": string(block.Content)} {
+		if keys, _ := ScanProjectOverrides([]byte(in)); !slices.Contains(keys, "before") || !slices.Contains(keys, "registry") {
+			t.Errorf("%s: %v", name, keys)
+		}
+	}
+	block, err = Merge([]byte("fund=false\n"), true, []byte("; Managed by x\nignore-scripts=true\nmin-release-age=2\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys, unsure := ScanProjectOverrides(block.Content); unsure || slices.Contains(keys, "before") {
+		t.Errorf("sch's own block: %v, %v", keys, unsure)
+	}
+	for in, want := range map[string][2]int{ // npm, Deno
+		"min-release-age=2\n": {2, 2}, "x=1\n; y\r\nmin-release-age = 2 ; z\r\n": {2, 2}, "\"min-release-age\"=\"2\"\n": {2, 2}, string(block.Content): {2, 2},
+		string(block.Content) + "min-release-age=7\n": {7, 7}, "\ufeff; c\nmin-release-age=2\n": {2, 2},
+		"\ufeffmin-release-age=2\n": {2, 0}, "; c\rmin-release-age=2\n": {2, 0}, "min-release-age=2.0\n": {2, 0}, "\"min\\u002drelease-age\"=2\n": {2, 0},
+		"min-release-age=2\u2028\n": {0, 0}, "min-release-age=2\n; \x00\n": {0, 0}, "[x]\nmin-release-age=2\n": {0, 0}, "min-release-age=2\nmin-release-age=0\n": {0, 0},
+	} {
+		n, _ := UserWaitDays([]byte(in))
+		d, _ := DenoWaitDays([]byte(in))
+		if got := [2]int{n, d}; got != want {
+			t.Errorf("%q: %v, want %v", in, got, want)
+		}
+	}
+}

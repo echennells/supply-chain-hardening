@@ -33,6 +33,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
+	"github.com/echennells/supply-chain-hardening/internal/wrapper"
 )
 
 const (
@@ -71,6 +72,7 @@ type Result struct {
 	ComposerLegacyHome   bool
 	ComposerUnknown      bool // found, but not a tested build
 	BundlerVersion       *policy.Version
+	DenoVersion          *policy.Version // asked only for the wrappers
 
 	// Set when a variable names the one settings file that the tool reads
 	// for the account.
@@ -142,6 +144,9 @@ func Run(r *trust.Resolver, pol trust.Policy, home string) Result {
 	env := UserEnv()
 	if env == nil {
 		return Result{}
+	}
+	if raw, ok := env["PATH"]; ok {
+		env["PATH"] = wrapper.Unwrapped(raw, home)
 	}
 	return runWith(r, pol, home, UserWorkDir(), unix.Geteuid(), env, nil)
 }
@@ -281,6 +286,23 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 	if bin := search.lookPath("bundle", searchPath); bin != "" {
 		if out, ok := search.query("bundle", bin, childEnv, "--version"); ok {
 			res.BundlerVersion = parseSemverPtr(out)
+		}
+	}
+
+	// Deno's version decides on the flags of its wrapper. An older package of npm
+	// starts it with a Node that sch may not run, but says its version.
+	if bin := search.lookPath("deno", searchPath); bin != "" {
+		if out, ok := search.query("deno", bin, append(slices.Clone(childEnv), "DENO_NO_UPDATE_CHECK=1"), "--version"); ok {
+			res.DenoVersion = parseSemverPtr(firstLine(out))
+		}
+		search.asked[bin] = res.DenoVersion
+	}
+	for _, dir := range absPathEntries(env["PATH"]) {
+		if p := filepath.Join(dir, "deno"); search.there(p) {
+			if first := search.quiet().resolveUserExec(p); first == "" || search.asked[first] == nil {
+				res.DenoVersion, _ = search.versionOf("deno", p, childEnv)
+			}
+			break // the one that a shell starts
 		}
 	}
 

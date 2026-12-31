@@ -46,7 +46,7 @@ npm_keys() {
     [ "$a$g" = "$1$2" ] || { echo "$f: min-release-age=$a allow-git=$g, expected $1 $2"; cat "$f"; return 1; }
   done
   # The settings no npm warns about are there either way.
-  grep -qx 'ignore-scripts=true' "$TEST_HOME/.npmrc" && grep -qx 'export NPM_CONFIG_IGNORE_SCRIPTS=true' "$ENV_FILE"
+  grep -qx 'audit=true' "$TEST_HOME/.npmrc" && grep -qx 'export NPM_CONFIG_AUDIT=true' "$ENV_FILE"
 }
 
 @test "npm: min-release-age and allow-git are left out, files and env alike, exactly where npm warns about them" {
@@ -160,10 +160,172 @@ npm_keys() {
   grep -qx 'NPM_KNOWS_ALLOW_GIT="11.9.0"' "$root/action/harden.sh"
 }
 
-@test "pnpm: blanket script block by default, no build allowlist" {
+@test "npm: 12 and later keep their list of approved packages, an older npm is blocked whole" {
+  local v blocked
+  bare_path
+  for v in none:1 11.19.1:1 12.0.0:0 12.2.3:0 13.0.0:0; do
+    blocked=${v#*:}; v=${v%:*}
+    rm -rf "$TEST_HOME"; mkdir -p "$TEST_HOME"; rm -f "$TEST_BIN/npm" "$ENV_FILE"
+    [ "$v" = none ] || stub_npm "$v"
+    run harden PATH="$TEST_BIN:$BARE_PATH" ECOSYSTEMS=npm -- --emit=plain
+    [ "$status" -eq 0 ] || { echo "npm $v: rc=$status"; echo "$output"; return 1; }
+    [ "$(grep -cx 'ignore-scripts=true' "$TEST_HOME/.npmrc")" = "$blocked" ] || { echo "npm $v"; cat "$TEST_HOME/.npmrc"; return 1; }
+    [ "$(grep -cx 'export NPM_CONFIG_IGNORE_SCRIPTS=true' "$ENV_FILE")" = "$blocked" ] || { echo "npm $v"; cat "$ENV_FILE"; return 1; }
+    # false would outrank a project's own true, and pnpm 10's rc.
+    ! grep -riq 'ignore.scripts=false' "$TEST_HOME/.npmrc" "$ENV_FILE" || { echo "npm $v: false written"; return 1; }
+  done
+}
+
+@test "npm: a second run after an update to npm 12 takes the exported block back" {
+  local env="$TEST_TMP/ghenv"
+  bare_path
+  stub_npm 11.19.1
+  harden PATH="$TEST_BIN:$BARE_PATH" ECOSYSTEMS=npm GITHUB_ACTIONS=true GITHUB_ENV="$env" >/dev/null
+  grep -qx 'NPM_CONFIG_IGNORE_SCRIPTS=true' "$env"
+  stub_npm 12.2.3
+  harden PATH="$TEST_BIN:$BARE_PATH" ECOSYSTEMS=npm GITHUB_ACTIONS=true GITHUB_ENV="$env" >/dev/null
+  # The last line of the file counts for the steps that follow.
+  [ "$(grep '^NPM_CONFIG_IGNORE_SCRIPTS=' "$env" | tail -n 1)" = 'NPM_CONFIG_IGNORE_SCRIPTS=' ] || { cat "$env"; false; }
+  ! grep -q 'ignore-scripts' "$TEST_HOME/.npmrc"
+}
+
+@test "pnpm: rc blocks the scripts for a pnpm without a safe list of its own, and only there" {
+  local v want
+  for v in none:true 9.15.9:true 10.25.0:true 10.26.0:false 10.34.10:false 11.0.0:true 12.29.0:true; do
+    want=${v#*:}; v=${v%:*}
+    rm -rf "$PNPM_DIR"
+    [ "$v" = none ] || stub_bin pnpm "case \"\$1\" in --version) echo $v ;; esac"
+    run harden ECOSYSTEMS=pnpm -- --emit=plain
+    [ "$status" -eq 0 ]
+    grep -qx "ignore-scripts=$want" "$PNPM_DIR/rc" || { echo "pnpm $v: expected $want"; cat "$PNPM_DIR/rc"; return 1; }
+    grep -qx 'ignoreScripts: false' "$PNPM_DIR/config.yaml" || { echo "pnpm $v"; cat "$PNPM_DIR/config.yaml"; return 1; }
+  done
+}
+
+@test "pnpm: a pnpm that a project of the checkout names decides about the rc as well" {
+  # host pnpm|file|its text|ignore-scripts in the rc
+  local c host file text want n=0 w="$BATS_TEST_TMPDIR/checkout"
+  while IFS='|' read -r host file text want; do
+    n=$((n + 1)); rm -rf "$PNPM_DIR" "$w"; mkdir -p "$w/$(dirname "$file")"; printf '%b' "$text" > "$w/$file"
+    stub_bin pnpm "case \"\$1\" in --version) echo $host ;; esac"
+    run harden GITHUB_WORKSPACE="$w" ECOSYSTEMS=pnpm -- --emit=plain
+    [ "$status" -eq 0 ] || { echo "$host $text: rc=$status"; echo "$output"; return 1; }
+    grep -qx "ignore-scripts=$want" "$PNPM_DIR/rc" || { echo "$host $file $text: expected $want"; cat "$PNPM_DIR/rc"; return 1; }
+    if [ "$want" = true ] && [ "$host" != 9.15.9 ] && [[ "$text" == *[@^]9.* ]]; then
+      [[ "$output" == *"names pnpm 9."* || "$output" == *"may name an older pnpm"* ]] || { echo "$text: not said"; echo "$output"; return 1; }
+    fi
+  done <<'EOF'
+10.34.10|package.json|{"packageManager": "pnpm@9.15.9"}|true
+10.34.10|package.json|{\n "packageManager":\n  "pnpm@9.15.9+sha512.68046141893c66fa"}|true
+10.34.10|apps/web/package.json|{"packageManager": "pnpm@8.15.9"}|true
+10.34.10|package.json|{"packageManager": "pnpm@10.25.0"}|true
+10.34.10|package.json|{"packageManager": "pnpm@10.28.0"}|false
+10.34.10|package.json|{"packageManager": "pnpm@9"}|false
+10.34.10|package.json|{"packageManager": "yarn@4.19.0"}|false
+10.34.10|node_modules/x/package.json|{"packageManager": "pnpm@9.15.9"}|false
+10.34.10|package.json|not JSON|false
+10.34.10|package.yaml|name: a\npackageManager: pnpm@9.15.9\n|true
+10.34.10|package.json5|{name: 'a', packageManager: 'pnpm@9.15.9'}|true
+10.34.10|package.yaml|# packageManager: pnpm@9.15.9\npackageManager: "pnpm@10.28.0"\n|false
+12.31.0|package.yaml|devEngines:\n  packageManager:\n    name: pnpm\n    version: ^9.15.0\n|true
+10.34.10|package.yaml|devEngines:\n  packageManager: {name: pnpm, version: 10.34.10}\nversion: 1.0.0\n|false
+10.34.10|package.yaml|devEngines:\n  runtime: {name: node, version: 9.0.0}\nscripts: {x: pnpm run y}\n|false
+10.34.10|package.yaml|packageManager: \x26x pnpm@9.15.9\n|true
+10.34.10|package.json5|{description: 'fix # 1', packageManager: 'pnpm@9.15.9',}|true
+10.34.10|package.json5|{name: 'a', // packageManager: 'pnpm@9.15.9'\n}|false
+12.31.0|package.json|{"packageManager": "pnpm@10.34.10"}|false
+12.31.0|package.json|{"devEngines": {"packageManager": [{"name": "pnpm", "version": "^9.15.0"}]}}|true
+12.31.0|package.json|{"packageManager": "pnpm@11.29.1"}|true
+9.15.9|package.json|{"packageManager": "pnpm@10.34.10"}|true
+10.34.10|package.yaml|scripts:\n  t: "jest \\"a b\\""\npackageManager: pnpm@9.15.9\n|true
+10.34.10|package.yaml|scripts:\n  t: "jest \\"a b\\""\n|false
+10.34.10|package.json5|{scripts: {t: 'a\\nb \\\\\\\\.js$', u: 0x1}}|false
+10.34.10|templates/a/package.json|{ {{#if ts}} "test": "echo \\"Error: no test specified\\" \x26\x26 exit 1"}|false
+EOF
+  [ "$n" -eq 26 ]
+}
+
+# sudo_npm: npm 12.2.3 is that of the job and 10.9.9 the one that sudo starts. As the
+# real ones do, both name the file beside the first node on PATH. sudo has a PATH of its
+# own, and writes nowhere but below this test's folder.
+sudo_npm() {
+  local d t="$BATS_TEST_TMPDIR" b='case "$*" in --version) echo VERSION ;; "config get globalconfig") echo "$(dirname "$(dirname "$(command -v node)")")/etc/npmrc" ;; "config get "*) echo undefined ;; esac'
+  bare_path
+  mkdir -p "$t/job/bin" "$t/usr/bin"
+  for d in job usr; do printf '#!/bin/sh\nexit 0\n' > "$t/$d/bin/node"; done
+  printf '#!/bin/sh\n%s\n' "${b/VERSION/12.2.3}" > "$t/job/bin/npm"
+  printf '#!/bin/sh\n%s\n' "${b/VERSION/10.9.9}" > "$t/usr/bin/npm"
+  chmod +x "$t"/*/bin/*
+  stub_bin sudo '[ "${1:-}" != -n ] || shift
+PATH="'"$t"'/usr/bin:/usr/bin:/bin"; export PATH
+case "$*" in */etc/npmrc*) case "$*" in *"'"$t"'"*) ;; *) cat >/dev/null 2>&1; exit 0 ;; esac ;; esac
+exec "$@"'
+}
+
+@test "npm: with write_etc, the global file of the npm that sudo starts is written, and somebody else's stays" {
+  [ "$(id -u)" -ne 0 ] || skip "running as root: there is no sudo in between"
+  sudo_npm
+  local t="$BATS_TEST_TMPDIR" g="$BATS_TEST_TMPDIR/usr/etc/npmrc"
+  run harden PATH="$t/job/bin:$TEST_BIN:$BARE_PATH" WRITE_ETC=true ECOSYSTEMS=npm -- --emit=plain
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qx 'ignore-scripts=true' "$g" || { echo "$output"; cat "$g"; false; }
+  # Not into the file of the job's own npm, which leaves scripts to the approvals.
+  [ ! -e "$t/job/etc/npmrc" ]
+  ! grep -q 'ignore-scripts' "$TEST_HOME/.npmrc" || false
+  printf 'registry=https://r.example/\n' > "$g"
+  run harden PATH="$t/job/bin:$TEST_BIN:$BARE_PATH" WRITE_ETC=true ECOSYSTEMS=npm -- --emit=plain
+  [ "$(cat "$g")" = 'registry=https://r.example/' ]
+  [[ "$output" == *"$g was there before and stays as it is"* ]]
+}
+
+@test "npm: where the job's npm and that of sudo read one global file, the approvals stay and a warning says so" {
+  [ "$(id -u)" -ne 0 ] || skip "running as root: there is no sudo in between"
+  sudo_npm
+  local t="$BATS_TEST_TMPDIR" g="$BATS_TEST_TMPDIR/usr/etc/npmrc"
+  rm "$t/job/bin/node" # one node runs both
+  run harden PATH="$t/job/bin:$t/usr/bin:$TEST_BIN:$BARE_PATH" WRITE_ETC=true ECOSYSTEMS=npm -- --emit=plain
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  ! grep -q '^ignore-scripts' "$g" || { cat "$g"; false; }
+  [[ "$output" == *"Use sudo npm --ignore-scripts"* ]] || { echo "$output"; false; }
+}
+
+@test "pnpm and bun: where npm's block stays, the log says that their lists do not count" {
+  bare_path
+  stub_npm 11.19.1
+  stub_bin pnpm 'echo 10.34.10'
+  stub_bin bun 'echo 1.4.5'
+  run harden PATH="$TEST_BIN:$BARE_PATH" ECOSYSTEMS=npm,pnpm,bun -- --emit=plain
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"pnpm 10.34.10 and Bun 1.4.5 also read npm's ignore-scripts=true"* ]]
+  run harden PATH="$TEST_BIN:$BARE_PATH" ECOSYSTEMS=npm,pnpm PNPM_BUILT_DEPENDENCIES=esbuild -- --emit=plain
+  [[ "$output" == *"pnpm_built_dependencies has no effect here"* ]]
+  # Not with npm 12, nor where the job leaves npm out.
+  run harden PATH="$TEST_BIN:$BARE_PATH" ECOSYSTEMS=pnpm PNPM_BUILT_DEPENDENCIES=esbuild -- --emit=plain
+  [[ "$output" != *"has no effect here"* ]]
+  stub_npm 12.2.3
+  run harden PATH="$TEST_BIN:$BARE_PATH" ECOSYSTEMS=npm,pnpm,bun PNPM_BUILT_DEPENDENCIES=esbuild -- --emit=plain
+  [[ "$output" != *"has no effect here"* && "$output" != *"also read npm's"* ]]
+}
+
+@test "pip and uv: python_source_packages names the only packages built from source" {
+  run harden ECOSYSTEMS=pip,uv PYTHON_SOURCE_PACKAGES=" Psycopg2 ,ruamel.yaml_clib,," -- --emit=plain
+  [ "$status" -eq 0 ]
+  # pip takes the two in the order of the file: the other way round, only-binary
+  # = :all: empties the list.
+  run grep -E '^(only|no)-binary' "$TEST_HOME/.config/pip/pip.conf"
+  [ "$output" = "only-binary = :all:
+no-binary = psycopg2,ruamel-yaml-clib" ] || { echo "$output"; false; }
+  grep -qx 'no-build = true' "$TEST_HOME/.config/uv/uv.toml"
+  grep -qx 'no-binary-package = \["psycopg2", "ruamel-yaml-clib"\]' "$TEST_HOME/.config/uv/uv.toml"
+  # Without the input nothing is excepted.
+  run harden ECOSYSTEMS=pip,uv -- --emit=plain
+  ! grep -rE '^no-binary' "$TEST_HOME/.config/pip/pip.conf" "$TEST_HOME/.config/uv/uv.toml"
+}
+
+@test "pnpm: only packages the project approves by default, and no build allowlist" {
   run harden ECOSYSTEMS=pnpm -- --emit=plain
   [ "$status" -eq 0 ]
-  assert_file_contains "$PNPM_DIR/config.yaml" "ignoreScripts: true"
+  assert_file_contains "$PNPM_DIR/config.yaml" "ignoreScripts: false"
   assert_file_contains "$PNPM_DIR/config.yaml" "minimumReleaseAge: 2880"
   assert_file_lacks "$PNPM_DIR/config.yaml" "onlyBuiltDependencies"
 }
@@ -369,7 +531,7 @@ npm_keys() {
 @test "bun: ignoreScripts is the real key, not the invented lifecycleScripts" {
   run harden ECOSYSTEMS=bun -- --emit=plain
   [ "$status" -eq 0 ]
-  assert_file_contains "$TEST_HOME/.bunfig.toml" "ignoreScripts = true"
+  assert_file_contains "$TEST_HOME/.bunfig.toml" "ignoreScripts = false"
   assert_file_lacks "$TEST_HOME/.bunfig.toml" "lifecycleScripts"
   assert_file_contains "$TEST_HOME/.bunfig.toml" "minimumReleaseAge = 172800"
   assert_file_contains "$TEST_HOME/.bunfig.toml" 'auto = "disable"'

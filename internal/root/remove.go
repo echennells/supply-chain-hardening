@@ -40,19 +40,16 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 	}
 	// Pre-check read-only so `sch remove` on a clean box creates neither
 	// RecordDir nor .lock.
-	_, found, rerr := ReadRecord(e.Resolver, e.Allow)
-	if rerr != nil {
-		detail := rerr.Error()
-		if errors.Is(rerr, ErrDamaged) {
-			detail += DamagedWayOut
-		}
-		return []report.Result{{Index: 1, Op: opRecord, Dest: recPath, Outcome: report.Refused, Detail: detail, Reason: "root's record of what it wrote"}}
-	}
-	if !found {
-		return nil
-	}
-	if e.DryRun && e.lockHeld() {
+	if e.lockHeld() {
 		return []report.Result{{Index: 1, Op: opRecord, Dest: recPath, Outcome: report.Refused, Detail: "another sch root operation is running; nothing was changed", Reason: "root's record of what it wrote"}}
+	}
+	_, found, rerr := ReadRecord(e.Resolver, e.Allow)
+	// A damaged record.json is loadRecord's to judge: the private record may be whole.
+	if rerr != nil && !errors.Is(rerr, ErrDamaged) {
+		return []report.Result{{Index: 1, Op: opRecord, Dest: recPath, Outcome: report.Refused, Detail: rerr.Error(), Reason: "root's record of what it wrote"}}
+	}
+	if rerr == nil && !found {
+		return nil
 	}
 
 	var unlock func()
@@ -78,7 +75,11 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 	// rest are removed as usual.
 	var privProblem privateProblem
 	if recProblem != nil && !errors.As(recProblem, &privProblem) {
-		return []report.Result{{Index: 1, Op: opRecord, Dest: recPath, Outcome: report.Refused, Detail: recProblem.Error(), Reason: "root's record of what it wrote"}}
+		detail := recProblem.Error()
+		if errors.Is(recProblem, ErrDamaged) {
+			detail += DamagedWayOut
+		}
+		return []report.Result{{Index: 1, Op: opRecord, Dest: recPath, Outcome: report.Refused, Detail: detail, Reason: "root's record of what it wrote"}}
 	}
 	if prev.record == nil && prev.private == nil {
 		return nil

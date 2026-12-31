@@ -53,6 +53,8 @@ func TestRead(t *testing.T) {
 		{".mvn/maven.config", "-s.mvn/x.xml", "1 other-settings"},
 		{".mvn/maven.config", "-settings x", "1 other-settings"},
 		{".mvn/jvm.config", "-Xmx1g -Duser.home=./x\n-Djavax.net.ssl.trustStore=x", "1 other-settings\n2 reroute"},
+		{".mvn/jvm.config", "-Daether.connector.https.securityMode=insecure", "1 reroute"},
+		{".mvn/maven.config", "-Dmaven.wagon.http.ssl.insecure=true\n-B", "1 reroute"},
 		{"gradle.properties", "a=1\nsystemProp.https.proxyHost=x\n", "2 reroute"},
 		{"build.gradle", "// repositories { maven { url 'https://no.example' } }\n/* x\n*/ repositories {\n  mavenCentral()\n  maven { url \"https://a.example/m2\" }\n  maven {\n    name = 'it\\'s'\n    url = uri('https://b.example')\n  }\n}\nurl = 'https://no.example'\npublishing {\n  repositories { maven { url = 'https://no.example' } }\n}\n", "5 https://a.example/m2\n8 https://b.example"},
 		{"settings.gradle.kts", "dependencyResolutionManagement {\n  repositories {\n    maven(\"https://a.example\") { content { includeGroup(\"x\") } }\n    maven { url = uri(\"https://b.example\") }\n  }\n}\n", "3 https://a.example\n4 https://b.example"},

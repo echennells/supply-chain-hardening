@@ -303,7 +303,7 @@ func (f flags) planVariables(r *trust.Resolver, ex *plan.Executor, pr probe.Resu
 	wanted := func() ([]render.Variable, error) {
 		settings := render.Defaults()
 		settings.ReleaseAgeHours = f.opts.ReleaseAgeHours
-		settings.Decisions.CargoWait = true
+		settings.Decisions.CargoWait, settings.Decisions.NpmIgnoreExtension = true, true
 		return render.AccountVariables(settings, pr.Facts(nowUTC()))
 	}
 	if f.homeOnly {

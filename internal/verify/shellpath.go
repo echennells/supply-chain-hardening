@@ -508,8 +508,6 @@ func d66Rows(tool string) []string {
 		return bundlerRows
 	case "python3":
 		return []string{"pip source-build blocking", "pip native age gate"}
-	case "deno":
-		return []string{"deno publish-age gate"}
 	case "mvn":
 		return []string{"maven"}
 	case "gradle":

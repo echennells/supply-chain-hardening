@@ -875,7 +875,7 @@ var (
 	// These flags can stand before -s in one word, as in -Bs.
 	mavenShort = lazy(`^-(?:gs|[BCceNoqUVXhv]*s)`)
 	javaHome   = lazy(`(?m)(?:-D|^[ \t]*systemProp\.)(?:user\.home|maven\.(?:home|conf|(?:user|global|installation|project)\.(?:conf|settings)))[ \t]*[=:]`)
-	javaProxy  = lazy(`(?m)(?:-D|^[ \t]*systemProp\.)(?:https?\.proxyHost|socksProxyHost|javax\.net\.ssl\.trustStore)[ \t]*[=:]`)
+	javaProxy  = lazy(`(?m)(?:-D|^[ \t]*systemProp\.)(?:https?\.proxyHost|socksProxyHost|javax\.net\.ssl\.trustStore|aether\.connector\.https\.securityMode|maven\.wagon\.http\.ssl\.(?:insecure|allowall))[ \t]*[=:]`)
 	javaSign   = lazy(`\\u+[0-9A-Fa-f]{4}`)
 )
 
