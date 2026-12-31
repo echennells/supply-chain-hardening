@@ -941,76 +941,126 @@ scv_pnpm_get() { # <kebab-case key> -> the value pnpm reports from its files
 # two are read as far as people write them, and anything else there that has to do with
 # packageManager is an error. Keep equal to the one in action/harden.sh (tests/ci/18-release.bats).
 SCV_PNPM_MANIFEST_PY='import json, re, sys
-QUOTED = r"\x22(?:\\.|[^\x22\\])*\x22"
-def braces(t):  # JSON5, or {..} in YAML, made into JSON
-    def part(m):
-        s = m.group(0)
-        if s[0] in "#/":
-            return " "
-        if s[0] == "\x22" or s in ("true", "false", "null"):
-            return s
-        return json.dumps(s[1:-1] if s[0] == "\x27" else s)
-    word = r"[\w@^~<>=.*+$-](?:[\w@^~<>=.*+$| -]*[\w@^~<>=.*+$-])?"
-    t = re.sub(QUOTED + r"|\x27[^\x27\\\n]*\x27|//.*|/\*(?s:.*?)\*/|(?<!\S)#.*|" + word, part, t)
-    return json.loads(re.sub(QUOTED + r"|,\s*[}\]]", lambda m: m.group(0).lstrip(","), t))
+STR = r"\x22(?:[^\x22\\\x00-\x1f]|\\[\x22\\/bfnrt]|\\u[0-9a-fA-F]{4})*\x22"
+JSON5 = re.compile(r"[ \t\n\r]+|//[^\n\r\u2028\u2029]*|/\*(?s:.*?)\*/|" + STR + r"|\x27(?:[^\x27\\\x00-\x1f]|\\\x27)*\x27|[{}\[\]:,]|[A-Za-z_$][\w$]*|[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?")
+FLOW = re.compile(r"[ \n\r]+|\x22[^\x22\\\n\r]*\x22|\x27[^\x27\n\r]*\x27(?!\x27)|[{}\[\]:,]|[\w@^~<=.*+$/][^{}\[\],:\x22\x27#&\n\r]*")
+KEY = re.compile(r"(?:\x22([^\x22\\]*)\x22|\x27([^\x27]*)\x27|([\w$./~^+(][^\s\x22\x27:#]*(?::[^\s\x22\x27:#]+)*)) *:(?: +(.*))?$")
+def tokens(t, kind):  # JSON5, or {..} and [..] of YAML, as Python data
+    out, at = [], 0
+    while at < len(t):
+        m = kind.match(t, at)
+        if not m:
+            raise ValueError
+        s, at = m.group(0), m.end()
+        if s[0] in " \t\n\r" or s[:2] in ("//", "/*"):
+            continue
+        if s in "}]" and out and out[-1] == ",":
+            out.pop()
+        if s[0] == "\x27" or kind is FLOW and s[0] == "\x22":
+            s = json.dumps(s[1:-1] if kind is FLOW else s[1:-1].replace("\\\x27", "\x27"))
+        elif s[0] == "\x22" or s in "{}[]:," or kind is JSON5 and s in ("true", "false", "null"):
+            pass
+        elif kind is JSON5 and (s[0].isdigit() or s[0] in "+-."):
+            s = "0"
+        else:
+            s = json.dumps(s.strip())
+        out.append(s)
+    return json.loads(" ".join(out))
+def scalar(v):  # what stands behind a key or a dash, on this line alone
+    if v[:1] in ("\x22", "\x27"):
+        m = re.match(r"(?:\x22([^\x22\\]*)\x22|\x27([^\x27]*)\x27)(?: *| +#.*)$", v)
+        if not m:
+            raise ValueError
+        return m.group(1) or m.group(2) or ""
+    v = re.split(r"(?:^|(?<= ))#", v, maxsplit=1)[0].rstrip(" ")
+    if v[:1] in ("{", "["):
+        return tokens(v, FLOW)
+    if v and v[0] in "&*!|>%@`,]}#" or re.search(r":(?: |$)", v) or re.match(r"[-?:](?: |$)", v):
+        raise ValueError
+    return v
+def yaml(t):
+    if "\t" in t:
+        raise ValueError
+    if t.lstrip(" \r\n")[:1] in ("{", "["):
+        return tokens(t, FLOW)
+    d = {}
+    at = [[-1, d, None, ""]]  # the open mappings: column of the key, content, column of its keys, name
+    text = flat = dash = None  # deeper lines: of a text; not allowed; part of a list
+    first = True
+    for line in re.split(r"\r\n|\n|\r", t):
+        s = line.strip(" ")
+        n = len(line) - len(line.lstrip(" "))
+        if not s or text is not None and n > text:
+            continue
+        text = None
+        if s[0] == "#" or first and s == "---":
+            continue
+        first = False
+        if flat is not None and n > flat or s in ("---", "..."):
+            raise ValueError
+        flat = None
+        start = n
+        while s == "-" or s[:2] == "- ":
+            if dash is None or n < dash:
+                while at[-1][0] > n:
+                    at.pop()
+                if at[-1][2] is not None or at[-1][3] in ("", "packageManager"):
+                    raise ValueError
+                dash = n
+            n += len(s) - len(s[1:].lstrip(" "))
+            s = s[1:].lstrip(" ")
+        if dash is not None and n <= dash:
+            dash = None
+        if not s:
+            continue
+        m = KEY.match(s)
+        if m and "<<" not in m.groups():
+            key, v = next(k for k in m.groups()[:3] if k is not None), m.group(4) or ""
+        elif start < n:
+            key, v = None, s
+        else:
+            raise ValueError
+        if re.match(r"[|>](?:[-+]?[1-9]?|[1-9][-+])(?: *| +#.*)$", v):
+            text, v = n if key is not None else start, "?"
+        else:
+            v = scalar(v)
+            if v != "" or key is None:
+                flat = n
+        if dash is not None:
+            continue
+        while at[-1][0] >= n:
+            at.pop()
+        if at[-1][2] not in (None, n):
+            raise ValueError
+        at[-1][2] = n
+        at[-1][1][key] = v if v != "" else {}
+        if v == "":
+            at.append([n, at[-1][1][key], None, key])
+    return d
 def manifest(name):  # a package.json, .json5 or .yaml. ValueError: not read exactly
     with open(name, encoding="utf-8-sig", errors="replace") as f:
         t = f.read()
-    if name.endswith(".json"):
-        d = json.loads(t)
-        return d if isinstance(d, dict) else {}
-    if name.endswith("5") or t.lstrip()[:1] == "{":
-        try:
-            return dict(braces(t))
-        except (TypeError, ValueError):
-            if "packageManager" in t:
-                raise ValueError
-            return {}
-    d = {}
-    at, below = [(-1, d)], None  # below: deeper lines belong to a value
-    for line in t.split("\n"):
-        s = line.strip()
-        n = len(line) - len(line.lstrip(" "))
-        if not s or s[0] == "#":
-            continue
-        m = None
-        if below is None or n <= below:
-            below = None
-            m = re.match(r"([\x22\x27]?)([\w$][^\s\x22\x27:#]*)\1:(?:\s+(.*))?$", s)
-        v = "?"
-        if m:
-            v = re.sub(r"^#.*|\s+#[^\x22\x27]*$", "", m.group(3) or "")
-            if v[:1] in ("{", "["):
-                try:
-                    v = braces(v)
-                except ValueError:
-                    v = "?"
-            elif v[:1] in ("\x22", "\x27"):
-                v = v[1:-1] if len(v) > 1 and v[-1] == v[0] and "\\" not in v and v[0] not in v[1:-1] else "?"
-            elif v[:1] in tuple("&*!|>%@`"):
-                v = "?"
-        if v == "?" and "packageManager" in s:
+    try:
+        if name.endswith(".json"):
+            d = json.loads(t, parse_int=float)
+        else:
+            d = yaml(t) if name.endswith(".yaml") else tokens(t, JSON5)
+    except (ValueError, RecursionError):
+        if re.search(r"packageManager|neverBuilt|\\", t):
             raise ValueError
-        if m:
-            while at[-1][0] >= n:
-                at.pop()
-            at[-1][1][m.group(2)] = v or {}
-            if v:
-                below = n
-            else:
-                at.append((n, at[-1][1][m.group(2)]))
-        elif s[0] == "-" and below is None:
-            below = n
-    return d
+        d = {}
+    return d if isinstance(d, dict) else {}
 def pnpms(d):  # what packageManager and devEngines say about pnpm, each a version or None
     v, e = d.get("packageManager"), d.get("devEngines")
     e = e.get("packageManager") if isinstance(e, dict) else None
-    if v == {} or e == {}:
-        raise ValueError
-    own = re.match(r"pnpm@(\d+\.\d+\.\d+)", v) if isinstance(v, str) else None
+    own = re.match(r"pnpm@[\s=v]*(\d+\.\d+\.\d+)", v) if isinstance(v, str) else None
     dev = None
+    if v == "?":
+        raise ValueError
     for p in e if isinstance(e, list) else [e]:
-        if dev is None and isinstance(p, dict) and p.get("name") == "pnpm" and p.get("onFail") not in ("warn", "ignore"):
+        if dev is None and isinstance(p, dict) and p.get("name") in ("pnpm", "?") and p.get("onFail") not in ("warn", "ignore"):
+            if "?" in (p["name"], p.get("version")):
+                raise ValueError
             dev = re.search(r"\d+(\.\d+)?(\.\d+)?", str(p.get("version")))
     return own and own.group(1), dev and dev.group(0) + ".0" * (2 - dev.group(0).count("."))
 '
@@ -1049,9 +1099,14 @@ try:
     if isinstance(n, dict) and n.get("neverBuiltDependencies") is not None:
         print("never")
 except (ValueError, RecursionError):
-    if not name.endswith(".json"):
-        print("names\t?")
-' "$f" "$major" 2>/dev/null) || v=""
+    print("names\t?")
+' "$f" "$major" 2>/dev/null) || v=failed
+    else
+      v=failed
+    fi
+    # Without a python3 that works, the text has to do.
+    if [ "$v" != failed ]; then
+      :
     elif [ "$f" = "$at/package.json" ]; then
       v=$(scv_cfg_text "$f" | sed -n 's/.*packageManager["'"'"']*[[:space:]]*:[[:space:]]*["'"'"']*pnpm@\([0-9]*\.[0-9]*\.[0-9]*\).*/names	\1/p; s/.*neverBuiltDependencies["'"'"']*[[:space:]]*:.*/never/p')
     else
@@ -1132,7 +1187,11 @@ else
     pnpv=$(printf '%s' "$pnproj" | cut -f2); pnpf=$(printf '%s' "$pnproj" | cut -f3)
     pnnamed=""
     case "$pnproj" in
-      names*) pnnamed=$pnpv; if scv_pnpm_old_blocked "$pnv" "$pns"; then pnproj=""; else pns=named; fi ;;
+      names*)
+        pnnamed=$pnpv
+        if scv_pnpm_old_blocked "$pnv" "$pns"; then pnproj=""
+        elif [ "$pnpv" = "?" ] && ! scv_ver_ge "$pnv" 10.26; then pnproj=""; pnnamed=""
+        else pns=named; fi ;;
       all*)
         # The pnpm that runs is the named one, and 10 and 11 read different files. What the
         # one here reports then says nothing about the other.
@@ -2023,6 +2082,31 @@ bun_wrapper_dispatch() { # $1 = bun|bunx, rest = the argv to test
   rm -rf "$tmp"
 }
 
+# scv_bun_itself: "always" or "without node_modules", and the bunfig.toml of a project here
+# whose scripts start the real bun. With [run] bun = true, bun puts itself first on their
+# PATH, as bun and as node, so the wrapper is not in between (MEASURED on 1.1.20 to
+# 1.5.0). It then fetches what is missing where there is no node_modules, and with
+# [install] auto = "force", "fallback" or true everywhere. Read as text, in any table.
+scv_bun_itself() {
+  local d=$PWD t key="^([^#]*[{,.[:space:]])?[\"']?KEY[\"']?[[:space:]]*=[[:space:]]*"
+  while :; do
+    if [ -f "$d/bunfig.toml" ]; then
+      t=$(scv_cfg_text "$d/bunfig.toml")
+      if printf '%s\n' "$t" | grep -qE "${key/KEY/bun}true"; then
+        if printf '%s\n' "$t" | grep -qE "${key/KEY/auto}([\"']disable[\"']|false)"; then return 0; fi
+        if printf '%s\n' "$t" | grep -qE "${key/KEY/auto}([\"'](fallback|force)[\"']|true)"; then
+          printf 'always\t%s\n' "$d/bunfig.toml"
+        else
+          printf 'without\t%s\n' "$d/bunfig.toml"
+        fi
+        return 0
+      fi
+    fi
+    [ -n "$d" ] || return 0
+    d=${d%/*}
+  done
+}
+
 if have bun && bun_requested; then
   bver=$(scv_at_root bun --version 2>/dev/null | head -1 | tr -d '\r')
   bpath=$(scv_our_wrapper bun 2>/dev/null) || bpath=$(command -v bun 2>/dev/null)
@@ -2055,10 +2139,15 @@ if have bun && bun_requested; then
       row GAP FUNCTIONAL "bun runtime auto-install blocked" "the wrapper at $bpath does not put --no-install FIRST for \`bun run app.js\` (observed argv began '$(printf '%s\n' "$brun" | head -1)'); bun consumes the flag only before the runtime target, so runtime auto-install is live"
     elif printf '%s\n' "$binst" | grep -qx -- '--no-install'; then
       row GAP FUNCTIONAL "bun runtime auto-install blocked" "the wrapper at $bpath injects --no-install into \`bun install\` as well — that is the bunx wrapper sitting at bun's path; package management is broken"
-    elif [ "$(printf '%s\n' "$brun" | sed -n 2p)" != "-c" ]; then
-      row GAP FUNCTIONAL "bun runtime auto-install blocked" "the wrapper at $bpath does not put -c behind --no-install for \`bun run app.js\`; a project whose bunfig.toml sets auto under [install] then gets the downloads back. Run the hardening again"
+    elif [ "$(printf '%s\n' "$brun" | sed -n 2p)" != "-c=" ]; then
+      row GAP FUNCTIONAL "bun runtime auto-install blocked" "the wrapper at $bpath does not put -c= behind --no-install for \`bun run app.js\`; a project whose bunfig.toml sets auto under [install] then gets the downloads back. Run the hardening again"
+    elif bself=$(scv_bun_itself) && [ -n "$bself" ]; then
+      case "$bself" in
+        always*) row GAP PRESENT "bun runtime auto-install blocked" "${bself#*	} sets bun = true under [run], so a bun or node in a script of this project goes past the wrapper, and with auto under [install] it fetches missing packages and runs them" ;;
+        *) row WEAK PRESENT "bun runtime auto-install blocked" "${bself#*	} sets bun = true under [run], so a bun or node in a script of this project goes past the wrapper, and fetches missing packages where there is no node_modules" ;;
+      esac
     else
-      row OK  FUNCTIONAL "bun runtime auto-install blocked" "the deployed wrapper hands real bun \`--no-install -c run app.js\` and leaves \`bun install\` untouched (observed argv); bun $bver's own --help still lists --no-install — help-text evidence, since bun accepts unknown flags SILENTLY (MEASURED: \`bun --no-such-flag -e 'console.log(1)'\` printed 1, rc 0), so acceptance alone would prove nothing"
+      row OK  FUNCTIONAL "bun runtime auto-install blocked" "the deployed wrapper hands real bun \`--no-install -c= run app.js\` and leaves \`bun install\` untouched (observed argv); bun $bver's own --help still lists --no-install — help-text evidence, since bun accepts unknown flags SILENTLY (MEASURED: \`bun --no-such-flag -e 'console.log(1)'\` printed 1, rc 0), so acceptance alone would prove nothing"
     fi
   fi
 else

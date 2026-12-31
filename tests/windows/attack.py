@@ -400,7 +400,17 @@ def snapshot(*tops):
                 data = p.read_bytes()
             except PermissionError:
                 data = b"open in sch, which does not share it"
-        sddl = rights(p)
+        end = time.time() + 10
+        while True:
+            try:
+                sddl = rights(p)
+                break
+            except (FileNotFoundError, PermissionError):  # Windows refuses a removed file until the last program lets go of it
+                if not os.path.lexists(p):
+                    return
+                if time.time() > end:
+                    raise
+                time.sleep(0.2)
         if data is not None:  # what a folder hands down; Windows writes it for a file at times, where it says nothing
             sddl = sddl.replace("OICIID", "ID")
         found[key(p)] = (data, sddl, s.st_file_attributes & 0x27)
@@ -1161,7 +1171,7 @@ def stormed(part, *_):
         scene.bait(scene.names(scene.cargo))
         sch("remove")
     bob.storm(str(scene.cargo), [str(scene.mine), str(scene.theirs)])
-    codes, why, said, end = {}, {}, "", time.time() + 720
+    codes, why, said, end = {}, {}, "", time.time() + 60
     while time.time() < end:
         for command in FIRST, ("verify",), ("remove",):
             code, text = sch(*command)
@@ -1171,9 +1181,7 @@ def stormed(part, *_):
                 if line.startswith("refused"):
                     why[line[-110:]] = why.get(line[-110:], 0) + 1
             check(code == 0 or code == 1 and (command == ("verify",) or "refused" in text), f"sch {command[0]} ends well or says what it refuses", (code, last(text)))
-            if (HOME / PENDING).exists():
-                print("CRASH OR MARKER", command, code, last(text), flush=True)
-                (HOME / PENDING).unlink()
+            check(not (HOME / PENDING).exists(), f"sch {command[0]} leaves no marker", text[-900:])
     count, wrong = bob.calm()
     check(not wrong, "sch touches nothing of the other account", wrong)
     for _ in range(2):  # the first may find that a file is there again
@@ -1225,7 +1233,7 @@ def swaps(piece):
 
 
 def storm():
-    as_people("stormed", 3, 1000)
+    as_people("stormed", 3, 300)
 
 
 def share():

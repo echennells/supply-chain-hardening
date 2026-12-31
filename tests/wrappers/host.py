@@ -61,6 +61,8 @@ exec cargo build "$@"
     assert not log.exists()
     run(sch, "apply", *agent, "--wrappers=false", path=inactive)
     assert not wrappers.exists()
+    run(sch, "apply", "--home-only", path=inactive)  # does not forget that the wrappers were declined
+    assert json.loads(record.read_text())["intent"]["wrappers_declined"]
     empty = base / "empty"
     empty.mkdir(mode=0o700)
     assert "no eligible tools" in run(sch, "apply", *agent, path=str(empty))
@@ -79,7 +81,7 @@ exec cargo build "$@"
         assert log.read_text().splitlines() == [active, "cargo", "build", "--locked", "a b", "$(echo nope)", ""], log.read_text()
     log.write_text("")
     run(sch, "exec", "--", "bun", "run", "app", path=inactive, expect=(17,))
-    assert log.read_text().splitlines() == ["bun", "--no-install", "-c", "run", "app"]
+    assert log.read_text().splitlines() == ["bun", "--no-install", "-c=", "run", "app"]
     log.write_text("")
     run(sch, "exec", "--", tools / "cargo", "build", path=inactive, expect=(126,))
     run(sch, "exec", "--", "./demo-agent", path=inactive, expect=(126,))
@@ -123,7 +125,7 @@ exec "$@"
     assert json.loads((wrappers / ".policy.json").read_text())["intel"] == "sfw"
 
     for cmd, expected in [
-        (["bun", "run", "a b", "$(echo nope)", ""], ["bun", "--no-install", "-c", "run", "a b", "$(echo nope)", ""]),
+        (["bun", "run", "a b", "$(echo nope)", ""], ["bun", "--no-install", "-c=", "run", "a b", "$(echo nope)", ""]),
         (["bunx", "demo"], ["bunx", "--no-install", "demo"]),
         (["deno", "x", "tool"], ["deno", "x", "--ignore-scripts", "--minimum-dependency-age=P3D", "tool"]),
         (["composer", "install"], ["composer", "--no-plugins", "--no-scripts", "install"]),

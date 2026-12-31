@@ -146,7 +146,7 @@ func (c *runCtx) pnpmAsked(host policy.Version) (text, file string, err error) {
 	}
 	if !strings.HasSuffix(near, ".json") {
 		body, err := sources.AsJSON(near, data)
-		if err != nil && strings.Contains(string(data), "packageManager") {
+		if err != nil && (strings.Contains(string(data), "packageManager") || strings.Contains(string(data), `\`)) {
 			return "", near, probe.ErrNotRead
 		}
 		data = body
@@ -164,9 +164,12 @@ func (c *runCtx) pnpmAsked(host policy.Version) (text, file string, err error) {
 			}
 		}
 		for _, e := range all {
-			if version, _ := e["version"].(string); e["name"] == "pnpm" && version != "" {
+			if version, _ := e["version"].(string); (e["name"] == "pnpm" || e["name"] == "?") && version != "" {
 				if fail, _ := e["onFail"].(string); fail == "warn" || fail == "ignore" {
 					return "", "", nil
+				}
+				if e["name"] == "?" || version == "?" {
+					return "", near, probe.ErrNotRead
 				}
 				return version, near, nil
 			}

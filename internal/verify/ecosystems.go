@@ -881,11 +881,56 @@ func (c *runCtx) checkBun() {
 	}
 }
 
+// bunItself says that the scripts of a project here start the real Bun, "" for no
+// such project. With [run] bun in its bunfig.toml, Bun puts itself first on their
+// PATH, as bun and as node, so the wrapper is not in between (MEASURED, 1.1.20 to
+// 1.5.0). It then fetches what is missing where there is no node_modules, and with
+// [install] auto = "force", "fallback" or true everywhere (from 1.2.23).
+func (c *runCtx) bunItself() (why string, always bool) {
+	if c.projects == nil || !strings.HasPrefix(c.projects.SearchFrom, "/") {
+		return "", false
+	}
+	dir := filepath.Clean(c.projects.SearchFrom)
+	for range 64 {
+		file := filepath.Join(dir, "bunfig.toml")
+		data, err := probe.Content(c.opts.Resolver, file, maxProjectFile)
+		if err != nil {
+			return "sch could not read " + trust.Quote(file) + ", which can make the scripts of this project start Bun past the wrapper", false
+		}
+		run, install := readTableSettings(string(data), true, "run"), readTableSettings(string(data), true, "install")
+		if (run == nil || install == nil) && len(data) > 0 {
+			return "sch does not follow " + trust.Quote(file) + ", which can make the scripts of this project start Bun past the wrapper", false
+		}
+		if strings.Trim(run["run.bun"], `"'`) == "true" {
+			auto := strings.Trim(install["install.auto"], `"'`)
+			if auto == "disable" || auto == "false" {
+				return "", false
+			}
+			why := trust.Quote(file) + " sets bun = true under [run], so a bun or node in a script of this project goes past the wrapper"
+			if auto != "" && auto != "auto" {
+				return why + ", and with auto = " + trust.Quote(auto) + " under [install] it fetches missing packages and runs them", true
+			}
+			return why + ", and fetches missing packages where there is no node_modules", false
+		}
+		if dir == "/" {
+			break
+		}
+		dir = filepath.Dir(dir)
+	}
+	return "", false
+}
+
 // Runtime imports and bunx need their own checks even with an install age gate.
 func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 	bunxVirt, _, hasBunx := c.findTool("bunx")
 	advice := c.useWrappers()
-	if hasBun && c.wrapped["bun"] {
+	if itself, always := c.bunItself(); hasBun && c.wrapped["bun"] && itself != "" {
+		status := StatusWEAK
+		if always {
+			status = StatusGAP
+		}
+		c.report.add(status, EvidencePresent, "bun runtime auto-install blocked", itself, rowMeta{class: ClassConfig})
+	} else if hasBun && c.wrapped["bun"] {
 		c.report.add(StatusOK, EvidenceStatic, "bun runtime auto-install blocked", "recorded bun wrapper injects --no-install on PATH; direct invocations and cached packages remain outside this check", rowMeta{})
 	} else if hasBun {
 		c.report.add(StatusGAP, EvidencePresent, "bun runtime auto-install blocked",

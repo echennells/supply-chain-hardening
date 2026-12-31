@@ -40,13 +40,13 @@ setup() {
   # Without -c a project's bunfig.toml switches the flag off for "bun run".
   run "$TEST_BIN/bun" run myscript.ts
   [ "$status" -eq 0 ]
-  [[ "$output" == *"--no-install -c run myscript.ts"* ]]
+  [[ "$output" == *"--no-install -c= run myscript.ts"* ]]
   run "$TEST_BIN/bun" --silent run "my script.ts" -c=x
-  [[ "$output" == *"--no-install -c --silent run my script.ts -c=x"* ]]
+  [[ "$output" == *"--no-install -c= --silent run my script.ts -c=x"* ]]
   run "$TEST_BIN/bun" --version run myscript.ts
-  [[ "$output" == *"--no-install -c --version run myscript.ts"* ]]
+  [[ "$output" == *"--no-install -c= --version run myscript.ts"* ]]
   run "$TEST_BIN/bun" myscript.ts
-  [[ "$output" == *"--no-install myscript.ts"* ]]
+  [[ "$output" == *"--no-install -c= myscript.ts"* ]]
 }
 
 @test "bun: package-management subcommands are NOT given --no-install" {
@@ -65,7 +65,7 @@ setup() {
   stub_bin bun
   harden ECOSYSTEMS=bun -- --emit=plain >/dev/null
   run "$TEST_BIN/bun" --version x cowsay hi
-  [[ "$output" == *"--no-install --version x cowsay hi"* ]]
+  [[ "$output" == *"--no-install -c= --version x cowsay hi"* ]]
   run "$TEST_BIN/bun" --version
   [[ "$output" != *"--no-install"* ]]
 }
@@ -249,7 +249,7 @@ FIXTURE
   harden ECOSYSTEMS=bun -- --emit=plain >/dev/null
 
   run "$TEST_BIN/bun" run script.ts
-  [[ "$output" == *"--no-install -c run script.ts"* ]]
+  [[ "$output" == *"--no-install -c= run script.ts"* ]]
   run "$TEST_BIN/bunx" cowsay
   [[ "$output" == *"--no-install cowsay"* ]]
 }

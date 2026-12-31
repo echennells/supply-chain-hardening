@@ -20,11 +20,13 @@ func TestArguments(t *testing.T) {
 		name, in, want string
 		sfw            bool
 	}{
-		{"bun", "run file.ts", "--no-install -c run file.ts", false},
-		{"bun", "--silent run file.ts -c=x", "--no-install -c --silent run file.ts -c=x", false},
-		{"bun", "file.ts", "--no-install file.ts", false},
-		{"bun", "--cwd install run x", "--no-install -c --cwd install run x", false},
-		{"bun", "-- install", "--no-install -- install", false},
+		{"bun", "run file.ts", "--no-install -c= run file.ts", false},
+		{"bun", "--silent run file.ts -c=x", "--no-install -c= --silent run file.ts -c=x", false},
+		{"bun", "file.ts", "--no-install -c= file.ts", false},
+		{"bun", "--cwd install run x", "--no-install -c= --cwd install run x", false},
+		{"bun", ".", "--no-install -c= .", false},
+		{"bun", "--port 3000 run x", "--no-install -c= --port 3000 run x", false},
+		{"bun", "-- install", "--no-install -c= -- install", false},
 		{"bun", "--cwd . add foo", "--cwd . add foo", false},
 		{"bun", "x foo", "x --no-install foo", false},
 		{"bunx", "foo -- rm", "--no-install foo -- rm", false},

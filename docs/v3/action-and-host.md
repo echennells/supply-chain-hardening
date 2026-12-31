@@ -88,6 +88,7 @@ protections. So look for these lines when you review a change that somebody sent
 | `pnpm-workspace.yaml`, `package.json` | `allowBuilds`, `onlyBuiltDependencies` | pnpm runs the install scripts of the packages in it. | no |
 | `package.json` | `packageManager`, `devEngines` | pnpm starts the version that is named there, also an old one. | an old one that nothing blocks |
 | `package.json` | `trustedDependencies` | Bun runs the install scripts of the packages in it. | no |
+| `bunfig.toml` | `bun = true` under `[run]` | The scripts of the project start Bun itself, past the wrapper. It fetches missing packages where there is no `node_modules`, and with `auto = "force"`, `"fallback"` or `true` under `[install]` everywhere (Bun 1.1.20 to 1.5.0). `--bun` in a script does the same. | yes, but not `--bun` |
 | `pnpm-workspace.yaml` | `minimumReleaseAge` | pnpm waits for a shorter time, or not at all. | yes |
 | `requirements.txt` | `--no-binary :all:`, `--no-binary NAME` | pip and uv build packages from source, which runs their `setup.py`. | no |
 
