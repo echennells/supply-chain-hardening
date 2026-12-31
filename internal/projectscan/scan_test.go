@@ -72,6 +72,8 @@ func TestIgnoreEvidence(t *testing.T) {
 		markers int
 	}{
 		{"# .env\n.env.example\n!.env\n", 0, 0},
+		{".env\n!/.env\n", 0, 0},
+		{"!.env\n.env\n", envFile, 0},
 		{"/.env\r\n.env.production\n", envFile | envProduction, 0},
 		{".env.*\n", envVariants | envProduction | envLocal, 0},
 		{"config.bat\n/config.bat\n", 0, 1},

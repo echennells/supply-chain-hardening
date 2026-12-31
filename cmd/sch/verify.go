@@ -68,7 +68,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "sch verify: --extended requires --project")
 		return 2
 	}
-	if project && (unix.Geteuid() == 0 || homeOnly) {
+	if project && (!projectscan.UserAllowed() || homeOnly) {
 		fmt.Fprintln(stderr, "sch verify --project: run as an ordinary account without --home-only")
 		return 2
 	}

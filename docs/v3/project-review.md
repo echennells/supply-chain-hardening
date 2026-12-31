@@ -57,10 +57,21 @@ return 1. Incomplete takes priority. Look for `complete`, `files_examined`,
 `branch_tips_examined` and `findings` in JSON. A zero file count means
 nothing matched the selected filenames.
 
+Candidate filename matching ignores case on every platform, including in
+Git trees. Paths in the report and package directories keep their original
+spelling. Structured settings use exact JSON key names. An uppercase alias
+cannot replace a recognized field. Duplicate keys in a parsed object can
+make the check incomplete.
+
+A link, junction or submodule at a selected path or recognized automation
+directory makes the scan incomplete. Other skipped links and submodules
+are counted in `skipped_links`, with up to eight `link_examples` in JSON.
+Inspect these separately. A complete scan only covers the selected scope.
+
 ## Inspect old branches before merging
 
 From the root of a known local clone with **trusted Git metadata** and a
-trusted, patched system Git, run the following.
+trusted, patched system Git (2.32 or newer), run the following.
 
 ```sh
 sch scan --all-branches --json
@@ -73,7 +84,10 @@ For an unfamiliar directory received with its own `.git`, use the file scan
 only. The optional branch mode uses the system `/usr/bin/git` with a restricted
 environment and reads trees and raw blobs. It never checks out a branch,
 refreshes refs, fetches missing objects or asks for credentials. Findings name
-the ref and commit. Multiple refs pointing at one commit are counted separately.
+the ref and commit. Multiple refs pointing at one commit retain their own
+tips and findings. Their files count once in the overall total and once in
+each tip summary. Unlike installed dependencies on disk, files committed
+under `node_modules` are eligible for the same checks as other tracked files.
 
 Coverage depends on which refs are present locally. Compare them with the remote
 inventory separately. Deleted refs, earlier commits, tags, submodule contents
@@ -100,12 +114,14 @@ does not prompt, read an interactive terminal, use Git credential helpers,
 or accept credentials in the URL. Use a local clone when authentication
 requires SSH, SSO, a private network, a proxy or a custom port.
 
-Only `--remote` enables the network. It requires Git 2.31 or newer with
+Only `--remote` enables the network. It requires Git 2.32 or newer with
 [smart HTTP](https://git-scm.com/docs/gitprotocol-http) and shallow clone
 support. It does not call a hosting API, follow redirects, use a proxy or
 send project files to the server. Use a public DNS hostname with a simple
 repository path and no query, fragments or port. The client rejects local
-and private destination addresses. Use independently trusted DNS and TLS
+and private destination addresses, special-use ranges and IPv6 translation
+networks. This can exclude legitimate translation-only networks. Local
+routing can still redirect a public address. Use independently trusted DNS and TLS
 settings. Do not expose the CLI as a service for arbitrary submitted URLs.
 
 The system Git makes a shallow [bare clone](https://git-scm.com/docs/git-clone)
@@ -114,6 +130,8 @@ accepts Git discovery and read requests with a per-run session header.
 The parent process supplies optional authentication only to the selected
 upstream HTTPS endpoint. It limits the total upstream response bodies to
 64 MiB, each request body to 2 MiB and the number of requests to 16.
+The relay passes bounded gzip negotiations to the selected server without
+expanding them. Disk limits and HTTP request limits are separate.
 The 60-second remote budget includes transfer and inspection. These limits
 do not bound the expanded size of Git objects or all temporary disk usage.
 Use a disposable environment and filesystem quota for unfamiliar projects.
@@ -143,9 +161,11 @@ Only local `scan` takes this option. It compares matching paths in the working
 tree and each requested branch tip with the same reference. Other rules
 still report pre-existing indicators. The reference is recorded in
 `baseline`. An unavailable commit makes the scan incomplete.
+An unrelated unreadable file in the current tree does not erase confirmed
+hook and source changes. Inferring a deletion requires complete coverage.
 
 The comparison recognizes simple `.env`, `.env.local`, `.env.production`,
-`.env.*` and `.env*` patterns in each `.gitignore`. It does not read secret
+`.env.*` and `.env*` patterns and their simple negations in each `.gitignore`. It does not read secret
 files or implement all [Git ignore semantics](https://git-scm.com/docs/gitignore).
 Check other patterns, negations and files already tracked. A removed rule
 alone cannot show that a secret was committed.
@@ -164,6 +184,8 @@ when you request `--strict`.
 
 | Signals | What to review |
 |---|---|
+| `policy-override` | A literal setting in `.npmrc`, `.yarnrc.yml`, `pnpm-workspace.yaml` or `bunfig.toml` may enable install scripts or disable a release-age delay. Check the actual tool version and setting precedence. These findings do not change host scores. |
+| `project-plugin`, `agent-command` | Yarn plugin declarations or project-selected agent commands. Review the sources before using the tool. |
 | `agent-hooks`, `workspace-server` | Project Claude settings and local MCP commands in selected VS Code, Cursor or project files. Inspect the triggers and arguments before enabling them. |
 | `container-host-init` | A [development container initialization command](https://containers.dev/implementors/json_reference/) can run on the host. |
 | `download-pipeline`, `network-and-process` | Selected build or startup files contain a download piped to an interpreter or network and process markers within four lines. These matches can include legitimate tooling and strings. They do not establish data flow. |
@@ -197,9 +219,17 @@ sch exec --project --extended --strict -- npm run build
   also refuses review items. An empty selection prints a notice and leaves
   launch permitted. A successful launch passes through the child status.
   Choose an installed executable by name or clean absolute path. The
-  launcher refuses relative and project-local tools and filters untrusted
+  launcher checks the selected executable and its script interpreters. It
+  refuses ambiguous chains, shared writable tool directories outside its
+  private group policy, and executable paths on mounts refused by the
+  executable trust check. This can include shared Homebrew or container
+  installations. A tool visible to host verification may therefore be
+  refused here. The launcher refuses relative and project-local tools and filters untrusted
   and project directories out of the child PATH. It does not install
   wrappers, evaluate a shell command or rewrite a user's files.
+* Linux launches native commands through the checked file descriptor.
+  Scripts and macOS launches use the resolved path. Concurrent changes to
+  that path, interpreters or project files remain possible.
 * Direct package manager calls are unchanged. A child can read files outside
   the scanned tree or after they change. It inherits the rest of your
   environment, including secrets. Use process isolation when an
@@ -212,13 +242,13 @@ sch exec --project --extended --strict -- npm run build
 
 | Rule | Meaning | Next step |
 |---|---|---|
-| `npm-init` | A string script in `package.json` directly invokes `node init` in a recognized command position. Review by itself, high with a sibling named `init`. | Inspect the script and its entry point, including the commit that introduced them. |
+| `npm-init` | A string script in `package.json` directly invokes `node init` in a recognized command position. Review by itself, high with a sibling named `init` or a recognized entry under `init/`. | Inspect the script and its entry point, including the commit that introduced them. |
 | `padded-config` | A wide horizontal gap precedes nonblank text in a selected build config. High. | View the entire line with whitespace visible and compare to a known good revision. |
 | `padded-helper` | A wide gap precedes text in an extensionless `init` or selected helper under `.vscode`. Review. | Check the full line and callers. |
 | `editor-delegate` | A helper directly under `.vscode` invokes an extensionless file there via a recognized runtime. Review. | Follow the chain from the task to the final file. |
-| `script-font` | A TTF, OTF, WOFF or WOFF2 file starts with script-like text without a recognized font signature. Review. | Check the source of the asset and how it is loaded. |
+| `script-font` | A TTF, OTF, WOFF or WOFF2 file starts with script-like text instead of a binary font header. Review. | Check the source of the asset and how it is loaded. |
 | `ignore-markers` | At least two reported repository automation filenames appear as ignore entries. Review. | Inspect the change and push activity. |
-| `env-ignore-removed` | A selected ignore pattern is missing compared with the baseline. Review. | Check whether secrets are still excluded. |
+| `env-ignore-removed` | A selected ignore pattern is missing or negated compared with the baseline. Review. | Check whether secrets are still excluded. |
 | `new-script-prefix` | A new `node FILE &&` command precedes the baseline command in `dev`, `build`, `start` or `test`. Review. | Read the helper and confirm why it now runs first. |
 | `runtime-asset` | A package script or task appears to use a font or image as a runtime entry point. High. | Verify the target's type and purpose without launching it. |
 | `folder-open`, `hidden-startup` | A VS Code task requests automatic startup, possibly with hidden output. Review. | Inspect the command, platform overrides and any delegated tasks before granting workspace trust. |
@@ -234,13 +264,16 @@ are independent of these checks.
 The [rule list](../../internal/projectscan/rules.go) includes PostCSS, Tailwind,
 Vite, Next, Nuxt, Svelte, ESLint, webpack, Rollup, Astro, Babel, Prisma, Prettier,
 Vitest and Jest configs with JS or TS extensions including CJS, ESM and TS
-variants. The padding threshold is 160 columns, estimating tabs at four.
+variants, along with several tool-specific rc files. The padding threshold
+is 160 columns, estimating tabs at four. It includes Unicode spaces and
+gaps interrupted by empty block comments.
 Task files are `.vscode/tasks.json` including comments and trailing commas.
 Reports show paths, rule descriptions and optional line numbers. File contents
 and script bodies are omitted. Review paths and ref names before sharing output.
 
-Fonts and selected native binaries use a 4 KiB prefix read on disk. Git mode
-limits those whole blobs to 512 KiB.
+Fonts and selected native binaries use a 4 KiB prefix. Git mode streams
+these objects and retains only their prefix. The aggregate limit for
+selected Git object bodies, including discarded bytes, is 128 MiB.
 One invocation allows 512 KiB per other file, 32 MiB combined, 200,000 entries,
 48 directory levels on disk, 128 branch tips and 200 findings plus a
 truncation notice. Git listings and output are bounded separately. The

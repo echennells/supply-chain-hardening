@@ -1,4 +1,4 @@
-"""Static, inert examples for the experimental scanner. Run offline as a user.
+"""Static, inert examples for the project scanner. Run offline as a user.
 
 Each row is one pattern with a matching negative. Positions test path
 handling, not independent attacks. No fixture file is ever invoked.

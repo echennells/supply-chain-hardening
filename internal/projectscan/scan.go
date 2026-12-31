@@ -46,14 +46,16 @@ type Tip struct {
 }
 
 type Report struct {
-	Tips     []Tip     `json:"tips,omitempty"`
-	Extended bool      `json:"extended,omitempty"`
-	Remote   bool      `json:"remote,omitempty"`
-	Files    int       `json:"files_examined"`
-	Baseline string    `json:"baseline,omitempty"`
-	Branches int       `json:"branch_tips_examined"`
-	Complete bool      `json:"complete"`
-	Findings []Finding `json:"findings"`
+	SkippedLinks int       `json:"skipped_links,omitempty"`
+	LinkExamples []string  `json:"link_examples,omitempty"`
+	Tips         []Tip     `json:"tips,omitempty"`
+	Extended     bool      `json:"extended,omitempty"`
+	Remote       bool      `json:"remote,omitempty"`
+	Files        int       `json:"files_examined"`
+	Baseline     string    `json:"baseline,omitempty"`
+	Branches     int       `json:"branch_tips_examined"`
+	Complete     bool      `json:"complete"`
+	Findings     []Finding `json:"findings"`
 }
 
 func (r Report) ExitCode(strict bool) int {
@@ -73,6 +75,9 @@ func (r Report) Print(w io.Writer) {
 		fmt.Fprintf(w, "Comparing selected project settings and scripts with commit %s.\n", r.Baseline)
 	}
 	fmt.Fprintf(w, "Project scan examined %d file(s) and %d branch tip(s).\n", r.Files, r.Branches)
+	if r.SkippedLinks > 0 {
+		fmt.Fprintf(w, "Skipped %d link(s) or submodule(s). Review coverage before launch.\n", r.SkippedLinks)
+	}
 	if r.Remote && len(r.Tips) == 1 {
 		fmt.Fprintf(w, "Scanned remote tip %s@%s.\n", strconv.QuoteToASCII(r.Tips[0].Ref), r.Tips[0].Commit)
 	}
@@ -103,7 +108,6 @@ type Options struct {
 	RemoteAuth         io.Reader // Explicit HTTPS Basic credentials, read once. Never inferred from the environment.
 }
 
-// Inspect keeps network access explicit. All rule evaluation is local.
 // Inspect reads project files as data. Only explicit revision or remote checks use Git.
 func Inspect(dir string, opt Options) Report {
 	return InspectContext(context.Background(), dir, opt)
@@ -118,6 +122,10 @@ func InspectContext(parent context.Context, dir string, opt Options) Report {
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	s := scanner{Report: Report{Complete: true, Findings: []Finding{}}, ctx: ctx, left: maxTotal, ref: "worktree"}
+	if !UserAllowed() {
+		s.unread(".", "Project scans require an ordinary account.")
+		return s.Report
+	}
 	s.Extended = opt.Extended
 	s.Remote = opt.Remote != ""
 	if opt.RemoteAuth != nil && !s.Remote {
@@ -137,11 +145,11 @@ func InspectContext(parent context.Context, dir string, opt Options) Report {
 		s.unread(".", "Cannot open the scan directory.")
 		return s.Report
 	}
+	defer root.Close()
 	s.walk(root, "", 0)
-	root.Close()
 	s.correlate()
 	if (opt.Branches || opt.Baseline != "") && !s.done() {
-		s.gitScan(dir, opt.Branches, opt.Baseline)
+		s.gitScan(root, dir, opt.Branches, opt.Baseline)
 	}
 	return s.finish()
 }
@@ -176,7 +184,7 @@ type scanner struct {
 	Report
 	ctx                                     context.Context
 	ref, commit                             string
-	left, entries, start                    int
+	left, entries, start, gitBytes          int
 	initFiles                               map[string]bool
 	ignores, previous                       map[string]envRules
 	stopped, treeIncomplete, baseIncomplete bool
@@ -200,7 +208,7 @@ func (s *scanner) correlate() {
 		f := &s.Findings[i]
 		if f.Rule == "npm-init" && s.initFiles[path.Dir(f.Path)] {
 			f.Severity = High
-			f.Detail = "A package script invokes node init and an extensionless init file is present beside the manifest. Review both."
+			f.Detail = "A package script invokes node init and an init entry point is present beside the manifest. Review both."
 		}
 	}
 }
@@ -255,14 +263,41 @@ func openAt(dirfd int, name string, dir bool) (*os.File, error) {
 }
 
 func (s *scanner) linkedSettings(base string) bool {
-	return base == ".vscode" || (s.Extended && (base == ".claude" || base == ".cursor" || base == ".devcontainer" || base == ".cargo"))
+	switch strings.ToLower(base) {
+	case ".vscode", "init":
+		return true
+	case ".claude", ".cursor", ".devcontainer", ".cargo", ".husky", "scripts", "hooks", "bin":
+		return s.Extended
+	}
+	return false
 }
 
 func (s *scanner) selected(name string) bool {
 	return candidate(name) || (s.Extended && (extraCandidate(name) || (s.priorScripts != nil && sourceFile(name))))
 }
 
-func skipDir(base string) bool { return base == ".git" || base == "node_modules" }
+func skipDir(base string) bool {
+	return strings.EqualFold(base, ".git") || strings.EqualFold(base, "node_modules")
+}
+
+func (s *scanner) skipLink(name string) {
+	s.SkippedLinks++
+	if len(s.LinkExamples) < 8 {
+		s.LinkExamples = append(s.LinkExamples, label(s.ref+":"+name))
+	}
+	if s.linkedSettings(matchBase(name)) || s.selected(name) {
+		s.unread(name, "Skipped a linked project file or automation directory.")
+	}
+}
+
+func (s *scanner) recordEntry(name string) {
+	if matchBase(name) == "init" {
+		s.initFiles[path.Dir(name)] = true
+	}
+	if initEntry(name) {
+		s.initFiles[path.Dir(path.Dir(name))] = true
+	}
+}
 
 func (s *scanner) walk(d *os.File, prefix string, depth int) {
 	if depth > maxDepth {
@@ -291,13 +326,12 @@ func (s *scanner) walk(d *os.File, prefix string, depth int) {
 				sub.Close()
 				continue
 			}
-			if base == "init" {
-				s.initFiles[path.Dir(name)] = true
+			if entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+				s.skipLink(name)
+				continue
 			}
+			s.recordEntry(name)
 			if !s.selected(name) {
-				if s.linkedSettings(base) && entry.Type()&os.ModeSymlink != 0 {
-					s.unread(name, "Skipped linked workspace settings.")
-				}
 				continue
 			}
 			if !entry.Type().IsRegular() {

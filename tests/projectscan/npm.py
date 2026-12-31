@@ -40,5 +40,11 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
     assert 'DEMO_STARTED' in run('npm','run','dev')[0].splitlines()
     out, err = run(sch, 'exec', '--project', *cmd, rc=126)
     assert 'DEMO_STARTED' not in out and 'npm-init' in err
+    # A case variant must never replace a recognized scripts object.
+    (project / 'package.json').write_text(json.dumps({
+        'name':'offline-demo', 'version':'1.0.0',
+        'scripts': {'dev':'node init && echo DEMO_STARTED'}, 'SCRIPTS':None}))
+    out, err = run(sch,'exec','--extended','--project','--strict',*cmd,rc=126)
+    assert 'DEMO_STARTED' not in out and 'npm-init' in err
     print(json.dumps(dict(node=node, npm=npm, clean_started=True, control_started=True,
-                          marked_refused=True, refusal=126)))
+                          marked_refused=True, mixed_case_refused=True, refusal=126)))

@@ -253,6 +253,59 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
     cfg.symlink_to(target)
     check('linked agent settings',not scan(2,'--extended')['complete'])
     cfg.unlink()
+    check('project help anywhere', 'usage:' in call(sch,'exec','--project','--help').stdout)
+    check('flag ordering and child status',
+          call(sch,'exec','--strict','--project','--','/usr/bin/false',expected=(1,)).returncode==1)
+    interpreter = project/'local-interpreter'
+    interpreter.write_text('#!/bin/sh\nexit 7\n')
+    interpreter.chmod(0o700)
+    external = tools/'outside-script'
+    external.write_text('#!'+str(interpreter)+'\n')
+    external.chmod(0o700)
+    check('external script pointing into checkout',
+          call(sch,'exec','--project','--',str(external),expected=(126,)).returncode==126)
+    alias = tools/'alias-interpreter'
+    alias.symlink_to(interpreter)
+    external.write_text('#!/usr/bin/env alias-interpreter\n')
+    check('env interpreter alias into checkout',
+          call(sch,'exec','--project','--',str(external),expected=(126,)).returncode==126)
+    interpreter.unlink()
+    alias.unlink()
+    external.write_text('#!/bin/sh\nexit 13\n')
+    check('trusted script status',
+          call(sch,'exec','--project','--',str(external),expected=(13,)).returncode==13)
+    external.unlink()
+    link = project/'ordinary-link'
+    link.symlink_to(target)
+    linked = scan()
+    check('ordinary link accounted for', linked['skipped_links']==1 and len(linked['link_examples'])==1)
+    link.unlink()
+    bundle = project/'node_modules'/'vendored'
+    bundle.mkdir(parents=True)
+    (bundle/'package.json').write_text('{"scripts":{"dev":"node init"}}')
+    (bundle/'init').write_text('// inert')
+    (project/'demo.woff2').write_bytes(b'wOF2'+bytes(600000))
+    # Charging these entries on each alias would exhaust the 200,000 entry budget.
+    bulk = project/'bulk'
+    bulk.mkdir()
+    for i in range(5000):
+        (bulk/str(i)).touch()
+    git('add','-f','demo.woff2','node_modules','bulk')
+    git('commit','-qm','tracked assets')
+    tracked = scan(1,'--all-branches')
+    check('committed dependency and large font',
+          tracked['complete'] and any(f['path']=='node_modules/vendored/package.json'
+          and f['ref']=='refs/heads/main' and f['severity']=='high' for f in tracked['findings']))
+    for i in range(46):
+        git('update-ref','refs/heads/same-'+str(i),'HEAD')
+    aliases = scan(1,'--all-branches')
+    check('one physical scan per distinct commit',aliases['branch_tips_examined']==49 and
+          aliases['files_examined']==tracked['files_examined'] and
+          sum(f['ref'].startswith('refs/heads/same-') for f in aliases['findings'])==46)
+    git('update-index','--add','--cacheinfo','160000,'+baseline+',.cursor')
+    git('commit','-qm','unavailable settings')
+    check('workspace submodule incomplete', any(f['rule']=='unread' and f['path']=='.cursor'
+          for f in scan(2,'--all-branches','--extended')['findings']))
     observations['git']=git('--version')
 
 print(json.dumps(dict(passed=checks,observations=observations),indent=2))

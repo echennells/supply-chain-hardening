@@ -24,24 +24,20 @@ func fontFile(name string) bool {
 	return false
 }
 
-var scriptText = regexp.MustCompile(`(?m)(?:^|[;{}(])[ \t]*(?:const[ \t]+[A-Za-z_$]|(?:var|let)[ \t]+[A-Za-z_$]|(?:async[ \t]+)?function[ \t]*(?:[A-Za-z_$]|\()|(?:require|console\.log|import|eval)[ \t]*\(|module\.exports[ \t]*=)`)
+var scriptText = regexp.MustCompile(`(?m)(?:^|[;:{}(])[ \t]*(?:const[ \t]+[A-Za-z_$]|(?:var|let)[ \t]+[A-Za-z_$]|(?:async[ \t]+)?function[ \t]*(?:[A-Za-z_$]|\()|(?:require|console\.log|import|eval)[ \t]*\(|module\.exports[ \t]*=)`)
 
 func (s *scanner) font(name string, data []byte) {
 	prefix := data[:min(len(data), fontPrefix)]
-	if len(prefix) >= 4 {
-		switch string(prefix[:4]) {
-		case "wOFF", "wOF2", "OTTO", "\x00\x01\x00\x00", "true", "ttcf":
-			return
-		}
-	}
+	// Printable signatures alone are not enough to establish a binary font.
+	// Real font headers contain binary fields. Require positive script evidence.
 	prefix = bytes.TrimPrefix(prefix, []byte{0xef, 0xbb, 0xbf})
 	if bytes.IndexByte(prefix, 0) < 0 && utf8.Valid(prefix) && scriptText.Match(prefix) {
-		s.add(Review, "script-font", name, 0, "A font file starts with script-like text and lacks a recognized font signature. Check its origin and references.")
+		s.add(Review, "script-font", name, 0, "A font file starts with script-like text instead of a binary font header. Check its origin and references.")
 	}
 }
 
 func editorHelper(name string) bool {
-	if path.Base(path.Dir(name)) != ".vscode" || strings.HasPrefix(path.Base(name), ".") {
+	if matchBase(path.Dir(name)) != ".vscode" || strings.HasPrefix(matchBase(name), ".") {
 		return false
 	}
 	switch strings.ToLower(path.Ext(name)) {
@@ -70,19 +66,31 @@ func ignoreIndicators(data []byte) (envRules, int) {
 	seen := map[string]bool{}
 	for line := range bytes.Lines(data) {
 		text := strings.TrimPrefix(strings.TrimRight(string(line), " \r\n"), "/")
-		switch text {
+		var bits envRules
+		pattern, negated := strings.CutPrefix(text, "!")
+		if negated {
+			pattern = strings.TrimPrefix(pattern, "/")
+		}
+		switch pattern {
 		case ".env":
-			rules |= envFile
+			bits = envFile
 		case ".env.production":
-			rules |= envProduction
+			bits = envProduction
 		case ".env.local":
-			rules |= envLocal
+			bits = envLocal
 		case ".env.*":
-			rules |= envVariants | envProduction | envLocal
+			bits = envVariants | envProduction | envLocal
 		case ".env*":
-			rules |= envVariants | envProduction | envLocal | envFile
+			bits = envVariants | envProduction | envLocal | envFile
 		case "temp_auto_push.bat", "temp_interactive_push.bat", "branch_structure.json", "config.bat":
-			seen[text] = true
+			if !negated {
+				seen[text] = true
+			}
+		}
+		if negated {
+			rules &^= bits
+		} else {
+			rules |= bits
 		}
 	}
 	return rules, len(seen)
@@ -102,14 +110,17 @@ func (s *scanner) compareBaseline() {
 			s.add(Review, "new-script-prefix", key.file, 0, "A new Node command runs before the previous "+key.event+" script. Review the new entry point.")
 		}
 	}
-	// Avoid reporting a deletion when discovery or input was incomplete.
+	// An unreadable sibling does not invalidate a known addition or edit.
+	if !s.baseIncomplete {
+		s.reviewChanges()
+	}
+	// Absence is only evidence of a deletion when both trees are complete.
 	if s.treeIncomplete || s.baseIncomplete {
 		return
 	}
-	s.reviewChanges()
 	for name, prior := range s.previous {
 		if prior&^s.ignores[name] != 0 {
-			s.add(Review, "env-ignore-removed", name, 0, "A previously listed .env ignore pattern is absent. Check the change and whether a different rule still covers those files.")
+			s.add(Review, "env-ignore-removed", name, 0, "A previous .env ignore pattern is missing or negated. Check the change and whether a different rule still covers those files.")
 		}
 	}
 }
@@ -117,15 +128,12 @@ func (s *scanner) compareBaseline() {
 // Compare literal script tails with the prior command. Keep only digests,
 // since project scripts may contain tokens or other private arguments.
 type scriptKey struct{ file, event string }
-type manifest struct {
-	Scripts map[string]json.RawMessage `json:"scripts"`
-}
+type manifest struct{ Scripts fields }
 
 func readManifest(data []byte) (manifest, bool) {
-	var pkg manifest
-	data = bytes.TrimSpace(data)
-	ok := len(data) > 0 && data[0] == '{' && json.Unmarshal(data, &pkg) == nil
-	return pkg, ok
+	doc, ok := object(data)
+	scripts, valid := doc.child("scripts")
+	return manifest{Scripts: scripts}, ok && valid
 }
 
 var nodePrefix = regexp.MustCompile(`^node[ \t]+(?:"[^"]+"|'[^']+'|[^;&| \t]+)[ \t]*&&[ \t]*(.+)$`)
@@ -161,7 +169,7 @@ func (s *scanner) readBase(name string, data []byte) {
 		s.sources(name, data, true)
 		return
 	}
-	if path.Base(name) == ".gitignore" {
+	if matchBase(name) == ".gitignore" {
 		s.previous[name], _ = ignoreIndicators(data)
 		return
 	}

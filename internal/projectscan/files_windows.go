@@ -21,9 +21,12 @@ func openRoot(dir string) (*os.File, error) {
 }
 
 // Native Windows has no fixed, trusted system Git. Do not search PATH.
-func (s *scanner) gitScan(string, bool, string) {
+func (s *scanner) gitScan(*os.File, string, bool, string) {
 	s.unread(".", "Git comparisons require Linux, WSL or macOS. Use a plain file scan on Windows.")
 }
 func (s *scanner) remote(Options) {
 	s.unread(".", "Remote scans require Linux, WSL or macOS. Use a plain file scan on Windows.")
 }
+
+// Windows sch runs only in the account scope.
+func UserAllowed() bool { return true }

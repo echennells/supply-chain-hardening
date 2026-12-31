@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -57,11 +58,31 @@ func readCredentials(input io.Reader) (credentials, bool) {
 	return credentials{u, t}, ok && u != "" && t != ""
 }
 
+// Restrict the public Git client to ordinary unicast destinations. These
+// exclusions are intentionally conservative, including transition networks.
+// A local routing policy can still map public addresses onto private services.
+var nonPublic = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("168.63.129.16/32"), netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("2001::/23"), netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("3fff::/20"),
+}
+var publicV6 = netip.MustParsePrefix("2000::/3")
+
 func publicDestination(ip netip.Addr) bool {
 	ip = ip.Unmap()
-	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() &&
-		!netip.MustParsePrefix("100.64.0.0/10").Contains(ip) &&
-		ip != netip.MustParseAddr("168.63.129.16")
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone() != "" || ip.Is6() && !publicV6.Contains(ip) {
+		return false
+	}
+	for _, prefix := range nonPublic {
+		if prefix.Contains(ip) {
+			return false
+		}
+	}
+	return true
 }
 
 // Check the concrete address selected for each connection, not an earlier
@@ -107,7 +128,11 @@ func (h *gitHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer h.mu.Unlock()
 
 	h.requests++
-	if h.failed || h.requests > maxRequests || r.Header.Get("Content-Encoding") != "" {
+	// Git compresses large negotiations. Forward the bounded bytes as-is,
+	// never expand a request or relay client-selected headers.
+	encoding := r.Header.Get("Content-Encoding")
+	if h.failed || h.requests > maxRequests || len(r.Header.Values("Content-Encoding")) > 1 ||
+		encoding != "" && (r.Method != "POST" || !strings.EqualFold(encoding, "gzip")) {
 		h.fail(w)
 		return
 	}
@@ -123,6 +148,9 @@ func (h *gitHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == "POST" {
 		req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
+		if encoding != "" {
+			req.Header.Set("Content-Encoding", "gzip")
+		}
 	}
 	if version := r.Header.Get("Git-Protocol"); version == "version=2" || version == "version=1" {
 		req.Header.Set("Git-Protocol", version)
@@ -139,7 +167,8 @@ func (h *gitHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != contentType ||
+	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if resp.StatusCode != http.StatusOK || err != nil || media != contentType ||
 		resp.Header.Get("Content-Encoding") != "" || resp.ContentLength > h.left {
 		h.fail(w)
 		return

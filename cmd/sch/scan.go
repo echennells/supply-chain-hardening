@@ -14,7 +14,6 @@ import (
 	"syscall"
 
 	"github.com/echennells/supply-chain-hardening/internal/projectscan"
-	"github.com/echennells/supply-chain-hardening/internal/sys"
 )
 
 func cmdScan(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -51,7 +50,7 @@ func cmdScan(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	if sys.Geteuid() == 0 {
+	if !projectscan.UserAllowed() {
 		fmt.Fprintln(stderr, "sch scan: run as an ordinary account")
 		return 2
 	}
@@ -62,12 +61,8 @@ func cmdScan(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *auth {
 		opt.RemoteAuth = stdin
 	}
-	ctx := context.Background()
-	if opt.Remote != "" {
-		var stop context.CancelFunc
-		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-		defer stop()
-	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	rep := projectscan.InspectContext(ctx, dir, opt)
 	if *asJSON {
 		if err := json.NewEncoder(stdout).Encode(rep); err != nil {

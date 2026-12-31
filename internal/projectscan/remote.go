@@ -17,17 +17,28 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
-var hostName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`)
+var hostLabel = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+var numericLabel = regexp.MustCompile(`(?i)^(?:[0-9]+|0x[0-9a-f]+)$`)
 var gitPath = regexp.MustCompile(`^/[a-zA-Z0-9._~/-]+$`)
 
 // Only the caller may nominate a trusted server. Never take a URL from the
 // scanned tree. Restrict this standalone CLI to HTTPS on port 443.
 func remoteURL(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || len(raw) > 2048 || u.Scheme != "https" || u.User != nil || !hostName.MatchString(u.Host) || !gitPath.MatchString(u.Path) || raw != "https://"+u.Host+u.Path {
+	if err != nil || len(raw) > 2048 || u.Scheme != "https" || u.User != nil || len(u.Host) > 253 || !gitPath.MatchString(u.Path) || raw != "https://"+u.Host+u.Path {
 		return false
 	}
-	if !strings.Contains(u.Host, ".") || net.ParseIP(u.Host) != nil || strings.HasSuffix(strings.ToLower(u.Host), ".localhost") {
+	labels := strings.Split(strings.ToLower(u.Host), ".")
+	if len(labels) < 2 || net.ParseIP(u.Host) != nil {
+		return false
+	}
+	for _, label := range labels {
+		if !hostLabel.MatchString(label) {
+			return false
+		}
+	}
+	last := labels[len(labels)-1]
+	if numericLabel.MatchString(last) || last == "localhost" || last == "local" || last == "internal" {
 		return false
 	}
 	for _, part := range strings.Split(strings.TrimPrefix(u.Path, "/"), "/") {
@@ -47,7 +58,7 @@ func clone(ctx context.Context, bin, tmp, endpoint, key string, all bool) bool {
 		"-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never",
 		"-c", "protocol.http.allow=always", "-c", "http.followRedirects=false",
 		"-c", "credential.helper=", "-c", "fetch.fsckObjects=true",
-		"-c", "fetch.unpackLimit=1", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+		"-c", "fetch.unpackLimit=1", "-c", "pack.threads=1", "-c", "core.deltaBaseCacheLimit=16m", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
 		"clone", "--quiet", "--template=", "--bare", "--depth=1", mode,
 		"--no-tags", "--no-local", "--", endpoint, path.Join(tmp, "objects.git"))
 	cmd.Dir = "/"

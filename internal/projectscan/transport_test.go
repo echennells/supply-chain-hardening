@@ -3,7 +3,9 @@
 package projectscan
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cgi"
@@ -13,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -126,6 +129,15 @@ func TestPrivateGitTips(t *testing.T) {
 	write("init", "// inert")
 	commit()
 	git("switch", "-q", "main")
+	// Distinct tips force a large negotiation. Many aliases of one
+	// commit do not exercise Git's compressed upload-pack requests.
+	for i := range 40 {
+		git("switch", "-qc", fmt.Sprintf("test-%02d", i), "main")
+		write("sample", fmt.Sprint(i))
+		commit()
+	}
+	git("switch", "-q", "main")
+	var compressed atomic.Bool
 	backend := cgi.Handler{Path: bin, Args: []string{"http-backend"}, Dir: root, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + root}}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, p, ok := r.BasicAuth()
@@ -135,6 +147,9 @@ func TestPrivateGitTips(t *testing.T) {
 		if !ok || u != "example" || p != "dummy" {
 			w.WriteHeader(401)
 			return
+		}
+		if r.Header.Get("Content-Encoding") == "gzip" {
+			compressed.Store(true)
 		}
 		backend.ServeHTTP(w, r)
 	}))
@@ -147,7 +162,7 @@ func TestPrivateGitTips(t *testing.T) {
 	}{
 		{"anonymous", credentials{}, false, 0},
 		{"default", credentials{"example", "dummy"}, false, 1},
-		{"all", credentials{"example", "dummy"}, true, 2},
+		{"all", credentials{"example", "dummy"}, true, 42},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tmp := t.TempDir()
@@ -167,8 +182,13 @@ func TestPrivateGitTips(t *testing.T) {
 			}
 			s := scanner{ctx: ctx, left: maxTotal, Report: Report{Complete: true}}
 			s.readRefs(gitReader{ctx, bin, dir})
-			if !s.Complete || s.Branches != tc.tips || len(s.Findings) != tc.tips-1 {
+			if !s.Complete || s.Branches != tc.tips || len(s.Findings) != min(1, tc.tips-1) {
 				t.Fatalf("unexpected report %+v", s.Report)
+			}
+			if tc.all && !compressed.Load() {
+				t.Log("Git negotiated without compression on this host")
+			} else if tc.all {
+				t.Log("confirmed compressed negotiation")
 			}
 			if tc.all && (s.Findings[0].Rule != "npm-init" || s.Findings[0].Ref != "refs/heads/old") {
 				t.Fatal("wrong branch for finding")
@@ -182,4 +202,64 @@ func TestGitOutputBudget(t *testing.T) {
 	if _, err := sink.Write([]byte("large")); err == nil || sink.data.Len() != 0 {
 		t.Fatal("Git output was not bounded")
 	}
+}
+
+func TestRequestEncodings(t *testing.T) {
+	for _, tc := range []struct {
+		method, encoding string
+		allow            bool
+	}{
+		{"POST", "gzip", true}, {"POST", "", true}, {"POST", "br", false}, {"POST", "gzip, gzip", false}, {"GET", "gzip", false},
+	} {
+		path := "/repo/git-upload-pack"
+		if tc.method == "GET" {
+			path = "/repo/info/refs?service=git-upload-pack"
+		}
+		r := httptest.NewRequest(tc.method, path, strings.NewReader("test"))
+		r.Header.Set("Content-Type", "application/x-git-upload-pack-request")
+		r.Header.Set("X-Sch-Session", "secret")
+		if tc.encoding != "" {
+			r.Header.Set("Content-Encoding", tc.encoding)
+		}
+		h := gitHTTP{url: "https://git.example.org/test", key: "secret", left: 32}
+		called := false
+		h.client = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			called = true
+			if req.Header.Get("Content-Encoding") != tc.encoding {
+				t.Error("lost encoding")
+			}
+			return &http.Response{Body: io.NopCloser(strings.NewReader("ok")), StatusCode: 200, Header: http.Header{"Content-Type": {"application/x-git-upload-pack-result; charset=utf-8"}}}, nil
+		})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if called != tc.allow || (w.Code == 200) != tc.allow {
+			t.Errorf("unexpected encoding result %s %q status %d", tc.method, tc.encoding, w.Code)
+		}
+	}
+}
+
+func FuzzGitRelay(f *testing.F) {
+	f.Add("gzip", []byte("negotiation"), uint8(16))
+	f.Add("br", []byte("example"), uint8(0))
+	f.Fuzz(func(t *testing.T, encoding string, body []byte, limit uint8) {
+		if len(encoding) > 128 || len(body) > maxNegotiation+1 {
+			t.Skip()
+		}
+		req := httptest.NewRequest("POST", "/repo/git-upload-pack", bytes.NewReader(body))
+		req.Header.Set("X-Sch-Session", "test")
+		req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
+		req.Header.Set("Content-Encoding", encoding)
+		h := gitHTTP{url: "https://git.example.org/repo", key: "test", left: int64(limit)}
+		h.client = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() != "https://git.example.org/repo/git-upload-pack" || r.Header.Get("X-Sch-Session") != "" || len(body) > maxNegotiation || encoding != "" && !strings.EqualFold(encoding, "gzip") {
+				t.Fatal("relay boundary failed")
+			}
+			return &http.Response{StatusCode: 200, ContentLength: -1, Body: io.NopCloser(bytes.NewReader(body)), Header: http.Header{"Content-Type": {"application/x-git-upload-pack-result"}}}, nil
+		})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Body.Len() > int(limit) || h.left < 0 || len(body) > int(limit) && !h.failed {
+			t.Fatal("relay exceeded response budget")
+		}
+	})
 }
