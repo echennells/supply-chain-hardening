@@ -57,7 +57,8 @@ return 1. Incomplete takes priority. Look for `complete`, `files_examined`,
 nothing matched the selected filenames.
 
 Candidate filename matching ignores case on every platform, including in
-Git trees. Paths in the report and package directories keep their original
+Git trees. It also accepts other spellings that a Mac volume opens as the same
+name, such as one character for `fi`. Paths in the report and package directories keep their original
 spelling. Structured settings use exact JSON key names. An uppercase alias
 cannot replace a recognized field. Duplicate keys or a `__proto__` key in
 a parsed object can make the check incomplete.
@@ -272,6 +273,7 @@ combined command text.
 
 pnpm 10, pnpm 11 and Yarn 1 also run a script that `package.json` gives as a
 list, joined with commas. The scan reads such a list in the same way.
+Like these tools, the scan replaces invalid UTF-8 in `package.json`.
 Bun accepts comments and trailing commas in `package.json`, and Bun and
 `node --run` run scripts from some damaged files. The scan reads the first kind.
 It ignores a damaged file that cannot name any scripts, such as an empty one,

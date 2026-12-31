@@ -18,20 +18,28 @@ var (
 	configName = regexp.MustCompile(`(?i)^(?:(?:postcss|tailwind|vite|next|nuxt|svelte|eslint|webpack|rollup|astro|babel|prisma|prettier|vitest|jest|tsup|rspack|playwright|cypress|vue)\.config|\.(?:eslint|prettier|babel|postcss)rc|gulpfile)\.[cm]?[jt]s$`)
 	// A shell command boundary keeps documentation and echo arguments out.
 	// This intentionally does not try to interpret an arbitrary shell.
+	// Node drops slashes and dots after a file name.
 	commandStart   = `(?i)(?:^|[;&|(\n])[ \t]*(?:[A-Za-z_][A-Za-z_0-9]*=(?:"[^"]*"|'[^']*'|[^ \t;&|]+)[ \t]+)*(?:(?:/usr/bin/)?env[ \t]+)?(?:sh[ \t]+-c[ \t]+["']?)?(?:/[^ \t;&|]+/)?`
 	runtimeOptions = `(?:\.exe)?[ \t]+(?:--?[a-z0-9_-]*(?:=[^ \t;&|]+)?[ \t]+)*`
-	initCommand    = regexp.MustCompile(commandStart + `node(?:js)?` + runtimeOptions + `["']?(?:\.[/\\])?init["']?(?:$|[ \t;&|)\n\r])`)
-	assetCommand   = regexp.MustCompile(commandStart + `(?:node|nodejs|bun|deno)` + runtimeOptions + `(?:run[ \t]+)?["']?[^\s"';&|]+\.(?:woff2?|[to]tf|eot|png|jpe?g|ico|gif|webp|svg|bmp|pdf|mp[34])(?:["' \t;&|)\n\r]|$)`)
+	initCommand    = regexp.MustCompile(commandStart + `node(?:js)?` + runtimeOptions + `["']?(?:\.[/\\])?init[/.]*["']?(?:$|[ \t;&|)\n\r])`)
+	assetCommand   = regexp.MustCompile(commandStart + `(?:node|nodejs|bun|deno)` + runtimeOptions + `(?:run[ \t]+)?["']?[^\s"';&|]+\.(?:woff2?|[to]tf|eot|png|jpe?g|ico|gif|webp|svg|bmp|pdf|mp[34])[/.]*(?:["' \t;&|)\n\r]|$)`)
 )
 
 // Match the selection rules portably, including in Git trees. Keep exact
 // path identities for reporting and for grouping packages and branches.
 // A Mac volume also opens a name in which one character stands for two or three
-// letters, and a few letters such as U+017F only fold by way of upper case.
+// letters, and a few letters such as U+017F only fold by way of upper case. An
+// HFS+ volume ignores the invisible characters that Git guards ".git" against.
 func matchBase(name string) string { return foldName(path.Base(name)) }
 
 func foldName(name string) string {
-	return joinedLetters.Replace(strings.ToLower(strings.ToUpper(name)))
+	return joinedLetters.Replace(strings.Map(func(r rune) rune {
+		switch {
+		case r >= 0x200c && r <= 0x200f, r >= 0x202a && r <= 0x202e, r >= 0x206a && r <= 0x206f, r == 0xfeff:
+			return -1
+		}
+		return unicode.ToLower(unicode.ToUpper(r))
+	}, name))
 }
 
 var joinedLetters = strings.NewReplacer("\u00df", "ss", "\ufb00", "ff", "\ufb01", "fi", "\ufb02", "fl",
