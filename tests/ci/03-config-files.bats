@@ -237,8 +237,12 @@ npm_keys() {
 12.31.0|package.json|{"devEngines": {"packageManager": [{"name": "pnpm", "version": "^9.15.0"}]}}|true
 12.31.0|package.json|{"packageManager": "pnpm@11.29.1"}|true
 9.15.9|package.json|{"packageManager": "pnpm@10.34.10"}|true
+10.34.10|package.yaml|scripts:\n  t: "jest \\"a b\\""\npackageManager: pnpm@9.15.9\n|true
+10.34.10|package.yaml|scripts:\n  t: "jest \\"a b\\""\n|false
+10.34.10|package.json5|{scripts: {t: 'a\\nb \\\\\\\\.js$', u: 0x1}}|false
+10.34.10|templates/a/package.json|{ {{#if ts}} "test": "echo \\"Error: no test specified\\" \x26\x26 exit 1"}|false
 EOF
-  [ "$n" -eq 22 ]
+  [ "$n" -eq 26 ]
 }
 
 # sudo_npm: npm 12.2.3 is that of the job and 10.9.9 the one that sudo starts. As the

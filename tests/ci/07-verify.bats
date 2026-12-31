@@ -2206,6 +2206,21 @@ EOF
   [[ "$(pnpm_row 'age gate')" == "OK "* ]] || { echo "$output" | grep pnpm; false; }
 }
 
+@test "pnpm: a pnpm of 10.16 to 10.25 with a build allowlist still hears of an older one that the project names" {
+  # MEASURED: pnpm 10.20.0 starts 9.15.9 there, which has no age gate.
+  local w="$BATS_TEST_TMPDIR/checkout" text want
+  pnpm_says 10.20.0 false 2880; mkdir -p "$w"; cd "$w"
+  while IFS='|' read -r text want; do
+    printf '%b' "$text" > package.yaml
+    harden GITHUB_WORKSPACE="$w" ECOSYSTEMS=pnpm PNPM_BUILT_DEPENDENCIES=esbuild -- --emit=plain >/dev/null
+    run verify_sourced --emit=plain
+    [[ "$(pnpm_row 'age gate')" == "$want "*package.yaml* ]] || { echo "$text: expected $want"; echo "$output" | grep pnpm; return 1; }
+  done <<'EOF'
+scripts:\n  t: "jest \\"a b\\""\npackageManager: pnpm@9.15.9\n|GAP
+packageManager: \x26x pnpm@9.15.9\n|WEAK
+EOF
+}
+
 # npm_12 <version> <dangerously-allow-all-scripts>: an npm that knows the settings, with
 # no script block.
 npm_12() {

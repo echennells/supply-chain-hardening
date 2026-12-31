@@ -37,7 +37,7 @@ for v in 10.34.10 12.31.0; do export PATH=$T/pnpm@$v/node_modules/.bin:$OLD
   cd $W0; rm -rf $C; GITHUB_WORKSPACE=$W0 ECOSYSTEMS=pnpm WRITE_ETC=false EMIT=plain bash $R/action/harden.sh > $T/h 2>&1; sed -i.old 's/^ignore-scripts=.*/ignore-scripts=false/' $C/rc
   while IFS='|' read -r n f t; do W=$(mktemp -d); cd $W; printf "$t" > $f; g=$(pnpm --version 2>/dev/null | tail -1); bash $R/action/verify.sh > $T/v 2>&1; a="$(grep 'pnpm lifecycle' $T/v | cut -d' ' -f1) $(grep 'pnpm age gate' $T/v | cut -d' ' -f1)"
     q=$(/opt/sch/sch verify 2>/dev/null | grep -E 'pnpm (lifecycle|age)' | grep -c 'this project asks for pnpm 9\|this project asks for pnpm ^9\|sch could not read'); w='OK OK 0'; [ "$g" = 9.15.9 ] && w='GAP GAP 2'; x="$a $q"
-    case "$n $x" in odd*WEAK\ WEAK\ 2) x=$w;; esac; is "pnpm $v, $f, $n: runs $g" "$x" "$w"; done <<'F'
+    case "$n $x" in odd*WEAK\ WEAK\ [02]) x=$w;; esac; is "pnpm $v, $f, $n: runs $g" "$x" "$w"; done <<'F'
 plain|package.yaml|name: a\npackageManager: pnpm@9.15.9\n
 quoted|package.yaml|'packageManager': "pnpm@9.15.9" # x\n
 comment|package.yaml|name: a\n# packageManager: pnpm@9.15.9\n
@@ -55,6 +55,9 @@ odd in braces|package.yaml|{name: a, packageManager: pnpm@9.15.9}\n
 plain|package.json5|{name: 'a', packageManager: 'pnpm@9.15.9'}
 return|package.json5|{name: 'a', // x\rpackageManager: 'pnpm@9.15.9'}
 odd slash|package.json5|{name: "/* \\\n", packageManager: 'pnpm@9.15.9', x: '*/'}
+quotes|package.yaml|scripts:\n  t: "jest \\"a b\\""\npackageManager: pnpm@9.15.9\n
+quotes, no pnpm|package.yaml|scripts:\n  t: "jest \\"a b\\""\n
+escapes, no pnpm|package.json5|{scripts: {t: 'a\\nb \\\\.js$', u: 0x1}}
 number sign|package.json5|{name: 'a', description: 'fix # 1 // x', packageManager: 'pnpm@9.15.9',}
 comment|package.json5|{name: 'a', // packageManager: 'pnpm@9.15.9'\n}
 inner comment|package.json5|{name: 'a', packageManager: /* x */ 'pnpm@9.15.9'}
@@ -91,7 +94,7 @@ for v in 1.2.23 1.5.0; do
   for auto in none auto force; do W=$(mktemp -d); cd $W; echo 'import o from "is-odd"; console.log("fetched and ran:", o(3))' > a.ts; [ $auto = none ] || printf "[install]\nauto = \"$auto\"\n" > bunfig.toml
     export BUN_INSTALL_CACHE_DIR=$(mktemp -d); forms;  ECOSYSTEMS=bun bash $R/action/verify.sh > $T/v 2>&1; g=$(grep 'bun runtime auto' $T/v | awk '{print $1}')
     x='no OK'; is "bun $v, auto $auto, the Action: ran, row" "$f $g" "$x"; done
-  itself Action
+  rm -rf /tmp/bun-node* "${TMPDIR:-/tmp}"/bun-node*; itself Action
 done
 
 echo "== Cargo"

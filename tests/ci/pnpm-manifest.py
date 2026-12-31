@@ -81,7 +81,18 @@ T = [
     ("package.json5","{a: [1,], packageManager: 'pnpm@9.15.9',}",("9.15.9",None)),
     ("package.json","{\"x\": " + "1"*6000 + ", \"packageManager\": \"pnpm@9.15.9\"}",("9.15.9",None)),
     ("package.json","{\"packageManager\": \"pnpm@9.15.9\", \"devEngines\": {\"packageManager\": {}}}",("9.15.9",None)),
-    ("package.json","{\"packageManager\": \"pnpm@9.15.9\", ","E"),
+    ("package.json","{\"packageManager\": \"pnpm@9.15.9\", ",(None,None)),
+    ("package.json","{ {{#if ts}} \"test\": \"echo \\\"Error: no test specified\\\" && exit 1\"}",(None,None)),
+    ("package.json","{\"devEngines\": {\"packageManager\": {\"name\": \"pnpm\", \"version\": 9}}}",(None,"9.0.0")),
+    ("package.yaml","scripts:\n  t: \"jest \\\"a b\\\" \\\\d \\u0041\"\npackageManager: pnpm@9.15.9\n",("9.15.9",None)),
+    ("package.yaml","scripts:\n  t: 'it''s'\n  u: {a: \"b \\\"c\\\"\"}\npackageManager: pnpm@9.15.9\n",("9.15.9",None)),
+    ("package.yaml","scripts:\n  t: \"jest \\\"a\n    b\\\" \\n\"\n",(None,None)),
+    ("package.yaml","scripts:\n  t: \"a\n    b\"\n\"packageManag\\x65r\": pnpm@9.15.9\n","E"),
+    ("package.json5","{t: 'a\\nb \\\\.js$ \"c\" \\\"d\\\" it\\'s', u: \"it\\'s \\\"x\\\"\", packageManager: 'pnpm@9.15.9'}",("9.15.9",None)),
+    ("package.json5","{t: 'a\\\n b'}","E"),
+    ("package.json5","{t: 0x1, u: '\\n\\\\\"'}",(None,None)),
+    ("package.json5","{t: 0x1, 'p\\ackageManager': 'pnpm@9.15.9'}","E"),
+    ("package.json5","{devEngines: {packageManager: {name: 'pnpm', version: 9}}}",(None,"9.0.0")),
 ]
 bad = 0
 d = tempfile.mkdtemp()
@@ -98,7 +109,7 @@ for name, text, want in T:
         print("BAD", name, repr(text), got, want)
 # Texts made to take long. pnpm's own limits do not count here, the time does.
 for text in ("/*a" * 150000, "a: b" + " " * 400000 + "c", "a: " + " " * 400000 + "\x22x", "a" + ":b" * 200000, "a: " + "[" * 200000, "a: " + " #" * 200000,
-             "[" * 300000, "a: " + "\x22x\x22 " * 100000, "{" + "a " * 200000, "- " * 200000, "\x22" * 400000):
+             "[" * 300000, "a: " + "\x22x\x22 " * 100000, "{" + "a " * 200000, "- " * 200000, "x:\n" + "- " * 400000 + "a", "\x22" * 400000):
     for name in ("package.yaml", "package.json5", "package.json"):
         p = os.path.join(d, name)
         with open(p, "w", encoding="utf-8") as f:

@@ -6,6 +6,7 @@ import (
 	filepath "path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
@@ -146,7 +147,7 @@ func (c *runCtx) pnpmAsked(host policy.Version) (text, file string, err error) {
 	}
 	if !strings.HasSuffix(near, ".json") {
 		body, err := sources.AsJSON(near, data)
-		if err != nil && (strings.Contains(string(data), "packageManager") || strings.Contains(string(data), `\`)) {
+		if err != nil && sources.MayHide(data, "packageManager") {
 			return "", near, probe.ErrNotRead
 		}
 		data = body
@@ -164,7 +165,11 @@ func (c *runCtx) pnpmAsked(host policy.Version) (text, file string, err error) {
 			}
 		}
 		for _, e := range all {
-			if version, _ := e["version"].(string); (e["name"] == "pnpm" || e["name"] == "?") && version != "" {
+			version, _ := e["version"].(string)
+			if n, ok := e["version"].(float64); ok {
+				version = strconv.FormatFloat(n, 'f', -1, 64)
+			}
+			if (e["name"] == "pnpm" || e["name"] == "?") && version != "" {
 				if fail, _ := e["onFail"].(string); fail == "warn" || fail == "ignore" {
 					return "", "", nil
 				}

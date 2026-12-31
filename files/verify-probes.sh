@@ -942,8 +942,9 @@ scv_pnpm_get() { # <kebab-case key> -> the value pnpm reports from its files
 # packageManager is an error. Keep equal to the one in action/harden.sh (tests/ci/18-release.bats).
 SCV_PNPM_MANIFEST_PY='import json, re, sys
 STR = r"\x22(?:[^\x22\\\x00-\x1f]|\\[\x22\\/bfnrt]|\\u[0-9a-fA-F]{4})*\x22"
-JSON5 = re.compile(r"[ \t\n\r]+|//[^\n\r\u2028\u2029]*|/\*(?s:.*?)\*/|" + STR + r"|\x27(?:[^\x27\\\x00-\x1f]|\\\x27)*\x27|[{}\[\]:,]|[A-Za-z_$][\w$]*|[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?")
-FLOW = re.compile(r"[ \n\r]+|\x22[^\x22\\\n\r]*\x22|\x27[^\x27\n\r]*\x27(?!\x27)|[{}\[\]:,]|[\w@^~<=.*+$/][^{}\[\],:\x22\x27#&\n\r]*")
+ESC = r"\\[\x22\x27\\/bfnrt]|\\u[0-9a-fA-F]{4}"
+JSON5 = re.compile(r"[ \t\n\r]+|//[^\n\r\u2028\u2029]*|/\*(?s:.*?)\*/|\x22(?:[^\x22\\\x00-\x1f]|" + ESC + r")*\x22|\x27(?:[^\x27\\\x00-\x1f]|" + ESC + r")*\x27|[{}\[\]:,]|[A-Za-z_$][\w$]*|[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?")
+FLOW = re.compile(r"[ \n\r]+|" + STR + r"|\x27[^\x27\n\r]*\x27(?!\x27)|[{}\[\]:,]|[\w@^~<=.*+$/][^{}\[\],:\x22\x27#&\n\r]*")
 KEY = re.compile(r"(?:\x22([^\x22\\]*)\x22|\x27([^\x27]*)\x27|([\w$./~^+(][^\s\x22\x27:#]*(?::[^\s\x22\x27:#]+)*)) *:(?: +(.*))?$")
 def tokens(t, kind):  # JSON5, or {..} and [..] of YAML, as Python data
     out, at = [], 0
@@ -956,22 +957,22 @@ def tokens(t, kind):  # JSON5, or {..} and [..] of YAML, as Python data
             continue
         if s in "}]" and out and out[-1] == ",":
             out.pop()
-        if s[0] == "\x27" or kind is FLOW and s[0] == "\x22":
-            s = json.dumps(s[1:-1] if kind is FLOW else s[1:-1].replace("\\\x27", "\x27"))
+        if kind is JSON5 and s[0] in "\x22\x27":
+            s = "\x22" + re.sub(r"\\.|\x22", lambda m: {"\\\x27": "\x27", "\x22": "\\\x22"}.get(m.group(0), m.group(0)), s[1:-1]) + "\x22"
+        elif s[0] == "\x27":
+            s = json.dumps(s[1:-1])
         elif s[0] == "\x22" or s in "{}[]:," or kind is JSON5 and s in ("true", "false", "null"):
             pass
-        elif kind is JSON5 and (s[0].isdigit() or s[0] in "+-."):
-            s = "0"
         else:
             s = json.dumps(s.strip())
         out.append(s)
     return json.loads(" ".join(out))
 def scalar(v):  # what stands behind a key or a dash, on this line alone
     if v[:1] in ("\x22", "\x27"):
-        m = re.match(r"(?:\x22([^\x22\\]*)\x22|\x27([^\x27]*)\x27)(?: *| +#.*)$", v)
+        m = re.match("(?:(" + STR + r")|\x27((?:[^\x27]|\x27\x27)*)\x27)(?: *| +#.*)$", v)
         if not m:
             raise ValueError
-        return m.group(1) or m.group(2) or ""
+        return json.loads(m.group(1)) if m.group(1) else m.group(2).replace("\x27\x27", "\x27")
     v = re.split(r"(?:^|(?<= ))#", v, maxsplit=1)[0].rstrip(" ")
     if v[:1] in ("{", "["):
         return tokens(v, FLOW)
@@ -1007,6 +1008,8 @@ def yaml(t):
                 if at[-1][2] is not None or at[-1][3] in ("", "packageManager"):
                     raise ValueError
                 dash = n
+            if n - start > 100:
+                raise ValueError
             n += len(s) - len(s[1:].lstrip(" "))
             s = s[1:].lstrip(" ")
         if dash is not None and n <= dash:
@@ -1046,7 +1049,10 @@ def manifest(name):  # a package.json, .json5 or .yaml. ValueError: not read exa
         else:
             d = yaml(t) if name.endswith(".yaml") else tokens(t, JSON5)
     except (ValueError, RecursionError):
-        if re.search(r"packageManager|neverBuilt|\\", t):
+        # pnpm takes no version from a package.json that is no JSON (MEASURED, 10.34.10 and
+        # 12.31.0). The others may hold the name, also spelled with an escape.
+        if not name.endswith(".json") and (re.search("packageManager|neverBuilt", t) or re.search(
+                r"[^\W\d_bfnrtv]|[\r\n\u2028\u2029]", "".join(re.findall(r"\\(.)", t, re.S)))):
             raise ValueError
         d = {}
     return d if isinstance(d, dict) else {}
@@ -1190,7 +1196,7 @@ else
       names*)
         pnnamed=$pnpv
         if scv_pnpm_old_blocked "$pnv" "$pns"; then pnproj=""
-        elif [ "$pnpv" = "?" ] && ! scv_ver_ge "$pnv" 10.26; then pnproj=""; pnnamed=""
+        elif [ "$pnpv" = "?" ] && ! scv_ver_ge "$pnv" 10.26; then pnproj=""
         else pns=named; fi ;;
       all*)
         # The pnpm that runs is the named one, and 10 and 11 read different files. What the

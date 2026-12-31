@@ -145,7 +145,7 @@ home_state() {
   [ "$(rec wrappers_deployed)" = "bun,bunx" ]
   # and it is the wrapper that runs
   run agent_sh "PATH='$d':\$PATH; bun x"
-  [[ "$output" == *"ARGS=[--no-install x]"* ]]
+  [[ "$output" == *"ARGS=[--no-install -c= x]"* ]]
 }
 
 # link_into_home <tool> <version line>: <tool> under TEST_HOME, in ~/.<tool>/bin, and a
@@ -215,7 +215,7 @@ link_into_home() {
   [[ "$output" != *"no wrapper, because"* ]]
   # and it is the wrapper that runs
   run agent_sh "bun x"
-  [[ "$output" == *"ARGS=[--no-install x]"* ]]
+  [[ "$output" == *"ARGS=[--no-install -c= x]"* ]]
 }
 
 # ---------------------------------------------------------------- npm ----

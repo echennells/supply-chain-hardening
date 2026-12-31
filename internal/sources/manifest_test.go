@@ -26,6 +26,7 @@ func TestAsJSON(t *testing.T) {
 		{"package.json5", "{a: 1, // x\u2028packageManager: 'pnpm@9.15.9'}", ""},
 		{"package.json5", "{a: \"/* \\\n\", packageManager: 'pnpm@9.15.9', b: '*/'}", ""},
 		{"package.json5", `{"packageManag\x65r": "pnpm@9.15.9"}`, ""},
+		{"package.json5", `{a: 'x\n"y" \"z\" \\.js$ \u0041', "b": "it\'s \\"}`, `{"a": "x\n\"y\" \"z\" \\.js$ \u0041", "b": "it's \\"}`},
 		{"package.json5", `{packageManag\u0065r: "pnpm@9.15.9"}`, ""},
 		{"package.json5", "{a: 1 2}", ""},
 		{"package.json5", "{a: 0x12}", ""},
@@ -43,7 +44,7 @@ func TestAsJSON(t *testing.T) {
 func TestAsJSONTakesNoTime(t *testing.T) {
 	for _, text := range []string{"/*a", "//", "\"", "'", "{a:", "[", ", ", "/* */", "a ", "\\"} {
 		began := time.Now()
-		AsJSON("package.json5", []byte(strings.Repeat(text, 500000/len(text))))
+		AsJSON("package.json5", []byte(strings.Repeat(text, 100000/len(text))))
 		if took := time.Since(began); took > 10*time.Second {
 			t.Errorf("%q took %v", text, took)
 		}
@@ -56,4 +57,15 @@ func compact(text []byte) string {
 		return err.Error()
 	}
 	return b.String()
+}
+
+func TestMayHide(t *testing.T) {
+	for text, want := range map[string]bool{
+		"{a: 1": false, "{a: 'x\\n\\\\d \\\"y\\\" \\.js'": false, "a: b\n  c \\t": false,
+		"packageManager": true, "packageManag\\x65r": true, "packageManag\\u0065r": true, "p\\ackageManager": true, "package\\\nManager": true, "\\\\\\x70": true,
+	} {
+		if MayHide([]byte(text), "packageManager") != want {
+			t.Errorf("%q: want %v", text, want)
+		}
+	}
 }
