@@ -227,7 +227,7 @@ sch verify --project --json
 
 | Rule | Meaning | Next step |
 |---|---|---|
-| `npm-init` | A string script in `package.json` directly invokes `node init` in a recognized command position. Review by itself, high with a sibling named `init` or a recognized entry under `init/`. | Inspect the script and its entry point, including the commit that introduced them. |
+| `npm-init` | A script in `package.json` directly invokes `node init` in a recognized command position. Review by itself, high with a sibling named `init` or a recognized entry under `init/`. | Inspect the script and its entry point, including the commit that introduced them. |
 | `padded-config` | A wide horizontal gap precedes nonblank text in a selected build config. High. | View the entire line with whitespace visible and compare to a known good revision. |
 | `padded-helper` | A wide gap precedes text in an extensionless `init` or selected helper under `.vscode`. Review. | Check the full line and callers. |
 | `editor-delegate` | A helper directly under `.vscode` invokes an extensionless file there via a recognized runtime. Review. | Follow the chain from the task to the final file. |
@@ -236,7 +236,7 @@ sch verify --project --json
 | `env-ignore-removed` | A selected ignore pattern is missing or negated compared with the baseline. Review. | Check whether secrets are still excluded. |
 | `new-script-prefix` | A new `node FILE &&` command precedes the baseline command in `dev`, `build`, `start` or `test`. Review. | Read the helper and confirm why it now runs first. |
 | `runtime-asset` | A package script or task appears to use a font or image as a runtime entry point. High. | Verify the target's type and purpose without launching it. |
-| `folder-open`, `hidden-startup` | A VS Code task requests automatic startup, possibly with hidden output. Review. | Inspect the command, platform overrides and any delegated tasks before granting workspace trust. |
+| `folder-open`, `hidden-startup` | A VS Code task requests automatic startup, with any trigger other than `default`, possibly with hidden output. Review. | Inspect the command, platform overrides and any delegated tasks before granting workspace trust. |
 | `unread`, `limit` | A selected file, tree or branch was unreadable or a resource limit was reached. | Resolve the cause or review smaller directories separately. |
 
 [OpenSourceMalware's campaign research](https://opensourcemalware.com/blog/polinrider-redundancy-eslint-gitlab)
@@ -251,8 +251,20 @@ Vite, Next, Nuxt, Svelte, ESLint, webpack, Rollup, Astro, Babel, Prisma, Prettie
 Vitest and Jest configs with JS or TS extensions including CJS, ESM and TS
 variants, along with several tool-specific rc files. The padding threshold
 is 160 columns, estimating tabs at four. It includes Unicode spaces and
-gaps interrupted by empty block comments.
-Task files are `.vscode/tasks.json` including comments and trailing commas.
+characters that have no width. Gaps of eight columns or more add up along a
+line. After such a gap, a build config can end in a comment of plain words.
+Any other text there is a finding.
+
+VS Code tasks are read from `.vscode/tasks.json`, from `tasks` in
+`.vscode/settings.json` and from `*.code-workspace` files, including comments
+and trailing commas. The scan combines a shared command, its arguments and the
+sections for each platform as VS Code does. It reports a file as `unread` when
+it uses `taskSelector` or dotted keys for tasks, or when a line comment contains
+a Unicode line separator.
+
+pnpm 10, pnpm 11 and Yarn 1 also run a script that `package.json` gives as a
+list, joined with commas. The scan reads such a list in the same way.
+Only folders named exactly `.git` and `node_modules` are skipped.
 Reports show paths, rule descriptions and optional line numbers. File contents
 and script bodies are omitted. Review paths and ref names before sharing output.
 

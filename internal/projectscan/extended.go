@@ -270,14 +270,12 @@ func nearbyCalls(data []byte) int {
 
 func (s *scanner) scriptPipelines(name string, doc manifest) {
 	for _, entry := range doc.Scripts {
+		// Composer runs the entries of a list one by one.
 		var lines []string
-		var single string
-		if json.Unmarshal(entry, &single) == nil {
-			lines = []string{single}
-		} else if json.Unmarshal(entry, &lines) != nil {
-			continue
+		if json.Unmarshal(entry, &lines) != nil {
+			lines = nil
 		}
-		for _, line := range lines {
+		for _, line := range append(lines, scriptCommand(entry)) {
 			if pipeInterpreter.MatchString(line) {
 				s.pipe(name, 0)
 				return

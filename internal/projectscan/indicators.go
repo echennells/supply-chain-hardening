@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -136,6 +137,38 @@ func readManifest(data []byte) (manifest, bool) {
 	return manifest{Scripts: scripts}, ok && valid
 }
 
+// scriptCommand returns the command that a package script runs. pnpm 10, pnpm 11
+// and Yarn 1 also run a list, whose entries JavaScript joins with commas.
+func scriptCommand(raw json.RawMessage) string {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var value any
+	if dec.Decode(&value) != nil {
+		return ""
+	}
+	var text strings.Builder
+	joinScript(&text, value)
+	return text.String()
+}
+
+func joinScript(text *strings.Builder, value any) {
+	switch v := value.(type) {
+	case string:
+		text.WriteString(v)
+	case json.Number:
+		text.WriteString(v.String())
+	case bool:
+		text.WriteString(strconv.FormatBool(v))
+	case []any:
+		for i, entry := range v {
+			if i > 0 {
+				text.WriteByte(',')
+			}
+			joinScript(text, entry)
+		}
+	}
+}
+
 var nodePrefix = regexp.MustCompile(`^node[ \t]+(?:"[^"]+"|'[^']+'|[^;&| \t]+)[ \t]*&&[ \t]*(.+)$`)
 
 func (s *scanner) recordScripts(name string, pkg manifest, base bool) {
@@ -144,12 +177,10 @@ func (s *scanner) recordScripts(name string, pkg manifest, base bool) {
 	}
 	s.hooks(name, pkg, base)
 	for _, event := range []string{"dev", "build", "start", "test"} {
-		var command string
-		raw, ok := pkg.Scripts[event]
-		if !ok || json.Unmarshal(raw, &command) != nil {
+		command := strings.TrimSpace(scriptCommand(pkg.Scripts[event]))
+		if command == "" {
 			continue
 		}
-		command = strings.TrimSpace(command)
 		key := scriptKey{name, event}
 		if base {
 			s.priorScripts[key] = sha256.Sum256([]byte(command))

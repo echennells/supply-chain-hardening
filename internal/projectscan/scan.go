@@ -276,9 +276,9 @@ func (s *scanner) selected(name string) bool {
 	return candidate(name) || (s.Extended && (extraCandidate(name) || (s.priorScripts != nil && sourceFile(name))))
 }
 
-func skipDir(base string) bool {
-	return strings.EqualFold(base, ".git") || strings.EqualFold(base, "node_modules")
-}
+// Exact names only. On a file system that tells case apart, NODE_MODULES is an
+// ordinary folder of the project. Elsewhere the tools write these spellings.
+func skipDir(base string) bool { return base == ".git" || base == "node_modules" }
 
 func (s *scanner) skipLink(name string) {
 	s.SkippedLinks++

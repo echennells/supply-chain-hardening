@@ -5,7 +5,6 @@ package projectscan
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/json"
 	"path"
 	"regexp"
 	"strings"
@@ -73,13 +72,8 @@ func (s *scanner) hooks(name string, pkg manifest, base bool) {
 		return
 	}
 	for _, event := range []string{"preinstall", "install", "postinstall", "prepare", "predev", "prestart", "prebuild", "pretest", "preprepare", "postprepare", "prepublishOnly", "prepack", "postpack", "dependencies", "postdev", "poststart", "postbuild", "posttest"} {
-		raw, ok := pkg.Scripts[event]
-		if !ok {
-			continue
-		}
-		var command string
-		if json.Unmarshal(raw, &command) == nil && strings.TrimSpace(command) != "" {
-			s.change(name, event, sha256.Sum256([]byte(strings.TrimSpace(command))), base)
+		if command := strings.TrimSpace(scriptCommand(pkg.Scripts[event])); command != "" {
+			s.change(name, event, sha256.Sum256([]byte(command)), base)
 		}
 	}
 }

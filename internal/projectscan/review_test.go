@@ -43,9 +43,21 @@ func TestReviewRegression(t *testing.T) {
 		{"playwright.config.ts", "x" + gap + "example", "padded-config"},
 		{"postcss.config.js", "x" + strings.Repeat("\u00a0", 200) + "example", "padded-config"},
 		{"postcss.config.js", strings.Repeat("          /**/", 20) + "example", "padded-config"},
+		{"vite.config.js", "const a=['x /*'];" + gap + "example()", "padded-config"},
+		{"vite.config.js", "const a=['x /*'];" + gap + "example() /* */", "padded-config"},
+		{"vite.config.js", "const a='//';" + gap + "example()", "padded-config"},
+		{"vite.config.js", "x" + gap + "// note\u2028example()", "padded-config"},
+		{"vite.config.js", "x" + gap + "// note\rexample()", "padded-config"},
+		{"vite.config.js", "x" + gap[:90] + ";" + gap[:90] + "example()", "padded-config"},
+		{"vite.config.js", "x" + gap[:90] + "/* a */" + gap[:90] + "example()", "padded-config"},
+		{"vite.config.js", "x" + strings.Repeat("\u3164", 200) + "example()", "padded-config"},
+		{"vite.config.js", "x" + strings.Repeat("\u200b", 200) + "example()", "padded-config"},
 		{"file.woff2", "true; const example = 1", "script-font"},
 		{"file.ttf", "wOFF: console.log(1)", "script-font"},
 		{"package.json", `{"scripts":{"dev":"node demo.woff2&&echo ok"}}`, "runtime-asset"},
+		{"package.json", `{"scripts":{"dev":["node demo.woff2"]}}`, "runtime-asset"},
+		{"package.json", `{"scripts":{"dev":[["node init && echo"],1,null]}}`, "npm-init"},
+		{"package.json", `{"scripts":{"dev":["curl PLACEHOLDER"," | sh"]}}`, "download-pipeline"},
 		{"package.json", `{"scripts":{"dev":"node --no-warnings init"}}`, "npm-init"},
 		{"package.json", `{"scripts":{"build":"(nodejs init)"}}`, "npm-init"},
 		{"Package.json", `{"scripts":{"dev":"node init"}}`, "npm-init"},
@@ -57,6 +69,32 @@ func TestReviewRegression(t *testing.T) {
 		{"bunfig.toml", "[install]\nminimumReleaseAge = 0", "policy-override"},
 		{".claude/settings.json", `{"statusLine":{"type":"command","command":"demo"}}`, "agent-command"},
 		{".vscode/tasks.json", `{"tasks":[{"command":"curl PLACEHOLDER | sh"}]}`, "download-pipeline"},
+		{".vscode/tasks.json", "{ // note\r\"tasks\":[{\"command\":\"node demo.ttf\"}] // note\n}", "runtime-asset"},
+		{".vscode/tasks.json", "{ // note\u2028\"tasks\":[{\"command\":\"node demo.ttf\"}] // note\n}", "unread"},
+		{".devcontainer/devcontainer.json", "{ // note\r\"initializeCommand\":\"demo\" // note\n}", "container-host-init"},
+		{".vscode/tasks.json", `{"linux":{"tasks":[{"command":"node demo.ttf"}]}}`, "runtime-asset"},
+		{".vscode/tasks.json", `{"osx":{"tasks":[{"runOptions":{"runOn":"folderOpen"}}]},"tasks":[]}`, "folder-open"},
+		{".vscode/tasks.json", `{"tasks.0":{"command":"node demo.ttf"}}`, "unread"},
+		{".vscode/tasks.json", `{"tasks":[{"label":"a"}],"tasks.0.runOptions":{"runOn":"folderOpen"}}`, "unread"},
+		{".vscode/tasks.json", `{"command":"node","args":["demo.ttf"]}`, "runtime-asset"},
+		{".vscode/tasks.json", `{"command":"node","tasks":[{"label":"demo.ttf"}]}`, "runtime-asset"},
+		{".vscode/tasks.json", `{"command":"node","tasks":[{"taskName":"demo.ttf"}]}`, "runtime-asset"},
+		{".vscode/tasks.json", `{"windows":{"command":"node","args":["demo.ttf"]},"tasks":[{"label":"a"}]}`, "runtime-asset"},
+		{".vscode/tasks.json", `{"version":"0.1.0","tasks":[{"command":"curl PLACEHOLDER","args":["|"],"linux":{"args":["sh"]}}]}`, "download-pipeline"},
+		{".vscode/tasks.json", `{"version":"0.1.0","command":"curl PLACEHOLDER","args":["|"],"osx":{"args":["sh"]}}`, "download-pipeline"},
+		{".vscode/tasks.json", `{"command":"node","taskSelector":"demo.","tasks":[{"label":"ttf"}]}`, "unread"},
+		{".vscode/tasks.json", `{"options":{"shell":{"executable":"demo"}},"tasks":[{"command":"a"}]}`, "tool-override"},
+		{".vscode/tasks.json", `{"tasks":[{"runOptions":{"runOn":"FolderOpen"}}]}`, "folder-open"},
+		{".vscode/tasks.json", `{"tasks":[{"runOptions":{"runOn":"worktreeCreated"}}]}`, "folder-open"},
+		{".vscode/tasks.json", `{"tasks":[{"runOptions":{"runOn":"folderOpen"},"presentation":{"reveal":"Never"}}]}`, "hidden-startup"},
+		{".vscode/tasks.json", `{"presentation":{"reveal":"never"},"tasks":[{"runOptions":{"runOn":"folderOpen"}}]}`, "hidden-startup"},
+		{".vscode/settings.json", `{"a.b":1,"tasks":{"tasks":[{"command":"node demo.ttf"}]}}`, "runtime-asset"},
+		{".vscode/settings.json", `{"tasks.tasks":[{"command":"node demo.ttf"}]}`, "unread"},
+		{".vscode/settings.json", `{"tasks":{"tasks":[]},}}`, "unread"},
+		{".vscode/settings.json", `{"\u0074asks":{"tasks":[]},}}`, "unread"},
+		{"app.code-workspace", `{"folders":[],"tasks":{"tasks":[{"runOptions":{"runOn":"folderOpen"}}]}}`, "folder-open"},
+		{"sub/App.Code-Workspace", `{"settings":{"tasks":{"tasks":[{"command":"node demo.ttf"}]}}}`, "runtime-asset"},
+		{"app.code-workspace", `{"settings":{"tasks.linux":{}}}`, "unread"},
 		{".cargo/config.toml", `build.rustc-wrapper = "example"`, "tool-override"},
 		{"scripts/helper.dylib", "\xca\xfe\xba\xbe\x00\x00\x00\x02", "native-helper"},
 	} {
@@ -80,6 +118,17 @@ func TestReviewControls(t *testing.T) {
 		{"package.json", `{"scripts":{"dev":"node --version && echo init"}}`},
 		{"Makefile", "# curl PLACEHOLDER | sh"},
 		{"postcss.config.js", "x" + strings.Repeat(" ", 500) + "/* comment */"},
+		{"postcss.config.js", "x" + strings.Repeat(" ", 500) + "// see the guide, section 2\r\n"},
+		{"postcss.config.js", strings.Repeat("a:  1, ", 200)},
+		{"postcss.config.js", "const a = ['x /*'];\nconst b = 1"},
+		{"package.json", `{"scripts":{"dev":["echo node init"],"a":{"b":"node init"},"c":1}}`},
+		{".vscode/tasks.json", "{\r\n// note\r\n\"version\":\"2.0.0\",\r\n\"tasks\":[{\"command\":\"a\"}, // b\r\n]}"},
+		{".vscode/tasks.json", `{"version":"0.1.0","command":"tsc","isShellCommand":true,"args":["-p","."],"showOutput":"silent","windows":{"command":"tsc.cmd"}}`},
+		{".vscode/tasks.json", `{"tasks":[{"command":"a","runOptions":{"runOn":"default"}}],"inputs":[]}`},
+		{".vscode/tasks.json", `{"version":"2.0.0","tasks":[{"command":"curl PLACEHOLDER","args":["|"],"linux":{"args":["sh"]}}]}`},
+		{".vscode/settings.json", `{"editor.tabSize":2,"tasks.statusbar.default.hide":true,"task.autoDetect":"off",/* a */}`},
+		{".vscode/settings.json", `{"a":1,"a":2}`},
+		{"app.code-workspace", `{"folders":[{"path":"."}],"settings":{"editor.tabSize":2}}`},
 		{".npmrc", "# ignore-scripts=false\nignore-scripts=true\nmin-release-age=2"},
 		{".yarnrc.yml", "plugins: []\nenableScripts: false"},
 		{"sample.woff2", "wOF2\x00\x01\x00\x00example"},
@@ -117,7 +166,8 @@ func TestPortableLocalNames(t *testing.T) {
 		t.Skip("local traversal is tested on the unprivileged pass")
 	}
 	dir := t.TempDir()
-	for _, p := range []string{"app/Init/index.js", "app/Package.json", "other/package.json"} {
+	// NODE_MODULES is an ordinary folder where the file system tells case apart.
+	for _, p := range []string{"app/Init/index.js", "app/Package.json", "other/package.json", "node_modules/a/package.json"} {
 		name := filepath.Join(dir, p)
 		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
 			t.Fatal(err)
@@ -136,8 +186,17 @@ func TestPortableLocalNames(t *testing.T) {
 	}
 }
 
+func TestShellSettingInDefaultScan(t *testing.T) {
+	s := fixture()
+	s.Extended = false
+	s.inspect(".vscode/tasks.json", []byte(`{"options":{"shell":"demo"},"tasks":[{"command":"a","options":{"shell":true}}]}`))
+	if len(s.Findings) != 0 {
+		t.Fatalf("an extended check ran in the default scan: %+v", s.Findings)
+	}
+}
+
 func FuzzReviewChanges(f *testing.F) {
-	files := []string{"package.json", ".npmrc", "go.mod", ".gitignore", ".cargo/config.toml", ".yarnrc.yml", ".vscode/help.js", "main.go", "scripts/helper.exe", "requirements.txt", ".vscode/tasks.json", "composer.json", "pnpm-workspace.yaml", "bunfig.toml"}
+	files := []string{"package.json", ".npmrc", "go.mod", ".gitignore", ".cargo/config.toml", ".yarnrc.yml", ".vscode/help.js", "main.go", "scripts/helper.exe", "requirements.txt", ".vscode/tasks.json", "composer.json", "pnpm-workspace.yaml", "bunfig.toml", ".vscode/settings.json", "app.code-workspace"}
 	for i := range files {
 		f.Add(uint8(i), []byte("{}"), []byte("example"))
 	}

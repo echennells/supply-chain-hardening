@@ -142,6 +142,14 @@ func TestWorkingFiles(t *testing.T) {
 	}
 }
 
+func TestSkippedFolders(t *testing.T) {
+	for base, skip := range map[string]bool{"node_modules": true, ".git": true, "NODE_MODULES": false, "Node_Modules": false, ".GIT": false, "node_modules2": false} {
+		if skipDir(base) != skip {
+			t.Errorf("wrong decision for %q", base)
+		}
+	}
+}
+
 func FuzzProjectFiles(f *testing.F) {
 	files := []string{"package.json", ".vscode/tasks.json", ".mcp.json", "postcss.config.js", "icon.woff", ".gitignore", "composer.json", ".claude/settings.json", ".devcontainer/devcontainer.json", "setup.py"}
 	for i, seed := range []string{`{"scripts":{"dev":"node init"}}`, `{"tasks":[/*text*/{},]}`, `{"servers":{}}`, strings.Repeat("\t", 50) + "example", "wOFF", ".env\n", `{"scripts":{}}`, `{"hooks":{}}`, `{}`, "# example\n"} {

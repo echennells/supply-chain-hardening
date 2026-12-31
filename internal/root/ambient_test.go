@@ -149,6 +149,7 @@ var purePkgs = map[string]string{
 	"strconv":         "number formatting",
 	"strings":         "string functions",
 	"sync":            "locks and once-values",
+	"unicode":         "character classes",
 	"unicode/utf16":   "text of a Windows variable to and from bytes",
 	"unicode/utf8":    "UTF-8 decoding",
 }
@@ -1566,7 +1567,7 @@ func ambientControls(t *testing.T, s *scanner, mod, all []listedPkg) {
 		{"value", m + "internal/proc", "package proc\nimport \"os\"\nfunc sanitizeFDs() { f := os.Open; f(\"/dev/fd\") }\n", "used as a value"},
 		{"embed", m + "internal/root", "package root\nimport \"os\"\ntype w struct{ *os.File }\nfunc poc4(x w) error { return x.Chdir() }\n", "os.(*File).Chdir"},
 		{"linkname", m + "internal/root", "package root\nimport _ \"unsafe\"\n//go:linkname poc4 os.Getenv\nfunc poc4(string) string\n", "go:linkname"},
-		{"import", m + "internal/root", "package root\nimport \"unicode\"\nvar _ = unicode.IsUpper\n", "is not reviewed"},
+		{"import", m + "internal/root", "package root\nimport \"container/list\"\nvar _ = list.New\n", "is not reviewed"},
 		{"syscall", m + "internal/trust", "package trust\nimport \"syscall\"\nfunc readLinkFD(n uintptr) { syscall.Syscall(n, 0, 0, 0) }\n", "must be a constant"},
 
 		// Review 5 R5-1 bypass classes (B01..B31, X04..X11)

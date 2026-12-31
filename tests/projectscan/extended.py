@@ -37,6 +37,13 @@ add('.vscode/tasks.json', 'folder-open',
 add('.vscode/tasks.json', 'hidden-startup',
     '{"tasks":[{"hide":true,"runOptions":{"runOn":"folderOpen"}}]}',
     '{"tasks":[{"hide":true}]}')
+add('.vscode/tasks.json', 'tool-override',
+    '{"options":{"shell":{"executable":"demo"}},"tasks":[{"command":"echo"}]}',
+    '{"options":{"cwd":"demo"},"tasks":[{"command":"echo"}]}')
+add('.vscode/settings.json', 'download-pipeline',
+    json.dumps({'tasks': {'tasks': [{'command': pipeline}]}}), '{"tasks":{"tasks":[{"command":"echo"}]}}')
+add('demo.code-workspace', 'folder-open',
+    '{"settings":{"tasks":{"tasks":[{"runOptions":{"runOn":"folderOpen"}}]}}}', '{"settings":{"editor.tabSize":2}}')
 add('.vscode/helper.sh', 'editor-delegate', 'node .vscode/demo', 'echo demo')
 add('icon.woff2', 'script-font', 'const label = 1', b'wOF2abcdef')
 add('.gitignore', 'ignore-markers', 'config.bat\nbranch_structure.json', 'config.bat')
@@ -44,6 +51,7 @@ add('package.json', 'runtime-asset', script('node demo.ttf'), script('echo demo.
 for name in ['Makefile', 'Dockerfile', '.envrc']:
     add(name, 'download-pipeline', pipeline, 'curl PLACEHOLDER')
 add('package.json', 'download-pipeline', script(pipeline), script('echo demo'))
+add('package.json', 'download-pipeline', script(['curl PLACEHOLDER', ' | sh']), script(['curl PLACEHOLDER', 'sh']))
 add('composer.json', 'download-pipeline',
     json.dumps({'scripts': {'test': [pipeline]}}), '{"scripts":{"test":["echo demo"]}}')
 for name in ['setup.py', 'conftest.py', 'pnpmfile.cjs']:
