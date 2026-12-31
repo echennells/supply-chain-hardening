@@ -166,7 +166,9 @@ func TestCargoLock(t *testing.T) {
 // What a name stands for depends on the project's composer.json.
 func TestComposerNames(t *testing.T) {
 	const json = `{"scripts":{"test":"phpunit","check":["@test"],"req":"x","post-install-cmd":"y"},"scripts-aliases":{"test":["i","t"]}}`
-	files := map[string]string{"/home/u/app/composer.json": json, "/home/u/app/src/a.php": "", "/home/u/other/composer.json": `{"scripts":[]}`, "/home/u/composer.json": json}
+	files := map[string]string{"/home/u/app/composer.json": json, "/home/u/app/src/a.php": "", "/home/u/other/composer.json": `{"scripts":[]}`, "/home/u/composer.json": json,
+		// PHP tells upper from lower case in a key.
+		"/home/u/case/composer.json": `{"scripts":{"test":"x","req":"x"},"Scripts":null,"SCRIPTS":{"install":"x"}}`}
 	for _, tt := range []struct{ work, in, want string }{
 		{"/home/u/app", "test --filter Foo", "--no-plugins test --filter Foo"},
 		{"/home/u/app", "t", "--no-plugins t"},
@@ -180,10 +182,63 @@ func TestComposerNames(t *testing.T) {
 		{"/home/u/other", "req x --working-dir=/home/u/app", "REFUSE"},
 		{"/home/u/new", "req x", "--no-plugins --no-scripts req x"}, // not from the home folder
 		{"/home/u/app", "post-install-cmd", "--no-plugins post-install-cmd"},
+		{"/home/u/case", "test", "--no-plugins test"},
+		{"/home/u/case", "req x", "REFUSE"},
+		{"/home/u/case", "install", "--no-plugins --no-scripts install"},
 	} {
 		got, _, err := Policy{Hours: 48, Intel: "none"}.arguments("composer", strings.Fields(tt.in), around(t, tt.work, files))
 		if (err != nil) != (tt.want == "REFUSE") || err == nil && strings.Join(got, " ") != tt.want {
 			t.Errorf("%s: composer %s: %q %v, want %q", tt.work, tt.in, got, err, tt.want)
+		}
+	}
+}
+
+// Composer ends well without the plugins of a project and does not say who left
+// them out, so the wrapper does, where the project counts on them.
+func TestComposerSaysWhatIsMissing(t *testing.T) {
+	files := map[string]string{
+		"/home/u/sym/composer.json":   `{"config":{"allow-plugins":{"symfony/flex":true,"php-http/discovery":false}}}`,
+		"/home/u/all/composer.json":   `{"config":{"allow-plugins": true }}`,
+		"/home/u/no/composer.json":    `{"config":{"allow-plugins":{"symfony/flex":false}}}`,
+		"/home/u/other/composer.json": `{"Config":{"allow-plugins":true},"config":{"Allow-Plugins":true}}`,
+		"/home/u/plain/composer.json": `{"require":{"php":"^8.2"}}`,
+		"/home/u/odd/composer.json":   `{"config":["allow-plugins"],"scripts":7}`,
+		"/home/u/mine/composer.json":  `{"config":{"allow-plugins":true},"scripts":{"deploy":"x"}}`,
+		"/home/u/alias/composer.json": `{"config":{"allow-plugins":true},"scripts":{"t":"x"},"scripts-aliases":{"t":["i"]}}`,
+		"/home/u/same/composer.json":  `{"config":{"allow-plugins":true},"scripts":{"install":"x"}}`,
+	}
+	for _, tt := range []struct {
+		work, in, want string
+	}{
+		{"/home/u/new", "create-project symfony/skeleton app", "stays unfinished"},
+		{"/home/u/new", "create laravel/laravel app", "stays unfinished"},
+		{"/home/u/sym", "install", "allows plugins"},
+		{"/home/u/sym", "i", "allows plugins"},
+		{"/home/u/sym", "req x", "allows plugins"},
+		{"/home/u/all", "update", "allows plugins"},
+		{"/home/u/new", "-d ../sym up", "allows plugins"},
+		{"/home/u/sym", "show", ""},
+		{"/home/u/sym", "dump-autoload", ""},
+		{"/home/u/no", "install", ""},
+		{"/home/u/other", "install", ""},
+		{"/home/u/plain", "install", ""},
+		{"/home/u/odd", "install", ""},
+		{"/home/u/mine", "deploy", ""},
+		{"/home/u/same", "install", "allows plugins"}, // Composer runs its own command
+		{"/home/u/sym", "install --help", ""},
+		{"/home/u/sym", "install --no-plugins", ""},
+		{"/home/u/new", "create-project -h", ""},
+		{"/home/u/new", "create-project laravel/laravel app --no-plugins", "stays unfinished"}, // its scripts are left out
+		{"/home/u/alias", "i", ""},                                                             // refused, and then nothing else is said
+		{"/home/u/alias", "install", "allows plugins"},
+		{"/home/u/sym", "", ""},
+		{"/home/u/sym", "--version", ""},
+	} {
+		at, said := around(t, tt.work, files), ""
+		at.say = func(s string) { said += s }
+		if _, _, err := (Policy{Hours: 48, Intel: "none"}).arguments("composer", strings.Fields(tt.in), at); (err != nil) != (tt.work == "/home/u/alias" && tt.in == "i") ||
+			(tt.want == "") != (said == "") || !strings.Contains(said, tt.want) {
+			t.Errorf("%s: composer %s said %q %v, want %q", tt.work, tt.in, said, err, tt.want)
 		}
 	}
 }

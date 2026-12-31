@@ -169,9 +169,9 @@ func composerBuiltin(cmd string) (name string, several bool) {
 	return name, false
 }
 
-// composerScript reports how the project's composer.json defines cmd: "script"
-// for a key of "scripts", "alias" for one of its "scripts-aliases".
-func (p place) composerScript(args []string, cmd string) string {
+// composerProject is the project's composer.json, by its keys. PHP tells upper
+// from lower case in a key, and so do these maps: a struct of Go would not.
+func (p place) composerProject(args []string) map[string]json.RawMessage {
 	dir, given := p.work, false
 	for i, a := range args {
 		if a == "--" {
@@ -196,16 +196,40 @@ func (p place) composerScript(args []string, cmd string) string {
 		}
 		file, ok = p.look(below(dir, name))
 	}
-	var root struct {
-		Scripts map[string]json.RawMessage
-		Aliases map[string]json.RawMessage `json:"scripts-aliases"`
+	return keysOf(file.Head)
+}
+
+// keysOf are the keys of a JSON object, none for anything else.
+func keysOf(raw []byte) map[string]json.RawMessage {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return nil
 	}
-	// One part of another form leaves the others readable.
-	_ = json.Unmarshal(file.Head, &root)
-	if _, ok := root.Scripts[cmd]; ok {
+	return m
+}
+
+// composerWantsPlugins reports a project that allows Composer some plugin.
+func composerWantsPlugins(project map[string]json.RawMessage) bool {
+	allowed := keysOf(project["config"])["allow-plugins"]
+	if string(allowed) == "true" {
+		return true
+	}
+	for _, v := range keysOf(allowed) {
+		if string(v) == "true" {
+			return true
+		}
+	}
+	return false
+}
+
+// composerScript reports how the project's composer.json defines cmd: "script"
+// for a key of "scripts", "alias" for one of its "scripts-aliases".
+func composerScript(project map[string]json.RawMessage, cmd string) string {
+	scripts := keysOf(project["scripts"])
+	if _, ok := scripts[cmd]; ok {
 		return "script"
 	}
-	for script, raw := range root.Aliases {
+	for script, raw := range keysOf(project["scripts-aliases"]) {
 		var names []string
 		if json.Unmarshal(raw, &names) != nil {
 			var one string
@@ -214,7 +238,7 @@ func (p place) composerScript(args []string, cmd string) string {
 			}
 			names = []string{one}
 		}
-		if _, ok := root.Scripts[script]; ok && slices.Contains(names, cmd) {
+		if _, ok := scripts[script]; ok && slices.Contains(names, cmd) {
 			return "alias"
 		}
 	}
