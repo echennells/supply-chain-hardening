@@ -26,8 +26,16 @@ var (
 
 // Match the selection rules portably, including in Git trees. Keep exact
 // path identities for reporting and for grouping packages and branches.
-// Upper case first, since a few letters such as U+017F only fold that way.
-func matchBase(name string) string { return strings.ToLower(strings.ToUpper(path.Base(name))) }
+// A Mac volume also opens a name in which one character stands for two or three
+// letters, and a few letters such as U+017F only fold by way of upper case.
+func matchBase(name string) string { return foldName(path.Base(name)) }
+
+func foldName(name string) string {
+	return joinedLetters.Replace(strings.ToLower(strings.ToUpper(name)))
+}
+
+var joinedLetters = strings.NewReplacer("\u00df", "ss", "\ufb00", "ff", "\ufb01", "fi", "\ufb02", "fl",
+	"\ufb03", "ffi", "\ufb04", "ffl", "\ufb05", "st", "\ufb06", "st")
 
 func initEntry(name string) bool {
 	if matchBase(path.Dir(name)) != "init" {

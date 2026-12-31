@@ -18,7 +18,7 @@ func binaryCandidate(name string) bool {
 	default:
 		return false
 	}
-	switch strings.ToLower(path.Ext(name)) {
+	switch path.Ext(matchBase(name)) {
 	case ".dll", ".exe", ".dylib", ".so", ".node":
 		return true
 	}
@@ -39,7 +39,7 @@ func extraCandidate(name string) bool {
 	case "config", "config.toml":
 		return parent == ".cargo"
 	case "devcontainer.json":
-		return strings.Contains("/"+strings.ToLower(name), "/.devcontainer/")
+		return strings.Contains("/"+foldName(name), "/.devcontainer/")
 	}
 	return binaryCandidate(name) || strings.HasSuffix(b, ".gemspec")
 }

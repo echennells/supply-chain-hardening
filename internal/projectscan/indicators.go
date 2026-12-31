@@ -18,7 +18,7 @@ import (
 const fontPrefix = 4096
 
 func fontFile(name string) bool {
-	switch strings.ToLower(path.Ext(name)) {
+	switch path.Ext(matchBase(name)) {
 	case ".ttf", ".otf", ".woff", ".woff2":
 		return true
 	}
@@ -41,7 +41,7 @@ func editorHelper(name string) bool {
 	if matchBase(path.Dir(name)) != ".vscode" || strings.HasPrefix(matchBase(name), ".") {
 		return false
 	}
-	switch strings.ToLower(path.Ext(name)) {
+	switch path.Ext(matchBase(name)) {
 	case "", ".sh", ".ps1", ".bat", ".cmd", ".js", ".mjs", ".cjs", ".ts":
 		return true
 	}

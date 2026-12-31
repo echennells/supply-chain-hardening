@@ -26,7 +26,10 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
     # file, and the scan must not pass over it.
     missed = []
     for real, alias in [('package.json', 'package.j\u017fon'), ('package.json', 'pac\u212aage.json'),
-                        ('vite.config.js', 'vite.con\ufb01g.js'), ('package.json', 'package\u200b.json')]:
+                        ('vite.config.js', 'vite.con\ufb01g.js'), ('postcss.config.js', 'postc\xdf.config.js'),
+                        ('vitest.config.js', 'vite\ufb06.config.js'), ('package.json', 'package\u200b.json'),
+                        ('package.json', 'package\u200d.json'), ('package.json', 'package\xad.json'),
+                        ('package.json', '\uff50ackage.json')]:
         folder = root / 'alias'
         folder.mkdir()
         gap = 'void 0;' + ' ' * 200 + 'void 0;'

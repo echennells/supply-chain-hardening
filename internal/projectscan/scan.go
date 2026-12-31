@@ -263,7 +263,7 @@ func openAt(dirfd int, name string, dir bool) (*os.File, error) {
 }
 
 func (s *scanner) linkedSettings(base string) bool {
-	switch strings.ToLower(base) {
+	switch foldName(base) {
 	case ".vscode", "init":
 		return true
 	case ".claude", ".cursor", ".devcontainer", ".cargo", ".husky", "scripts", "hooks", "bin":
