@@ -9,8 +9,11 @@ setup() {
   [ "$(uname -s)" = Linux ] || skip "the list of sch's settings is the one of Linux"
 }
 
-# The versions of cmd/sch/hostsettings_test.go: a current one of each tool.
+# The versions of cmd/sch/hostsettings_test.go: a current one of each tool, and none
+# of this machine's own. A real go or dotnet writes more files. Composer's folder is
+# given because it depends on whether the machine has /etc/xdg.
 current_tools() {
+  bare_path
   stub_bin npm 'echo 12.2.3'
   stub_bin pnpm 'echo 12.29.0'
   stub_bin yarn 'echo 4.19.0'
@@ -25,7 +28,7 @@ current_tools() {
 
 @test "every setting in which the Action and sch differ has a reason in the document" {
   current_tools
-  run harden -- --emit=plain
+  run harden PATH="$BARE_PATH" COMPOSER_HOME="$TEST_HOME/.composer" -- --emit=plain
   [ "$status" -eq 0 ]
   run python3 "$BATS_TEST_DIRNAME/host-differences.py" "$TEST_HOME" "$ENV_FILE"
   echo "$output"
@@ -34,13 +37,12 @@ current_tools() {
 
 @test "the comparison sees a setting that changes, one that goes and one that is new" {
   current_tools
-  run harden -- --emit=plain
+  run harden PATH="$BARE_PATH" COMPOSER_HOME="$TEST_HOME/.composer" -- --emit=plain
   [ "$status" -eq 0 ]
   sed -i 's/^minimumReleaseAge: .*/minimumReleaseAge: 1/' "$PNPM_DIR/config.yaml"
   sed -i '/^min-release-age=/d' "$TEST_HOME/.npmrc"
   echo 'export NPM_CONFIG_STRICT_SSL=false' >> "$ENV_FILE"
   mkdir -p "$TEST_HOME/.dotnet"; echo 70f63431 > "$TEST_HOME/.dotnet/11.0.100_MachineId.dotnetUserLevelCache" # .NET 11
-  mkdir -p "$TEST_HOME/.config/go/telemetry/local"; echo 1 > "$TEST_HOME/.config/go/telemetry/local/weekends" # a real Go
   run python3 "$BATS_TEST_DIRNAME/host-differences.py" "$TEST_HOME" "$ENV_FILE"
   echo "$output"
   [ "$status" -eq 1 ]
