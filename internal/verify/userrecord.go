@@ -43,6 +43,9 @@ func (c *runCtx) loadUserRecords() {
 		c.userRec, c.hasUserRec = rec, true
 		return
 	}
+	if rec.Intent.Wrappers {
+		c.otherWrapperRecord = &rec
+	}
 	c.extraHome = rec.Intent
 }
 

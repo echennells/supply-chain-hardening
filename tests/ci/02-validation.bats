@@ -21,6 +21,25 @@ setup() { common_setup; }
   [[ "$output" == *"non-negative integer"* ]]
 }
 
+@test "a yes-or-no input that is neither true nor false is rejected" {
+  # STRICT=True used to give cargo the weaker "fallback".
+  local v
+  for v in STRICT=True WRITE_ETC=1 COMPOSER_ALLOW_PLUGINS=yes; do
+    run harden "$v" ECOSYSTEMS=npm
+    [ "$status" -eq 2 ] || { echo "$v: $status"; echo "$output"; return 1; }
+    [[ "$output" == *"must be true or false, got '${v#*=}'"* ]] || { echo "$output"; return 1; }
+  done
+}
+
+@test "python_source_packages: what is not a package name is rejected before anything is written" {
+  local v
+  for v in ':all:' ':none:' 'a b' '-e' 'x==1.0' 'a"]' "$(printf 'a\nno-binary = :all:')"; do
+    run harden PYTHON_SOURCE_PACKAGES="$v" ECOSYSTEMS=pip,uv -- --emit=plain
+    [ "$status" -eq 2 ] || { echo "'$v': $status"; echo "$output"; return 1; }
+    [ ! -e "$TEST_HOME/.config/pip/pip.conf" ]
+  done
+}
+
 @test "a leading-zero release_age_hours is read as decimal, not octal" {
   # Bash arithmetic reads 072 as octal 58. It passed validation and then gave
   # every derived window 58 hours while the summary said 72.
@@ -616,8 +635,8 @@ NOT_A_VERSION='/home/u/.nvm/versions/node/v22.23.5/lib/node_modules/corepack/dis
 }
 
 @test "packaging: both scripts run by path, the way the action.yml files call them" {
-  # action/action.yml runs `${{ github.action_path }}/harden.sh` and
-  # action/verify/action.yml runs `"${{ github.action_path }}/../verify.sh"`:
+  # action/action.yml runs "$GITHUB_ACTION_PATH/harden.sh" and
+  # action/verify/action.yml runs "$GITHUB_ACTION_PATH/../verify.sh":
   # by path, with no interpreter in front. Everything else in this suite calls
   # them through `bash`, which never needs the execute bit, so commit 7f51aac
   # could drop it from verify.sh (100755 -> 100644) with every test still
@@ -625,8 +644,8 @@ NOT_A_VERSION='/home/u/.nvm/versions/node/v22.23.5/lib/node_modules/corepack/dis
   # denied" and no rows (MEASURED from a `git archive` of that tree).
   local root="$BATS_TEST_DIRNAME/../.." f mode
   # The premise: the action files still call the scripts by path.
-  grep -qF 'run: ${{ github.action_path }}/harden.sh' "$root/action/action.yml"
-  grep -qF '"${{ github.action_path }}/../verify.sh" "${args[@]}"' "$root/action/verify/action.yml"
+  grep -qF '"$GITHUB_ACTION_PATH/harden.sh"' "$root/action/action.yml"
+  grep -qF '"$GITHUB_ACTION_PATH/../verify.sh" "${args[@]}"' "$root/action/verify/action.yml"
   run env -i PATH="$PATH" HOME="$TEST_HOME" "$root/action/harden.sh" --help
   [ "$status" -eq 0 ]
   run env -i PATH="$PATH" HOME="$TEST_HOME" "$root/action/verify/../verify.sh" --help
@@ -654,4 +673,20 @@ NOT_A_VERSION='/home/u/.nvm/versions/node/v22.23.5/lib/node_modules/corepack/dis
   [ "$status" -eq 1 ]
   [ "${#lines[@]}" -eq 1 ]
   [[ "${lines[0]}" == *"f.bats:2: ! true" ]]
+}
+
+@test "a line break in a path or a job id adds no line of its own to the platform files" {
+  local v
+  for v in GRADLE_USER_HOME HARDENING_ENV_FILE HARDENING_OUTPUT_FILE RUNNER_TEMP; do
+    : > "$TEST_TMP/ghenv"; : > "$TEST_TMP/ghout"
+    run harden GITHUB_ACTIONS=true GITHUB_ENV="$TEST_TMP/ghenv" GITHUB_OUTPUT="$TEST_TMP/ghout" GITHUB_STEP_SUMMARY=/dev/null \
+      ECOSYSTEMS=gradle "$v=$TEST_TMP/x"$'\n'"EVIL=1" -- --emit=github
+    echo "$v: $output"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"$v holds a line break"* ]]
+    if grep -r '^EVIL' "$TEST_TMP"; then return 1; fi
+  done
+  run harden CI_JOB_ID=7$'\n'hardening_complete=EVIL ECOSYSTEMS=npm -- --emit=plain
+  [ "$status" -eq 0 ]
+  assert_file_contains "$OUT_FILE" "job_id=7 hardening_complete=EVIL"
 }

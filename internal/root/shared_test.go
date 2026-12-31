@@ -26,7 +26,8 @@ func TestAcceptedOverwriteKeepsReaders(t *testing.T) {
 		}{
 			{0, 0, 0o600, true},
 			{0, testfs.UserGID, 0o640, true},
-			{0, testfs.UserGID, 0o604, true}, // the group may not read it
+			{0, testfs.UserGID, 0o604, true},           // the group may not read it
+			{testfs.UID, testfs.UserGID, 0o604, false}, // the owner is in the group: 0604 of root's shuts them out
 			{0, testfs.UserGID, 0o644, true},
 			{testfs.UID, testfs.UserGID, 0o644, path != "/etc/pip.conf"},
 			{testfs.UID, testfs.UserGID, 0o640, false},
@@ -182,4 +183,122 @@ func TestSystemFilesKeepWaits(t *testing.T) {
 			t.Fatal(xr1Outcomes(rs))
 		}
 	})
+}
+
+// The same holds where nobody was asked: a later apply over a file of sch's
+// that got an access list, and a file that held sch's text before sch came.
+func TestRewriteKeepsReaders(t *testing.T) {
+	const path = "/etc/uv/uv.toml"
+	f := Facts{Now: fixedTestNow}
+	o := func(hours int) Options { return Options{ReleaseAgeHours: hours, Configs: true} }
+	acl := func(tr *testfs.Tree) {
+		t.Helper()
+		b := posixACL(testfs.Nobody, 4, 4)
+		b[len(b)-6] = 4 // others too: the mode stays 0644
+		if err := unix.Setxattr(tr.Path(path), "system.posix_acl_access", b, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused := func(what string, tr *testfs.Tree, ex *Executor, o Options) {
+		t.Helper()
+		before := tr.Snapshot()
+		rs := ex.Apply(context.Background(), o, f)
+		if res := xf1Result(rs, path); res.Outcome != report.Refused || !strings.Contains(res.Detail, "left as it is") {
+			t.Errorf("%s:\n%s", what, xr1Outcomes(rs))
+		}
+		tr.SameSnapshot(before)
+	}
+
+	tr, ex := hostTree(t)
+	if rs := ex.Apply(context.Background(), o(48), f); report.AnyRefused(rs) {
+		t.Fatal(xr1Outcomes(rs))
+	}
+	text, _ := tr.Read(path)
+	acl(tr)
+	refused("a second apply over an access list", tr, ex, o(96))
+	// CONTROL: an apply with nothing to write there leaves it, and says so.
+	if rs := ex.Apply(context.Background(), o(48), f); report.AnyRefused(rs) || xf1Result(rs, path).Outcome != "unchanged" {
+		t.Errorf("nothing to write:\n%s", xr1Outcomes(rs))
+	}
+
+	for _, c := range []struct {
+		uid, gid int
+		mode     uint32
+		ok       bool
+	}{
+		{testfs.UID, testfs.UserGID, 0o600, false},
+		{testfs.UID, testfs.UserGID, 0o604, false},
+		{testfs.UID, testfs.UserGID, 0o644, true},
+		{0, testfs.UserGID, 0o640, true},
+	} {
+		tr, ex := hostTree(t)
+		tr.Dirs("/etc/uv")
+		tr.File(path, text, c.uid, c.gid, c.mode)
+		what := fmt.Sprintf("sch's text before sch, %d:%d %04o", c.uid, c.gid, c.mode)
+		if !c.ok {
+			refused(what, tr, ex, o(48))
+			continue
+		}
+		if rs := ex.Apply(context.Background(), o(48), f); report.AnyRefused(rs) {
+			t.Errorf("%s:\n%s", what, xr1Outcomes(rs))
+		}
+		if st, _ := tr.Stat(path); int(st.Gid) != c.gid {
+			t.Errorf("%s: group %d", what, st.Gid)
+		}
+	}
+}
+
+// What held reads of npm's settings: also a file that npm wrote again without
+// the marks, not a file of the same name that sch did not write, and not what
+// was there before another run let go of the lock.
+func TestHeldReadsOwnFilesOnly(t *testing.T) {
+	f := Facts{Now: fixedTestNow}
+	young := Options{ReleaseAgeHours: 48, Configs: true, NpmVersions: []string{"11.6.2"}}
+	full := Options{ReleaseAgeHours: 48, Configs: true, NpmVersions: []string{"11.19.1"}}
+	npmrcHas := func(tr *testfs.Tree) bool {
+		b, _ := tr.Read("/etc/npmrc")
+		return strings.Contains(b, "\nmin-release-age=")
+	}
+
+	tr, ex := hostTree(t)
+	if rs := ex.Apply(context.Background(), full, f); report.AnyRefused(rs) || !npmrcHas(tr) {
+		t.Fatal(xr1Outcomes(rs))
+	}
+	body, _ := tr.Read("/etc/npmrc")
+	var kept []string
+	for _, l := range strings.Split(body, "\n") {
+		if l != "" && !strings.HasPrefix(l, "#") && !strings.HasPrefix(l, ";") {
+			kept = append(kept, l)
+		}
+	}
+	tr.File("/etc/npmrc", strings.Join(kept, "\n")+"\n", 0, 0, 0o644)
+	if h := ex.held(); !h.NpmAge || !h.NpmAllowGit {
+		t.Errorf("without the marks: %+v", h)
+	}
+
+	tr, ex = hostTree(t)
+	tr.Dirs("/etc/profile.d")
+	const own = "#!/bin/sh\nexport NPM_CONFIG_MIN_RELEASE_AGE=9\nexport NPM_CONFIG_ALLOW_GIT=none\n"
+	tr.File(envLayerPath, own, 0, 0, 0o644)
+	if h := ex.held(); h.NpmAge || h.NpmAllowGit {
+		t.Errorf("somebody else's script: %+v", h)
+	}
+	// CONTROL: sch's own script counts.
+	tr.File(envLayerPath, strings.Replace(own, "\n", "\n# Managed by ansible-supply-chain-security\n", 1), 0, 0, 0o644)
+	if h := ex.held(); !h.NpmAge || !h.NpmAllowGit {
+		t.Errorf("sch's script: %+v", h)
+	}
+
+	tr, ex = hostTree(t)
+	saved := afterCheck
+	t.Cleanup(func() { afterCheck = saved })
+	afterCheck = func() { // the other run, between this one's check and its lock
+		afterCheck = func() {}
+		if rs := ex.Apply(context.Background(), full, f); report.AnyRefused(rs) {
+			t.Fatal(xr1Outcomes(rs))
+		}
+	}
+	if rs := ex.Apply(context.Background(), young, f); report.AnyRefused(rs) || !npmrcHas(tr) {
+		t.Errorf("the other run's wait is gone:\n%s", xr1Outcomes(rs))
+	}
 }

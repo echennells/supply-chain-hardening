@@ -61,9 +61,18 @@ well:
 RUN sch apply                  # as root: /etc, the env layer and the files in /root
 USER node
 RUN sch apply --home-only      # as the user that the image runs as
-RUN sch verify --fail-on=config
+RUN . /etc/profile.d/supply-chain-hardening.sh && sch verify --fail-on=config
 ```
 
+The last line loads the env layer first, because `RUN` starts a shell that does not.
+Without it `sch verify` reports the missing variables as a GAP and the build stops
+(MEASURED in debian:13). The same is true of the containers made from the image:
+[load it with an entrypoint](#load-the-env-layer-with-an-entrypoint).
+
+- **Approved install scripts need one more flag.** The env layer that root writes blocks
+  the scripts of npm whatever its version is, because `sch apply` as root starts no tool.
+  So where that layer is loaded, `npm ci` skips a package that the project approves, and
+  a plain `npm rebuild` does nothing. Run `npm rebuild NAME --ignore-scripts=false`.
 - **Run it as each user that installs packages.** `sch apply` as root protects root, and
   every account only where a tool reads a file in `/etc`: pip, uv, and the npm of Debian
   and Ubuntu. The npm of the node images does not read `/etc/npmrc`. After `sch apply`
@@ -89,7 +98,8 @@ RUN sch verify --fail-on=config
   also shows a GAP for the files of Yarn, Cargo and Composer, which are in root's other record.
   For a user other than root, `sch apply` follows a variable that names a folder of that
   user, and `sch verify` names the others.
-- `sch apply` writes no wrappers.
+- Root cannot install [personal wrappers](v3/wrappers.md). For an ordinary
+  user they are optional and need that user's private directory on PATH.
 - The cutoffs in the files in `/etc` and in root's own files are dates, so what is said
   below about rebuilding counts for them. Another user's own files can say the wait
   itself ([which form sch writes](v3/README.md#uv-pip-wait)).

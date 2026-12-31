@@ -400,7 +400,17 @@ def snapshot(*tops):
                 data = p.read_bytes()
             except PermissionError:
                 data = b"open in sch, which does not share it"
-        sddl = rights(p)
+        end = time.time() + 10
+        while True:
+            try:
+                sddl = rights(p)
+                break
+            except (FileNotFoundError, PermissionError):  # Windows refuses a removed file until the last program lets go of it
+                if not os.path.lexists(p):
+                    return
+                if time.time() > end:
+                    raise
+                time.sleep(0.2)
         if data is not None:  # what a folder hands down; Windows writes it for a file at times, where it says nothing
             sddl = sddl.replace("OICIID", "ID")
         found[key(p)] = (data, sddl, s.st_file_attributes & 0x27)
@@ -461,6 +471,12 @@ def put_back(start):
 def sch(*args):
     p = subprocess.run([SCH, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     return p.returncode, p.stdout + p.stderr
+
+
+def last(text):
+    """The end of what sch says. Where Go gives up, its reason comes first."""
+    why = re.search(r"^(fatal error|panic|runtime): |^Exception 0x", text, re.M)
+    return text[why.start():][:6000] if why else text[-1500:]
 
 
 # ---- interruptions
@@ -1030,7 +1046,7 @@ def swap_runs(part, bob, scene, command, target, tried):
         if state and state[0].startswith(STUCK):  # by sch, which has something open in there
             stuck = n
         check(len(state) < 2 or not state[1], f"{when}: sch touches nothing of the other account", state)
-        check(code in (0, 1) and "goroutine" not in text and (code == 0 or command == ("verify",) or "refused" in text), f"{when}: sch ends well or says what it refuses", (code, text[-1500:]))
+        check(code in (0, 1) and "goroutine" not in text and (code == 0 or command == ("verify",) or "refused" in text), f"{when}: sch ends well or says what it refuses", (code, last(text)))
         check(not (wrong := scene.harm(was)), f"{when}: no harm", "\n    ".join(wrong))
         check(not away, f"{when}: sch asks no other machine", away)
         now = snapshot()
@@ -1164,7 +1180,7 @@ def stormed(part, *_):
             for line in text.splitlines() if command != ("verify",) else ():
                 if line.startswith("refused"):
                     why[line[-110:]] = why.get(line[-110:], 0) + 1
-            check(code == 0 or code == 1 and (command == ("verify",) or "refused" in text), f"sch {command[0]} ends well or says what it refuses", (code, text[-1500:]))
+            check(code == 0 or code == 1 and (command == ("verify",) or "refused" in text), f"sch {command[0]} ends well or says what it refuses", (code, last(text)))
             check(not (HOME / PENDING).exists(), f"sch {command[0]} leaves no marker", text[-900:])
     count, wrong = bob.calm()
     check(not wrong, "sch touches nothing of the other account", wrong)

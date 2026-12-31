@@ -300,9 +300,12 @@ func (c *runCtx) pnpmDynamic(key, reason string) {
 		return
 	}
 	switch key {
-	case "minimumreleaseage", "minimumreleaseageexclude", "minimumreleaseagestrict":
+	case "minimumreleaseage", "minimumreleaseageexclude", "minimumreleaseagestrict", "minimumreleaseageignoremissingtime":
 		c.limitGate(pnpmRows[0], StatusWEAK, reason)
-	case "ignorescripts":
+	// dangerouslyAllowAllBuilds: ${X:-false} runs every script in a session
+	// that sets X, and pnpm says false without it (MEASURED, 10.34.10,
+	// 11.29.1, 12.29.0). onlyBuiltDependencies counts up to 10.26.
+	case "ignorescripts", "dangerouslyallowallbuilds", "onlybuiltdependencies":
 		c.limitGate(pnpmRows[1], StatusWEAK, reason)
 	case "blockexoticsubdeps":
 		c.limitGate(pnpmRows[2], StatusWEAK, reason)

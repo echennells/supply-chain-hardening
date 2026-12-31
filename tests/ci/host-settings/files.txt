@@ -1,0 +1,88 @@
+.bundle/config	---
+.bundle/config	BUNDLE_COOLDOWN: "2"
+.bundle/config	BUNDLE_DISABLE_CHECKSUM_VALIDATION: "false"
+.bunfig.toml	[install]
+.bunfig.toml	minimumReleaseAge = 172800
+.bunfig.toml	exact = true
+.bunfig.toml	ignoreScripts = false
+.bunfig.toml	auto = "disable"
+.bunfig.toml	saveTextLockfile = true
+.cargo/config.toml	[net]
+.cargo/config.toml	git-fetch-with-cli = true
+.cargo/config.toml	retry = 3
+.cargo/config.toml	[registry]
+.cargo/config.toml	global-min-publish-age = "48 hours"
+.cargo/cooldown.toml	[cooldown]
+.cargo/cooldown.toml	incompatible-publish-age = "deny"
+.cargo/cooldown.toml	lockfile-baseline = "floor"
+.cargo/cooldown.toml	fallback-accept = "auto"
+.cargo/cooldown.toml	[registry]
+.cargo/cooldown.toml	global-min-publish-age = "48 hours"
+.composer/config.json	{
+.composer/config.json	"config": {
+.composer/config.json	"secure-http": true,
+.composer/config.json	"lock": true,
+.composer/config.json	"preferred-install": "dist",
+.composer/config.json	"allow-plugins": {},
+.composer/config.json	"audit": {
+.composer/config.json	"block-insecure": true,
+.composer/config.json	"abandoned": "fail"    },
+.composer/config.json	"policy": {
+.composer/config.json	"cooldown": {
+.composer/config.json	"period": 172800,
+.composer/config.json	"block": true
+.composer/config.json	}
+.composer/config.json	}
+.composer/config.json	}
+.composer/config.json	}
+.config/.bunfig.toml	[install]
+.config/.bunfig.toml	minimumReleaseAge = 172800
+.config/.bunfig.toml	exact = true
+.config/.bunfig.toml	ignoreScripts = false
+.config/.bunfig.toml	auto = "disable"
+.config/.bunfig.toml	saveTextLockfile = true
+.config/go/env	GOTOOLCHAIN=local
+.config/go/env	GOSUMDB=sum.golang.org
+.config/go/env	GOPROXY=https://proxy.golang.org,direct
+.config/go/env	GOPRIVATE=
+.config/go/env	GONOPROXY=
+.config/go/env	GOINSECURE=
+.config/go/env	GONOSUMDB=
+.config/pip/pip.conf	[global]
+.config/pip/pip.conf	disable-pip-version-check = true
+.config/pip/pip.conf	uploaded-prior-to = P2D
+.config/pnpm/config.yaml	ignoreScripts: false
+.config/pnpm/config.yaml	minimumReleaseAge: 2880
+.config/pnpm/config.yaml	minimumReleaseAgeStrict: true
+.config/pnpm/config.yaml	minimumReleaseAgeExclude: []
+.config/pnpm/config.yaml	blockExoticSubdeps: true
+.config/pnpm/config.yaml	verifyStoreIntegrity: true
+.config/pnpm/rc	minimum-release-age=2880
+.config/pnpm/rc	minimum-release-age-strict=true
+.config/pnpm/rc	verify-store-integrity=true
+.config/pnpm/rc	ignore-scripts=false
+.config/pypoetry/config.toml	[solver]
+.config/pypoetry/config.toml	min-release-age = 2
+.config/uv/uv.toml	index-strategy = "first-index"
+.config/uv/uv.toml	allow-insecure-host = []
+.config/uv/uv.toml	exclude-newer = "48 hours"
+.config/uv/uv.toml	[pip]
+.config/uv/uv.toml	verify-hashes = true
+.gemrc	:cooldown: 2
+.npmrc	ignore-scripts=false
+.npmrc	audit=true
+.npmrc	save-exact=true
+.npmrc	fund=false
+.npmrc	update-notifier=false
+.npmrc	min-release-age=2
+.npmrc	allow-git=none
+.npmrc	ignore-extension=true
+.yarnrc.yml	npmMinimalAgeGate: 2880
+.yarnrc.yml	enableScripts: false
+.yarnrc.yml	defaultSemverRangePrefix: ""
+.yarnrc.yml	enableTelemetry: false
+.yarnrc.yml	enableImmutableInstalls: true
+.yarnrc.yml	enableImmutableCache: false
+.yarnrc.yml	checksumBehavior: throw
+.yarnrc.yml	unsafeHttpWhitelist: []
+.yarnrc.yml	enableHardenedMode: true

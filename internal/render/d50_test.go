@@ -38,6 +38,16 @@ var v3Additions = map[string]struct{ after, add string }{
 // withV3Additions is want, v2's bytes for the file key, with v3's lines in.
 func withV3Additions(t *testing.T, key string, want []byte) []byte {
 	t.Helper()
+	if key == UserPrefix+"gradle" || key == "gradle" {
+		// artifactUrls: v2 looked at the main address of a repository alone.
+		at, end := strings.Index(gradleInit, "// A Maven repository on https"), strings.Index(gradleInit, "\n// Settings-level repositories")
+		from, _, ok := strings.Cut(string(want), "def rejectHttp = ")
+		_, to, ok2 := strings.Cut(string(want), "\n// Settings-level repositories")
+		if at < 0 || !ok || !ok2 {
+			t.Fatal("the Gradle script does not have the expected parts")
+		}
+		return []byte(from + gradleInit[at:end] + "\n// Settings-level repositories" + to)
+	}
 	// MEASURED by tests/pip/offline.py on Linux amd64, 2026-12-19.
 	// Missing index timestamps made pip 26.0.1, 26.1.2 and 26.3.1 refuse.
 	// Keep the historical fixtures intact and compare all other bytes.

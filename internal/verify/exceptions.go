@@ -82,11 +82,16 @@ func fileOtherRegistry(data []byte) bool {
 // uvExempts finds exclude-newer-package anywhere, and exclude-newer in an
 // index. An empty table exempts nothing.
 func uvExempts(text string) bool {
-	index := false
+	index, depth, open := false, 0, ""
 	for line := range strings.Lines(text) {
-		line, _, _ = tomlLine(line, 0)
+		line, depth, _ = tomlLine(line, depth)
+		if open += line; depth > 0 { // the value goes on in the next line
+			open += " "
+			continue
+		}
+		line, open = open, ""
 		if strings.HasPrefix(line, "[") {
-			index = strings.HasPrefix(line, "[[index")
+			index = strings.HasPrefix(strings.ReplaceAll(line, " ", ""), "[[index")
 		}
 		if strings.Contains(line, "exclude-newer-package") && !strings.HasSuffix(strings.ReplaceAll(line, " ", ""), "={}") ||
 			(index || strings.HasPrefix(line, "index")) && strings.Contains(line, "exclude-newer") {

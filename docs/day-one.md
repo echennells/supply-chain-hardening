@@ -58,8 +58,9 @@ npm 12 blocks dependency scripts that `allowScripts` in `package.json` does
 not cover, even with `--ignore-scripts=false`; `approve` adds the entry.
 Measured on npm 11.19.1 (sqlite3 then loads and runs a query) and npm 12.2.3
 (a fixture package's install script ran only after `approve`). The flag
-applies to that one command: `ignore-scripts` still reads `true` afterwards,
-so every other package stays blocked.
+applies to that one command. On npm 11 `ignore-scripts` still reads `true`
+afterwards, and npm 12 blocks what is not approved, so every other package
+stays blocked.
 
 ## npm: `ETARGET` on an exact version
 

@@ -10,6 +10,8 @@ and limits for individual package managers.
 | Configure only the current account | Add `--home-only` |
 | Change the minimum package age | Set `--release-age-hours` where supported |
 | Refuse packages that pip and uv would build from source | Add `--block-source-builds` ([what it stops](v3/README.md#install-scripts)) |
+| Put flags in front of Bun, Cargo and Deno for this account | Add `--wrappers` ([what changes](v3/wrappers.md)) |
+| Check npm and Cargo downloads with Socket Firewall | Add `--intel=sfw` ([what it needs](v3/wrappers.md#optional-socket-firewall)) |
 | Inspect settings in effect | Run `sch verify` from the target shell |
 | Inspect the recorded home configuration as root | Run `sch verify --home-only` and review [unconfirmed checks](v3/not-confirmed.md) |
 
@@ -28,6 +30,10 @@ unrelated users and applications. `PYTHONSAFEPATH` can change which modules
 a Python script can import. `UV_EXCLUDE_NEWER` can change dependency
 selection and affect lock files. Use `--python-safe-path=false` or
 `--uv-exclude-newer-env=false` to omit the corresponding setting.
+
+It also installs [wrappers](v3/wrappers.md#dedicated-agent-hosts) for the account that
+runs it. The one of Composer blocks the plugins of every project. `--wrappers=false`
+leaves them out.
 
 On a shared host, limit agent-specific settings to the agent's process or
 service. Review the [installation record behavior](v3/README.md#repeating-apply-at-different-scopes)

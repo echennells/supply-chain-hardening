@@ -78,8 +78,48 @@ _SCH_IN_CARGO_SFW="${CARGO_SOCKET_FIREWALL:-}"
 _SCH_IN_ENV_FILE="${HARDENING_ENV_FILE:-}"
 WRITE_ETC="${WRITE_ETC:-true}"
 COMPOSER_ALLOW_PLUGINS="${COMPOSER_ALLOW_PLUGINS:-false}"
+# Anything but these two words was read as the other one in some places and written into
+# a file as it was in others: STRICT=True gave cargo the weaker "fallback".
+for _in in STRICT WRITE_ETC COMPOSER_ALLOW_PLUGINS; do
+  case "${!_in}" in
+    true|false) ;;
+    *)
+      echo "[supply-chain-harden] error: $(printf '%s' "$_in" | tr '[:upper:]' '[:lower:]') must be true or false, got '${!_in}'" >&2
+      exit 2 ;;
+  esac
+done
+# Python packages that pip and uv may build from source although only-binary and no-build
+# refuse the others: a comma-separated list, kept in the normal form of PEP 503.
+PYTHON_SOURCE_PACKAGES="${PYTHON_SOURCE_PACKAGES:-}"
+_names=""
+if [ -n "$PYTHON_SOURCE_PACKAGES" ]; then
+  case "$PYTHON_SOURCE_PACKAGES" in *[[:cntrl:]]*)
+    echo "[supply-chain-harden] error: python_source_packages must not contain control characters. Use comma-separated names: 'psycopg2,uwsgi'" >&2
+    exit 2 ;;
+  esac
+  IFS=',' read -ra _raw_names <<< "$PYTHON_SOURCE_PACKAGES"
+  for _n in "${_raw_names[@]}"; do
+    _n="${_n#"${_n%%[! ]*}"}"; _n="${_n%"${_n##*[! ]}"}"
+    [ -n "$_n" ] || continue
+    if ! [[ "$_n" =~ ^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$ ]]; then
+      echo "[supply-chain-harden] error: python_source_packages: '$_n' is not the name of a Python package" >&2
+      exit 2
+    fi
+    _names="${_names:+$_names,}$(printf '%s' "$_n" | tr '[:upper:]' '[:lower:]' | sed 's/[-_.][-_.]*/-/g')"
+  done
+fi
+PYTHON_SOURCE_PACKAGES="$_names"
 PNPM_BUILT_DEPENDENCIES="${PNPM_BUILT_DEPENDENCIES:-}"
 INSTALL_CARGO_COOLDOWN="${INSTALL_CARGO_COOLDOWN:-false}"
+# Tools to replace with a pinned release if the one here is too old to know the wait:
+# npm, pip or both, comma-separated. See "newer tools, on request".
+UPGRADE_TOOLS="${UPGRADE_TOOLS:-}"; UPGRADE_TOOLS="${UPGRADE_TOOLS// /}"
+case ",$UPGRADE_TOOLS," in
+  ,,|,npm,|,pip,|,npm,pip,|,pip,npm,) ;;
+  *)
+    echo "[supply-chain-harden] error: upgrade_tools takes npm, pip or both ('npm,pip'), got '$UPGRADE_TOOLS'" >&2
+    exit 2 ;;
+esac
 # --home-only, or HOME_ONLY=true: see "--home-only" below the argument loop.
 HOME_ONLY="${HOME_ONLY:-false}"
 # Tool versions pinned by the Action.
@@ -88,13 +128,23 @@ HOME_ONLY="${HOME_ONLY:-false}"
 # later `cargo build` in an MSRV job died with "requires Cargo 1.97".
 CARGO_COOLDOWN_VERSION="0.3.5"
 SFW_NPM_VERSION="2.0.6"
-# The firewall binary sfw gets here when it cannot fetch its own (see
-# sfw_seed_binary): a floor, where the role's first install is the pin.
+# The firewall binary that sfw gets here (see sfw_seed_binary). sfw itself would take
+# the newest release, whatever its age.
 SFW_BINARY_VERSION="v1.16.0"
 SFW_BINARY_SHA256_LINUX_X86_64="1f24d2628aeb3995f1f2651509e37641c7c41d07749ac68594ecb5bb2dd44d8a"
 SFW_BINARY_SHA256_LINUX_ARM64="474cdb684e42d33d4b697dedd7d90c159d71380be0e53c496f0e7097c3617a6c"
 SFW_BINARY_SHA256_MACOS_X86_64="b574931bc2b3c36a9bf07ac07b9c07894f8cd314efc91bc5e4fe1c371b56adca"
 SFW_BINARY_SHA256_MACOS_ARM64="29df049df2ef705a8ce726c6c41fe73a6034f6b1cd0d87f3f15a780d074b6d83"
+# What upgrade_tools installs. npm 11, not 12: a new major version of npm is the project's
+# choice, and 11.21.3 is what GitHub's ubuntu-26.04 image has. pip needs Python 3.10.
+# The digests are of the files at npm_upgrade_url and pip_upgrade_url; npm's was taken from
+# a download whose SHA-512 is the registry's `dist.integrity`, pip's is PyPI's own.
+UPGRADE_NPM_VERSION="11.21.3"
+UPGRADE_NPM_SHA256="ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514"
+UPGRADE_PIP_VERSION="26.3.1"
+UPGRADE_PIP_SHA256="5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb"
+npm_upgrade_url="https://registry.npmjs.org/npm/-/npm-$UPGRADE_NPM_VERSION.tgz"
+pip_upgrade_url="https://files.pythonhosted.org/packages/py3/p/pip/pip-$UPGRADE_PIP_VERSION-py3-none-any.whl"
 # Follows `intel` unless set explicitly. It used to default true on its own, so
 # with the default intel: none every cargo wrapper was rendered to route through
 # an sfw that was never installed: a no-op at runtime, and a GAP in verify,
@@ -139,7 +189,8 @@ for _arg in "$@"; do
       echo "                                    repo-local config that outranks the host's"
       echo "       configuration is read from env: ECOSYSTEMS, RELEASE_AGE_HOURS,"
       echo "       STRICT, INSTALL_SFW, WRITE_ETC, COMPOSER_ALLOW_PLUGINS,"
-      echo "       PNPM_BUILT_DEPENDENCIES, INSTALL_CARGO_COOLDOWN, HOME_ONLY"
+      echo "       PNPM_BUILT_DEPENDENCIES, PYTHON_SOURCE_PACKAGES,"
+      echo "       INSTALL_CARGO_COOLDOWN, HOME_ONLY"
       exit 0
       ;;
     *) echo "[supply-chain-harden] warning: unrecognised argument '$_arg' — ignoring" >&2 ;;
@@ -175,6 +226,8 @@ if [ "$HOME_ONLY" = true ]; then
   [ "$INSTALL_CARGO_COOLDOWN" != true ] || HOME_ONLY_IGNORED="$HOME_ONLY_IGNORED, INSTALL_CARGO_COOLDOWN=true"
   [ "$_SCH_IN_CARGO_SFW" != true ] || HOME_ONLY_IGNORED="$HOME_ONLY_IGNORED, CARGO_SOCKET_FIREWALL=true"
   [ -z "$_SCH_IN_ENV_FILE" ] || HOME_ONLY_IGNORED="$HOME_ONLY_IGNORED, HARDENING_ENV_FILE"
+  [ -z "$UPGRADE_TOOLS" ] || HOME_ONLY_IGNORED="$HOME_ONLY_IGNORED, UPGRADE_TOOLS=$UPGRADE_TOOLS"
+  UPGRADE_TOOLS=""
   WRITE_ETC=false
   INTEL=none
   INSTALL_SFW=false
@@ -1135,12 +1188,14 @@ ucf_npmrc() {
 }
 # <<< user_config
 
-# npm_settings <days> <min-release-age: true|false> <allow-git: true|false>: what goes in
-# the npmrc files, after the marker line. The last two as npm_writes_key says.
+# npm_settings <days> <min-release-age: true|false> <allow-git: true|false> [ignore-scripts:
+# true|false]: what goes in the npmrc files, after the marker line. The two in the middle
+# as npm_writes_key says. The last one leaves the key out and never writes false: pnpm 10
+# reads ~/.npmrc too, and false there outranks the true in pnpm's own rc (MEASURED, 10.34.10).
 npm_settings() {
-  echo "; Managed by supply-chain-harden action
-ignore-scripts=true
-audit=true
+  echo "; Managed by supply-chain-harden action"
+  if [[ "${4:-true}" == true ]]; then echo "ignore-scripts=true"; fi
+  echo "audit=true
 save-exact=true
 fund=false
 update-notifier=false"
@@ -1721,23 +1776,25 @@ suggest_for_repo() {
   #   npm approve-scripts <pkg>, then the same  ran it         12.2.3
   # and npm config get ignore-scripts still answered true afterwards.
   local scripted_sp="${scripted//,/ }"
-  local npm_fix="\`- run: npm rebuild ${scripted_sp} --ignore-scripts=false\` as its own step after the install. On npm 12, run \`npm approve-scripts ${scripted_sp}\` once and commit the allowScripts entry it adds to package.json, or that rebuild skips them too"
+  # and npm 12, where this action writes no block, builds them in the install itself once
+  # package.json approves them.
+  local npm_fix="On npm 12, run \`npm approve-scripts ${scripted_sp}\` once for the ones you trust and commit the allowScripts entry it adds to package.json. An older npm has no such list: add \`- run: npm rebuild ${scripted_sp} --ignore-scripts=false\` as its own step after the install"
   if [ -n "$scripted" ]; then
     found_any=1
-    notes+=("These packages run code at install time: ${scripted}. \`ignore-scripts\` blocks that by default, which for native modules means the install 'succeeds' and the binding is missing.")
+    notes+=("These packages run code at install time: ${scripted}. npm 12, pnpm 10 and later and Bun run that only for packages the project approves. With an older npm this action blocks it for all, and pnpm 10 and Bun then follow npm's setting. For native modules a blocked script means the install 'succeeds' and the binding is missing.")
     if [ -f "$dir/pnpm-lock.yaml" ]; then
       with_lines+=("          pnpm_built_dependencies: '$scripted'")
-      notes+=("pnpm: allowlisting them restores their build scripts and nothing else. On pnpm 11+ that input cannot allowlist anything: pnpm 11 has no global build allowlist. Also list these as \`allowBuilds\` in the project's pnpm-workspace.yaml.")
+      notes+=("pnpm: approve the ones you trust in the project, with \`pnpm approve-builds\`, and commit what it writes (\`onlyBuiltDependencies\` in pnpm 10, \`allowBuilds\` in pnpm-workspace.yaml from 11 on). The input does the same from the workflow, for pnpm 10 only: pnpm 11 has no global build allowlist.")
     fi
     if [ -f "$dir/package-lock.json" ]; then
-      notes+=("npm (package-lock.json): there is no per-package build allowlist for npm here; \`pnpm_built_dependencies\` changes pnpm's config only. To build the ones you trust, add ${npm_fix}.")
+      notes+=("npm (package-lock.json): \`pnpm_built_dependencies\` changes pnpm's config only. ${npm_fix}.")
     fi
     if [ ! -f "$dir/package-lock.json" ] && [ ! -f "$dir/pnpm-lock.yaml" ]; then
       notes+=("This list came from a known-names scan, not a lockfile — treat it as a floor, not the full set. Commit a package-lock.json or pnpm-lock.yaml and re-run for the exact answer.")
       if [ -f "$dir/yarn.lock" ] || [ -f "$dir/bun.lock" ] || [ -f "$dir/bun.lockb" ]; then
-        notes+=("yarn and bun: this action has no per-package build allowlist for either, so these builds stay blocked under it. \`pnpm_built_dependencies\` changes pnpm's config only.")
+        notes+=("bun: list the ones you trust in \`trustedDependencies\` in package.json. yarn 2 and later: \`dependenciesMeta: {NAME: {built: true}}\` in package.json. \`pnpm_built_dependencies\` changes pnpm's config only.")
       else
-        notes+=("With no lockfile it is not known which package manager installs these. pnpm: set \`pnpm_built_dependencies: '$scripted'\` (and \`allowBuilds\` on pnpm 11+). npm: add ${npm_fix}.")
+        notes+=("With no lockfile it is not known which package manager installs these. pnpm: set \`pnpm_built_dependencies: '$scripted'\` (and \`allowBuilds\` on pnpm 11+). npm: ${npm_fix}.")
       fi
     fi
   fi
@@ -1754,7 +1811,7 @@ suggest_for_repo() {
           "$dir/package.json" 2>/dev/null | tr -d '":' | tr -d ' ' | sort -u | tr '\n' ' ' || true)
     if [ -n "$own" ]; then
       found_any=1
-      notes+=("Your own package.json defines: ${own}— \`npm ci\` will NOT run these while ignore-scripts is on. If one of them is load-bearing (husky, patch-package), run it explicitly as its own step, e.g. \`- run: npm run prepare\`.")
+      notes+=("Your own package.json defines: ${own}— \`npm ci\` will NOT run these with an npm before 12, where this action turns ignore-scripts on. If one of them is load-bearing (husky, patch-package), run it explicitly as its own step, e.g. \`- run: npm run prepare\`.")
     fi
   fi
 
@@ -1789,7 +1846,7 @@ suggest_for_repo() {
   # --- python ---
   if [ -f "$dir/pyproject.toml" ] || [ -f "$dir/setup.py" ] \
      || [ -f "$dir/requirements.txt" ]; then
-    notes+=("Python detected. pip is set to \`only-binary=:all:\` — a dependency published only as an sdist will fail to resolve. If that happens, use \`uv pip install\` (it honours no-build with better errors), or drop \`pip\` from \`ecosystems\`. Whether a given dependency has a wheel for this platform cannot be determined without the network, so this is a heads-up rather than a finding.")
+    notes+=("Python detected. pip is set to \`only-binary=:all:\` — a dependency published only as an sdist will fail to resolve. If that happens, name it: \`python_source_packages: 'NAME'\`. pip and uv then build that one from source and still refuse the others. Whether a given dependency has a wheel for this platform cannot be determined without the network, so this is a heads-up rather than a finding.")
   fi
 
   suggest_overrides "$dir"
@@ -1798,7 +1855,7 @@ suggest_for_repo() {
   if [ "$found_any" = "0" ] && [ ${#notes[@]} -eq 0 ]; then
     echo "No exceptions needed. The defaults should work as-is:"
     echo ""
-    echo "      - uses: echennells/supply-chain-hardening/action@v2"
+    echo "      - uses: echennells/supply-chain-hardening/action@v3"
     echo ""
     echo "Still put it after your setup-* steps and before your installs, and add"
     echo "the verify action after your installs."
@@ -1809,7 +1866,7 @@ suggest_for_repo() {
   if [ ${#with_lines[@]} -gt 0 ]; then
     echo "Add this to your workflow:"
     echo ""
-    echo "      - uses: echennells/supply-chain-hardening/action@v2"
+    echo "      - uses: echennells/supply-chain-hardening/action@v3"
     echo "        with:"
     printf '%s\n' "${with_lines[@]}"
     echo ""
@@ -1903,6 +1960,16 @@ _npm_installed_version() {
 NPM_WARNS_FROM="11.2.0"
 NPM_KNOWS_MIN_RELEASE_AGE="11.10.0"
 NPM_KNOWS_ALLOW_GIT="11.9.0"
+
+# WHO DECIDES ABOUT INSTALL SCRIPTS. npm 12, pnpm 10 and Bun run no install script of a
+# dependency unless the project approves that package, in a file it commits (allowScripts,
+# onlyBuiltDependencies or allowBuilds, trustedDependencies). ignore-scripts=true on top
+# turns those lists off (MEASURED on npm 12.2.3, pnpm 10.34.10, 11.29.1 and 12.29.0, Bun
+# 1.4.5). In CI the project's own choice stands (docs/v3/action-and-host.md), so the block
+# is written only where a tool has no such list. pnpm before 10.26 has one, but ran the
+# prepare script of a package from Git without asking it (CVE-2025-69264).
+NPM_HAS_APPROVALS="12.0.0"
+PNPM_HAS_APPROVALS="10.26.0"
 
 # npm_versions_found <version of the npm on PATH>: that, then every other npm on
 # PATH and in this user's version managers, one version per line.
@@ -2257,6 +2324,17 @@ umask go-w
 #   3. Each file is created by mktemp in its own directory and renamed over the
 #      target. An existing inode, and any descriptor someone holds on it, is
 #      never written through.
+# The platform files and the run record hold one name=value a line, so a line break in a
+# value would add a line of its own there: another variable for every later step.
+one_line() { # <name> <value>
+  case "$2" in *$'\n'*|*$'\r'*)
+    err "$1 holds a line break; refusing"
+    exit 2 ;;
+  esac
+}
+for _v in HOME RUNNER_TEMP HARDENING_ENV_FILE HARDENING_OUTPUT_FILE GRADLE_USER_HOME; do
+  one_line "$_v" "${!_v:-}"
+done
 SCH_STATE_DIR="${RUNNER_TEMP:-$HOME/.cache/supply-chain-hardening}"
 HARDENING_ENV_FILE="${HARDENING_ENV_FILE:-$SCH_STATE_DIR/supply-chain-hardening.env}"
 HARDENING_OUTPUT_FILE="${HARDENING_OUTPUT_FILE:-$SCH_STATE_DIR/supply-chain-hardening.outputs}"
@@ -2382,6 +2460,7 @@ _sch_create() {
   fi
   return 0
 }
+SCH_ENV_BLOCKED=false
 if [ "$HOME_ONLY" = true ]; then
   # No env file: nothing an agent's runner starts would source it (see --home-only).
   HARDENING_ENV_FILE=""
@@ -2397,6 +2476,12 @@ if [ "$HOME_ONLY" = true ]; then
     SCH_SEEN=$(sed -n 's/^notices_shown=//p' "$HARDENING_OUTPUT_FILE" 2>/dev/null | tail -n 1) || SCH_SEEN=""
   fi
 else
+  # Before the file is emptied: did an earlier run in this job export npm's block?
+  if [ -f "$HARDENING_ENV_FILE" ] && [ -r "$HARDENING_ENV_FILE" ] && [ -z "$(_sch_unsafe_target "$HARDENING_ENV_FILE")" ]; then
+    while IFS= read -r _line; do
+      [ "$_line" != 'export NPM_CONFIG_IGNORE_SCRIPTS=true' ] || SCH_ENV_BLOCKED=true
+    done < "$HARDENING_ENV_FILE"
+  fi
   _sch_create "$HARDENING_ENV_FILE"    "env file"    HARDENING_ENV_FILE
 fi
 _sch_create "$HARDENING_OUTPUT_FILE" "run record"  HARDENING_OUTPUT_FILE
@@ -2444,6 +2529,7 @@ env_skipped() { # <name>
 }
 write_env() {
   local k="$1" v="$2"
+  one_line "$k" "$v"
   if [ "$HOME_ONLY" = true ]; then
     export "${k}=${v}"
     case " $SCH_ENV_ONLY " in *" $k "*) env_skipped "$k" ;; esac
@@ -2491,7 +2577,7 @@ job_identity() {
 }
 
 emit_output() {
-  local k="$1" v="$2"
+  local k="$1" v="${2//[$'\r\n']/ }"
   printf '%s=%s\n' "$k" "$v" >> "$HARDENING_OUTPUT_FILE"
   case "$PLATFORM" in
     github) echo "$k=$v" >> "${GITHUB_OUTPUT:-/dev/null}" ;;
@@ -3062,6 +3148,7 @@ wrap_skipped() {
 HARDENED=()
 SFW_INSTALLED=false
 PNPM_ALLOWED=""
+NPM_BLOCKS=""   # true or false once harden_npm has run: is ignore-scripts=true written?
 
 # WRAPPERS ACTUALLY DEPLOYED, recorded for the verifier.
 #
@@ -3094,18 +3181,278 @@ set_tool_version() {
   done
   TV_KEYS+=("$k"); TV_VALS+=("$v")
 }
+tool_version_of() {
+  local i
+  for i in "${!TV_KEYS[@]}"; do
+    if [ "${TV_KEYS[$i]}" = "$1" ]; then printf '%s\n' "${TV_VALS[$i]}"; return 0; fi
+  done
+}
 
 # ---- Per-ecosystem handlers ----
+
+# ---- newer tools, on request (upgrade_tools) ----
+#
+# The wait is the tool's own, so an old npm or pip has none, whatever is written for it.
+# GitHub's images have npm 10.9.9 on ubuntu-22.04 and 24.04, and pip 22.0.2, 24.0 and
+# 25.1.1 on 22.04, 24.04 and 26.04 (CHECKED 2026-12-29); npm needs 11.10, pip 26.0.
+#
+# Off by default: a newer tool can change what a build does. A tool that knows the wait
+# is left alone. A failure is a warning, and the tool's section then says what is missing.
+
+upgrade_wanted() { case ",$UPGRADE_TOOLS," in *",$1,"*) return 0 ;; esac; return 1; }
+
+# fetch_pinned <url> <sha256> <file>: downloads the file. Prints why not, and leaves no
+# file, if that fails or if it is another one than the pinned.
+fetch_pinned() {
+  local out rc=0 have
+  if command -v curl >/dev/null 2>&1; then
+    out=$(cd / && run_bounded 120 curl -fsSL --retry 2 --proto '=https' -o "$3" "$1" 2>&1) || rc=$?
+  elif command -v wget >/dev/null 2>&1; then
+    out=$(cd / && run_bounded 120 wget -q -O "$3" "$1" 2>&1) || rc=$?
+  else
+    rc=127; out="neither curl nor wget is installed"
+  fi
+  if [[ "$rc" -ne 0 ]]; then
+    rm -f -- "$3"
+    out=$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)
+    echo "downloading $1 failed (exit $rc${out:+: $out})"
+    return 1
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then have=$(sha256sum < "$3"); else have=$(shasum -a 256 < "$3"); fi
+  have=${have%% *}
+  if [[ "$have" != "$2" ]]; then
+    rm -f -- "$3"
+    echo "$1 has sha256 ${have:-unknown}, not the pinned $2"
+    return 1
+  fi
+}
+
+# upgrade_npm <version in use>. The new npm installs itself, from its own file and
+# without the network: npm's package brings its dependencies along, and an npm that
+# replaces itself while it runs can break half-way.
+upgrade_npm() {
+  local node prefix tmp out as="" was="$1"
+  if [[ -z "$was" ]]; then
+    warn "upgrade_tools: there is no npm here that says its version, so none was installed"
+    return 0
+  fi
+  if version_ge "$was" "$NPM_KNOWS_MIN_RELEASE_AGE"; then
+    log "upgrade_tools: npm $was knows the wait and stays"
+    return 0
+  fi
+  node=$(cd / && node -p 'var v=process.versions.node.split(".");(v[0]==20&&v[1]>=17||v[0]==22&&v[1]>=9||v[0]>22)?process.execPath:""' 2>/dev/null) || node=""
+  if [[ -z "$node" ]]; then
+    warn "upgrade_tools: npm $UPGRADE_NPM_VERSION needs Node 20.17 or later, or 22.9 or later, so npm $was stays"
+    return 0
+  fi
+  prefix=$(cd / && npm prefix -g 2>/dev/null) || prefix=""
+  if [[ "$prefix" != /* ]]; then
+    warn "upgrade_tools: npm $was does not say where its global packages are, so it stays"
+    return 0
+  fi
+  if [[ ! -w "$prefix/bin" || ! -w "$prefix/lib/node_modules" ]]; then
+    if [[ "$CAN_ESCALATE" != 1 ]]; then
+      warn "upgrade_tools: this account cannot write to $prefix and has no sudo without a password, so npm $was stays"
+      return 0
+    fi
+    as=$SUDO
+  fi
+  tmp=$(mktemp -d) || { warn "upgrade_tools: no temporary directory, so npm $was stays"; return 0; }
+  if ! out=$(fetch_pinned "$npm_upgrade_url" "$UPGRADE_NPM_SHA256" "$tmp/npm.tgz") \
+     || ! out=$(tar -xzf "$tmp/npm.tgz" -C "$tmp" 2>&1) \
+     || ! out=$(cd / && run_bounded 180 $as sh -c 'umask 022; exec "$@"' sh \
+                  "$node" "$tmp/package/bin/npm-cli.js" install -g --prefix "$prefix" --cache "$tmp/cache" \
+                  --offline --ignore-scripts --no-audit --no-fund --no-update-notifier "$tmp/npm.tgz" 2>&1); then
+    out=$(printf '%s' "$out" | grep -v '^[[:space:]]*$\|A complete log of this run' | tail -n 1 | cut -c1-300) || true
+    warn "upgrade_tools: npm $UPGRADE_NPM_VERSION was not installed: ${out:-it was stopped after three minutes, or said nothing}"
+  else
+    hash -r
+    out=$(detect_version npm "npm --version")
+    if [[ "$out" == "$UPGRADE_NPM_VERSION" ]]; then
+      log "upgrade_tools: npm $out installed in $prefix, its SHA-256 checked (it was $was)"
+    else
+      warn "upgrade_tools: npm $UPGRADE_NPM_VERSION is in $prefix, but this job still starts npm ${out:-of an unknown version} ($(command -v npm))"
+    fi
+  fi
+  $as rm -rf -- "$tmp"
+}
+
+# The pip that `python3 -m venv` puts into a new environment is a file that comes with
+# Python (ensurepip), not the pip that is installed. MEASURED: Python 3.11.16 brings 24.0
+# and 3.12.14 brings 25.0.1, and those releases of Python get no newer one. A distribution
+# has a folder for that file, where the last name counts; elsewhere a line in ensurepip
+# names it.
+ENSUREPIP_TAKES='
+import ensurepip, os, re, shutil, sys
+wheel, version = sys.argv[1:]
+name = os.path.basename(wheel)
+folder = getattr(ensurepip, "_WHEEL_PKG_DIR", None)
+if folder and any(n.startswith("pip-") and n.endswith(".whl") for n in os.listdir(folder)):
+    shutil.copyfile(wheel, os.path.join(folder, name))
+else:
+    path = ensurepip.__file__
+    with open(path, encoding="utf-8") as f:
+        text, n = re.subn(r"(?m)^_PIP_VERSION = \"[0-9.]+\"$", "_PIP_VERSION = \"%s\"" % version, f.read())
+    if n != 1:
+        sys.exit("%s does not name its pip in the usual way" % path)
+    shutil.copyfile(wheel, os.path.join(os.path.dirname(path), "_bundled", name))
+    with open(path + ".new", "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(path + ".new", path)
+'
+# One line each: is it Python 3.10 or later; may this account write where pip goes, and
+# where ensurepip keeps its file; the pip that ensurepip has; is the installed pip in
+# another folder than the one pip installs to.
+PYTHON_LAYOUT='
+import importlib.util, os, sys, sysconfig
+def writable(p):
+    while not os.path.exists(p): p = os.path.dirname(p)
+    return os.access(p, os.W_OK)
+print("yes" if sys.version_info >= (3, 10) else "no")
+print("yes" if writable(sysconfig.get_path("purelib")) and writable(sysconfig.get_path("scripts")) else "no")
+try:
+    import ensurepip
+    folder = getattr(ensurepip, "_WHEEL_PKG_DIR", None) or os.path.dirname(ensurepip.__file__)
+    print("yes" if writable(folder) else "no")
+    print(ensurepip.version())
+except Exception:
+    print("no\n-")
+pip = importlib.util.find_spec("pip")
+print("yes" if pip and os.path.realpath(os.path.dirname(os.path.dirname(pip.origin))) != os.path.realpath(sysconfig.get_path("purelib")) else "no")
+'
+
+# upgrade_pip: the pip of python3, and the one that its new virtual environments get.
+upgrade_pip() {
+  local py tmp wheel out have seed as l beside
+  local -a at=()
+  if ! py=$(command -v python3 || command -v python); then
+    warn "upgrade_tools: there is no python3 here, so no pip was installed"
+    return 0
+  fi
+  while IFS= read -r l; do at+=("$l"); done < <(cd / && run_bounded 60 "$py" -I -c "$PYTHON_LAYOUT" 2>/dev/null || true)
+  have=$(cd / && run_bounded 60 "$py" -m pip --version 2>/dev/null | sed -n 's/^pip \([0-9][0-9.]*\).*/\1/p') || have=""
+  seed=${at[3]:--}
+  [[ "$have" ]] && ! version_ge "$have" 26.0 || have=""
+  [[ "$seed" != - ]] && ! version_ge "$seed" 26.0 || seed=""
+  if [[ -z "$have$seed" ]]; then
+    log "upgrade_tools: no pip of $py is too old for the wait"
+    return 0
+  fi
+  if [[ "${at[0]:-no}" != yes ]]; then
+    warn "upgrade_tools: pip $UPGRADE_PIP_VERSION needs Python 3.10 or later, and $py is older, so its pip ${have:-$seed} stays"
+    return 0
+  fi
+  if [[ "$CAN_ESCALATE" != 1 ]]; then
+    if [[ "$have" && "${at[1]:-no}" != yes ]]; then
+      warn "upgrade_tools: this account cannot write where $py has its packages and has no sudo without a password, so pip $have stays"
+      have=""
+    fi
+    if [[ "$seed" && "${at[2]:-no}" != yes ]]; then
+      warn "upgrade_tools: this account cannot write to $py's ensurepip, so a new virtual environment still gets pip $seed, which has no wait. Run 'pip install --upgrade pip' in it first"
+      seed=""
+    fi
+    [[ "$have$seed" ]] || return 0
+  fi
+  tmp=$(mktemp -d) || { warn "upgrade_tools: no temporary directory, so pip ${have:-$seed} stays"; return 0; }
+  wheel="$tmp/pip-$UPGRADE_PIP_VERSION-py3-none-any.whl"
+  if ! out=$(fetch_pinned "$pip_upgrade_url" "$UPGRADE_PIP_SHA256" "$wheel"); then
+    warn "upgrade_tools: pip $UPGRADE_PIP_VERSION was not installed: $out"
+    rm -rf -- "$tmp"
+    return 0
+  fi
+  # No settings of pip count here: one could name another place for it. A distribution's pip
+  # stays where it is, under the new one in /usr/local: pip cannot remove it (MEASURED on
+  # Ubuntu 24.04 and 26.04: "The package was installed by debian").
+  if [[ "$have" ]]; then
+    beside=""; [[ "${at[4]:-no}" != yes ]] || beside=--ignore-installed
+    as=$SUDO; [[ "${at[1]:-no}" != yes ]] || as=""
+    if out=$(cd / && run_bounded 180 $as sh -c 'umask 022; PIP_CONFIG_FILE=/dev/null; export PIP_CONFIG_FILE; exec "$@"' sh \
+               "$py" -I -c 'import sys, runpy; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("pip", run_name="__main__", alter_sys=True)' \
+               "$wheel" --isolated install --no-index --no-deps --no-cache-dir --disable-pip-version-check \
+               --no-warn-script-location --break-system-packages --root-user-action=ignore $beside "$wheel" 2>&1); then
+      hash -r
+      out=$(cd / && "$py" -m pip --version 2>/dev/null | sed -n 's/^pip \([0-9][0-9.]*\).*/\1/p') || out=""
+      if [[ "$out" == "$UPGRADE_PIP_VERSION" ]]; then
+        log "upgrade_tools: pip $out installed for $py, its SHA-256 checked (it was $have)"
+      else
+        warn "upgrade_tools: pip $UPGRADE_PIP_VERSION is installed, but $py still starts pip ${out:-of an unknown version}"
+      fi
+    else
+      warn "upgrade_tools: pip $UPGRADE_PIP_VERSION was not installed: $(printf '%s' "$out" | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-300)"
+    fi
+  fi
+  if [[ "$seed" ]]; then
+    as=$SUDO; [[ "${at[2]:-no}" != yes ]] || as=""
+    if out=$(cd / && run_bounded 60 $as sh -c 'umask 022; exec "$@"' sh "$py" -I -c "$ENSUREPIP_TAKES" "$wheel" "$UPGRADE_PIP_VERSION" 2>&1) \
+       && [[ "$(cd / && "$py" -I -c 'import ensurepip; print(ensurepip.version())' 2>/dev/null)" == "$UPGRADE_PIP_VERSION" ]]; then
+      log "upgrade_tools: a new virtual environment of $py gets pip $UPGRADE_PIP_VERSION too (it was $seed)"
+    else
+      warn "upgrade_tools: a new virtual environment of $py still gets pip $seed, which has no wait. Run 'pip install --upgrade pip' in it first${out:+. The reason: $(printf '%s' "$out" | tail -n 1 | cut -c1-200)}"
+    fi
+  fi
+  rm -rf -- "$tmp"
+}
+
+# npm_for_sudo: a later `sudo npm` starts the npm on sudo's own PATH, and one in /usr/local
+# reads /usr/local/etc/npmrc, never /etc/npmrc (MEASURED, npm 10.9.9). Someone else's
+# settings there, such as a company's registry, stay. npm names the file beside the node
+# that runs it, so it is asked with sudo's PATH: with this job's, the node of
+# actions/setup-node answered for its own folder, and the block landed in the settings of
+# the job's npm.
+npm_for_sudo() {
+  local out npm at global mine v="" blocks=true age=true git=true
+  [[ "$WRITE_ETC" == true && "$CAN_ESCALATE" == 1 ]] || return 0
+  out=$(cd / && $SUDO sh -c 'command -v npm && printf "%s\n" "$PATH"' 2>/dev/null) || return 0
+  npm=${out%%$'\n'*} at=${out#*$'\n'}
+  [[ "$npm" == /* && -x "$npm" ]] && ! is_our_wrapper "$npm" || return 0
+  global=$(PATH=$at ucf_npm_global "$npm") || return 0
+  case "$global" in
+    /etc/npmrc|"$HOME"/*|*[[:cntrl:]]*) return 0 ;;
+    /*/etc/npmrc) ;;
+    *) return 0 ;;
+  esac
+  if [[ -e "$global" ]] && ! grep -q 'Managed by supply-chain-harden' "$global" 2>/dev/null; then
+    log "npm: $global was there before and stays as it is. A later 'sudo npm' reads it and not /etc/npmrc, so nothing of this action applies to that"
+    return 0
+  fi
+  v=$(cd / && PATH=$at "$npm" --version 2>/dev/null | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' | head -1) || true
+  if [[ -n "$v" ]] && version_ge "$v" "$NPM_HAS_APPROVALS"; then blocks=false; fi
+  if [[ "$blocks" == true && "$NPM_BLOCKS" == false ]]; then
+    mine=$(command -v npm) && mine=$(ucf_npm_global "$mine") || mine=""
+    if [[ "$mine" == "$global" ]]; then
+      blocks=false
+      warn "npm: 'sudo npm' is npm ${v:-of an unknown version}, which has no list of approved scripts, and reads the same $global as the npm of this job. A block there would turn off what the project approves, so 'sudo npm' runs install scripts. Use sudo npm --ignore-scripts"
+    fi
+  fi
+  npm_writes_key "$NPM_KNOWS_MIN_RELEASE_AGE" "$v" "$v" || age=false
+  npm_writes_key "$NPM_KNOWS_ALLOW_GIT" "$v" "$v" || git=false
+  npm_settings "$AGE_DAYS" "$age" "$git" "$blocks" | write_etc "$global"
+}
 
 harden_npm() {
   section "npm"
   if ! home_guard "$HOME/.npmrc"; then home_skip npm "$(outside "$HOME/.npmrc")"; end_section; return 0; fi
   local npm_v npm_vs npm_age=true npm_git=true
   npm_v=$(detect_version npm "npm --version")
+  if upgrade_wanted npm; then
+    upgrade_npm "$npm_v"
+    npm_v=$(detect_version npm "npm --version")
+  fi
   npm_vs=$(npm_versions_found "$npm_v") || npm_vs=$npm_v
   npm_writes_key "$NPM_KNOWS_MIN_RELEASE_AGE" "$npm_v" "$npm_vs" || npm_age=false
   npm_writes_key "$NPM_KNOWS_ALLOW_GIT" "$npm_v" "$npm_vs" || npm_git=false
-  write_env NPM_CONFIG_IGNORE_SCRIPTS  true
+  # The npm this job starts decides, not every npm there is: a stock runner keeps its own
+  # npm 10 on PATH behind the one actions/setup-node adds. An npm that does not say its
+  # version, or none, keeps the block.
+  NPM_BLOCKS=true
+  if [[ -n "$npm_v" ]] && version_ge "$npm_v" "$NPM_HAS_APPROVALS"; then NPM_BLOCKS=false; fi
+  if [[ "$NPM_BLOCKS" == true ]]; then
+    write_env NPM_CONFIG_IGNORE_SCRIPTS true
+  elif [[ "$SCH_ENV_BLOCKED" == true ]]; then
+    # An earlier run in this job exported it, for an older npm. Empty is unset for npm,
+    # pnpm 10 and Bun (MEASURED); false would outrank a project's own ignore-scripts=true.
+    write_env NPM_CONFIG_IGNORE_SCRIPTS ""
+  fi
   write_env NPM_CONFIG_AUDIT           true
   write_env NPM_CONFIG_SAVE_EXACT      true
   write_env NPM_CONFIG_FUND            false
@@ -3134,11 +3481,18 @@ harden_npm() {
   fi
 
   local content
-  content=$(npm_settings "$AGE_DAYS" "$npm_age" "$npm_git")
+  content=$(npm_settings "$AGE_DAYS" "$npm_age" "$npm_git" "$NPM_BLOCKS")
 
   # Merged, never replaced: it is where `npm login` keeps its token.
   put_user_cfg npmrc "$HOME/.npmrc" <<<"$content" || { end_section; return 0; }
+  # /etc/npmrc is for other npms, so it keeps the block, unless it is the global file of
+  # the npm in use.
+  if [[ "$NPM_BLOCKS" != true && "$WRITE_ETC" == true ]] \
+     && [[ "$(ucf_npm_global "$(command -v npm)" || true)" != /etc/npmrc ]]; then
+    content=$(npm_settings "$AGE_DAYS" "$npm_age" "$npm_git" true)
+  fi
   echo "$content" | write_etc /etc/npmrc
+  npm_for_sudo
 
   HARDENED+=("npm")
   set_tool_version "npm" "$npm_v"
@@ -3147,7 +3501,7 @@ harden_npm() {
   # min-release-age landed in npm 11.10.0. Older npm ACCEPTS the key, echoes
   # it back from `npm config get`, and enforces nothing — so the line below
   # would otherwise claim an age gate that does not exist. GitHub's
-  # ubuntu-24.04 runners ship npm 10.9.8, which means the default runner is
+  # ubuntu-24.04 runners ship npm 10.9.9, which means the default runner is
   # the inert case.
   #
   # The version is already in hand from detect_version, so this costs nothing.
@@ -3158,12 +3512,14 @@ harden_npm() {
   elif [[ -n "$npm_v" ]] && ! version_ge "$npm_v" "$NPM_KNOWS_ALLOW_GIT"; then
     log "npm: allow-git=none written, but npm $npm_v predates it (npm 11.9.0), so git dependencies still install"
   fi
-  if [[ "$npm_age" != true ]]; then
+  if [[ "$NPM_BLOCKS" != true ]]; then
+    log "npm: install scripts of a dependency run only if package.json approves it (allowScripts); npm $npm_v blocks the others itself. min-release-age=${AGE_DAYS}d. If a later step installs an npm before 12, run this action again after it: that one runs every install script unless it is told not to"
+  elif [[ "$npm_age" != true ]]; then
     warn "npm $npm_v does NOT implement min-release-age (added in npm 11.10.0) and warns about it on every command, so the age gate is NOT written to the npmrc files or the environment and NOT enforced. Script blocking is unaffected. Upgrade npm to 11.10 or newer, then run this again, to get it."
     set_eco_status npm INERT "age gate not written: npm $npm_v does not implement min-release-age and warns about it on every command; script blocking still applies"
     log "npm: ignore-scripts=true (no age gate on npm $npm_v)"
   elif [[ -n "$npm_v" ]] && ! version_ge "$npm_v" "$NPM_KNOWS_MIN_RELEASE_AGE"; then
-    warn "npm $npm_v does NOT implement min-release-age (added in npm 11.10.0) — the age gate is written and NOT enforced. Script blocking is unaffected. Install npm >= 11.10 before this action (e.g. setup-node 24, or npm i -g npm@latest) to make it effective."
+    warn "npm $npm_v does NOT implement min-release-age (added in npm 11.10.0) — the age gate is written and NOT enforced. Script blocking is unaffected. Install npm >= 11.10 before this action (e.g. setup-node 24), or set upgrade_tools: npm, to make it effective."
     set_eco_status npm INERT "age gate written but npm $npm_v does not implement min-release-age; script blocking still applies"
     log "npm: ignore-scripts=true (age gate written but INERT on npm $npm_v)"
   elif version_unread npm "$npm_v" "the age gate needs npm 11.10.0"; then
@@ -3173,6 +3529,177 @@ harden_npm() {
   fi
   end_section
 }
+
+# The reader of a project's package.json, package.json5 or package.yaml, for pnpm. The last
+# two are read as far as people write them, and anything else there that has to do with
+# packageManager is an error. Keep equal to the one in files/verify-probes.sh (tests/ci/18-release.bats).
+PNPM_MANIFEST_PY='import json, re, sys
+STR = r"\x22(?:[^\x22\\\x00-\x1f]|\\[\x22\\/bfnrt]|\\u[0-9a-fA-F]{4})*\x22"
+ESC = r"\\[\x22\x27\\/bfnrt]|\\u[0-9a-fA-F]{4}"
+JSON5 = re.compile(r"[ \t\n\r]+|//[^\n\r\u2028\u2029]*|/\*(?s:.*?)\*/|\x22(?:[^\x22\\\x00-\x1f]|" + ESC + r")*\x22|\x27(?:[^\x27\\\x00-\x1f]|" + ESC + r")*\x27|[{}\[\]:,]|[A-Za-z_$][\w$]*|[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?")
+FLOW = re.compile(r"[ \n\r]+|" + STR + r"|\x27[^\x27\n\r]*\x27(?!\x27)|[{}\[\]:,]|[\w@^~<=.*+$/][^{}\[\],:\x22\x27#&\n\r]*")
+KEY = re.compile(r"(?:\x22([^\x22\\]*)\x22|\x27([^\x27]*)\x27|([\w$./~^+(][^\s\x22\x27:#]*(?::[^\s\x22\x27:#]+)*)) *:(?: +(.*))?$")
+def tokens(t, kind):  # JSON5, or {..} and [..] of YAML, as Python data
+    out, at = [], 0
+    while at < len(t):
+        m = kind.match(t, at)
+        if not m:
+            raise ValueError
+        s, at = m.group(0), m.end()
+        if s[0] in " \t\n\r" or s[:2] in ("//", "/*"):
+            continue
+        if s in "}]" and out and out[-1] == ",":
+            out.pop()
+        if kind is JSON5 and s[0] in "\x22\x27":
+            s = "\x22" + re.sub(r"\\.|\x22", lambda m: {"\\\x27": "\x27", "\x22": "\\\x22"}.get(m.group(0), m.group(0)), s[1:-1]) + "\x22"
+        elif s[0] == "\x27":
+            s = json.dumps(s[1:-1])
+        elif s[0] == "\x22" or s in "{}[]:," or kind is JSON5 and s in ("true", "false", "null"):
+            pass
+        else:
+            s = json.dumps(s.strip())
+        out.append(s)
+    return json.loads(" ".join(out))
+def scalar(v):  # what stands behind a key or a dash, on this line alone
+    if v[:1] in ("\x22", "\x27"):
+        m = re.match("(?:(" + STR + r")|\x27((?:[^\x27]|\x27\x27)*)\x27)(?: *| +#.*)$", v)
+        if not m:
+            raise ValueError
+        return json.loads(m.group(1)) if m.group(1) else m.group(2).replace("\x27\x27", "\x27")
+    v = re.split(r"(?:^|(?<= ))#", v, maxsplit=1)[0].rstrip(" ")
+    if v[:1] in ("{", "["):
+        return tokens(v, FLOW)
+    if v and v[0] in "&*!|>%@`,]}#" or re.search(r":(?: |$)", v) or re.match(r"[-?:](?: |$)", v):
+        raise ValueError
+    return v
+def yaml(t):
+    if "\t" in t:
+        raise ValueError
+    if t.lstrip(" \r\n")[:1] in ("{", "["):
+        return tokens(t, FLOW)
+    d = {}
+    at = [[-1, d, None, ""]]  # the open mappings: column of the key, content, column of its keys, name
+    text = flat = dash = None  # deeper lines: of a text; not allowed; part of a list
+    first = True
+    for line in re.split(r"\r\n|\n|\r", t):
+        s = line.strip(" ")
+        n = len(line) - len(line.lstrip(" "))
+        if not s or text is not None and n > text:
+            continue
+        text = None
+        if s[0] == "#" or first and s == "---":
+            continue
+        first = False
+        if flat is not None and n > flat or s in ("---", "..."):
+            raise ValueError
+        flat = None
+        start = n
+        while s == "-" or s[:2] == "- ":
+            if dash is None or n < dash:
+                while at[-1][0] > n:
+                    at.pop()
+                if at[-1][2] is not None or at[-1][3] in ("", "packageManager"):
+                    raise ValueError
+                dash = n
+            if n - start > 100:
+                raise ValueError
+            n += len(s) - len(s[1:].lstrip(" "))
+            s = s[1:].lstrip(" ")
+        if dash is not None and n <= dash:
+            dash = None
+        if not s:
+            continue
+        m = KEY.match(s)
+        if m and "<<" not in m.groups():
+            key, v = next(k for k in m.groups()[:3] if k is not None), m.group(4) or ""
+        elif start < n:
+            key, v = None, s
+        else:
+            raise ValueError
+        if re.match(r"[|>](?:[-+]?[1-9]?|[1-9][-+])(?: *| +#.*)$", v):
+            text, v = n if key is not None else start, "?"
+        else:
+            v = scalar(v)
+            if v != "" or key is None:
+                flat = n
+        if dash is not None:
+            continue
+        while at[-1][0] >= n:
+            at.pop()
+        if at[-1][2] not in (None, n):
+            raise ValueError
+        at[-1][2] = n
+        at[-1][1][key] = v if v != "" else {}
+        if v == "":
+            at.append([n, at[-1][1][key], None, key])
+    return d
+def manifest(name):  # a package.json, .json5 or .yaml. ValueError: not read exactly
+    with open(name, encoding="utf-8-sig", errors="replace") as f:
+        t = f.read()
+    try:
+        if name.endswith(".json"):
+            d = json.loads(t, parse_int=float)
+        else:
+            d = yaml(t) if name.endswith(".yaml") else tokens(t, JSON5)
+    except (ValueError, RecursionError) as e:
+        # pnpm takes no version from a package.json that is no JSON (MEASURED, 10.34.10 and
+        # 12.31.0). The others may hold the name, also spelled with an escape, and so may one
+        # that is nested deeper than an older Python follows.
+        if (isinstance(e, RecursionError) or not name.endswith(".json")) and (re.search("packageManager|neverBuilt", t) or re.search(
+                r"[^\W\d_bfnrtv]|[\r\n\u2028\u2029]", "".join(re.findall(r"\\(.)", t, re.S)))):
+            raise ValueError
+        d = {}
+    return d if isinstance(d, dict) else {}
+def pnpms(d):  # what packageManager and devEngines say about pnpm, each a version or None
+    v, e = d.get("packageManager"), d.get("devEngines")
+    e = e.get("packageManager") if isinstance(e, dict) else None
+    own = re.match(r"pnpm@[\s=v]*(\d+\.\d+\.\d+)", v) if isinstance(v, str) else None
+    dev = None
+    if v == "?":
+        raise ValueError
+    for p in e if isinstance(e, list) else [e]:
+        if dev is None and isinstance(p, dict) and p.get("name") in ("pnpm", "?") and p.get("onFail") not in ("warn", "ignore"):
+            if "?" in (p["name"], p.get("version")):
+                raise ValueError
+            dev = re.search(r"\d+(\.\d+)?(\.\d+)?", str(p.get("version")))
+    return own and own.group(1), dev and dev.group(0) + ".0" * (2 - dev.group(0).count("."))
+'
+# pnpm_named: the pnpm versions that the projects of this checkout name, one on a line.
+# pnpm from 10 on downloads that version, hands the command over to it, and it reads the
+# same rc. MEASURED on 10.26.0, 10.34.10, 11.29.1 and 12.31.0: with "pnpm@9.15.9" in
+# packageManager all four ran 9.15.9, and that runs every install script. 11 and 12 also
+# follow devEngines, where a range stands for its first number here. A version that is
+# not complete ("pnpm@9") changes nothing. pnpm takes the same names from package.json5 and
+# package.yaml. "?" is one of these that may name a pnpm in a form not read here. Nothing
+# starts.
+pnpm_named() (
+  root=${GITHUB_WORKSPACE:-$PWD}
+  deep=5
+  if [ "$root" -ef "$HOME" ] || [ "$root" -ef / ]; then deep=1; fi
+  cd "$root" 2>/dev/null || exit 0
+  list=$(find . -maxdepth "$deep" \( -name node_modules -o -name .git \) -prune -o \( -name package.json -o -name package.json5 -o -name package.yaml \) -type f -print 2>/dev/null | head -n 500) || true
+  [ -n "$list" ] || exit 0
+  if command -v python3 >/dev/null 2>&1 && printf '%s\n' "$list" | python3 -I -S -c "$PNPM_MANIFEST_PY"'
+for name in sys.stdin.read().split("\n"):
+    try:
+        for v in pnpms(manifest(name)) if name else ():
+            if v:
+                print(v)
+    except (ValueError, RecursionError):
+        print("?")
+    except OSError:
+        pass
+' 2>/dev/null; then
+    :
+  else
+    printf '%s\n' "$list" | while IFS= read -r f; do
+      case "$f" in
+        *.json) sed -n 's/.*packageManager["'"'"']*[[:space:]]*:[[:space:]]*["'"'"']*pnpm@\([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p' "$f" 2>/dev/null ;;
+        *) if grep -q packageManager "$f" 2>/dev/null; then echo '?'; fi ;;
+      esac
+    done || true
+  fi
+)
 
 harden_pnpm() {
   section "pnpm"
@@ -3233,20 +3760,16 @@ harden_pnpm() {
   # name went out unquoted (`  - @scope/pkg`), which is invalid YAML, and every
   # pnpm 11.0.0 command (even --version) then failed to load its config.
   #
-  # `ignoreScripts: false` with an allowlist is NOT a fail-open: pnpm 10+
-  # default-denies dependency build scripts regardless (the approve-builds
-  # gate), and false is what lets a project's allowBuilds take effect. It does
-  # let the project's own lifecycle scripts run (MEASURED on pnpm 11.28.12 and
-  # 12.21.0).
+  # `ignoreScripts: false` is NOT a fail-open: only pnpm 11 and later read this
+  # file, and they default-deny dependency build scripts regardless (the
+  # approve-builds gate). false is what lets a project's allowBuilds take
+  # effect: under true nothing builds and pnpm says nothing. It does let the
+  # project's own lifecycle scripts run (MEASURED on pnpm 11.28.12 and 12.21.0).
   # (Both files go through a function and a here-string, not a pipe, so put_user_cfg
   # runs in this shell and a --home-only failure can stop only pnpm.)
   _pnpm_yaml() {
     echo "# Managed by supply-chain-harden action"
-    if [[ ${#pnpm_allowlist[@]} -gt 0 ]]; then
-      echo "ignoreScripts: false"
-    else
-      echo "ignoreScripts: true"
-    fi
+    echo "ignoreScripts: false"
     echo "minimumReleaseAge: $PNPM_AGE_MINUTES"
     echo "minimumReleaseAgeStrict: $STRICT"
     echo "minimumReleaseAgeExclude: []"
@@ -3262,19 +3785,36 @@ harden_pnpm() {
   put_user_cfg pnpm-yaml "$pnpm_dir/config.yaml" <<<"$(_pnpm_yaml)" || { end_section; return 0; }
 
   # pnpm 10 format (ini, kebab-case). Belt-and-suspenders so we cover
-  # both major versions; pnpm 10 still reads this file.
+  # both major versions; pnpm 10 and older read this file. The block goes only where
+  # the pnpm that reads it is 10.26 or a later 10: the one in use, or one that a
+  # project here names. One older pnpm among them keeps it, and so does none at all.
+  local pnpm_version pnpm_rc_blocks=true pnpm_old="" v
+  pnpm_version=$(detect_version pnpm "pnpm --version")
+  while IFS= read -r v; do
+    if [[ "$v" == "?" ]]; then
+      pnpm_old=${pnpm_old:-"?"}
+    elif [[ -z "$v" ]] || version_ge "$v" "11.0.0"; then
+      continue # it does not read this file
+    elif version_ge "$v" "$PNPM_HAS_APPROVALS"; then
+      pnpm_rc_blocks=false
+    else
+      pnpm_old=$v
+    fi
+  done <<<"$pnpm_version"$'\n'"$(pnpm_named)"
+  [[ -z "$pnpm_old" ]] || pnpm_rc_blocks=true
   _pnpm_rc() {
     echo "; Managed by supply-chain-harden action"
     echo "minimum-release-age=$PNPM_AGE_MINUTES"
     echo "minimum-release-age-strict=$STRICT"
     echo "block-exotic-subdeps=true"
+    echo "verify-store-integrity=true"
     if [[ ${#pnpm_allowlist[@]} -gt 0 ]]; then
       echo "ignore-scripts=false"
       for pkg in "${pnpm_allowlist[@]}"; do
         echo "only-built-dependencies[]=$pkg"
       done
     else
-      echo "ignore-scripts=true"
+      echo "ignore-scripts=$pnpm_rc_blocks"
     fi
   }
   put_user_cfg pnpm-rc "$pnpm_dir/rc" <<<"$(_pnpm_rc)" || { end_section; return 0; }
@@ -3310,16 +3850,20 @@ harden_pnpm() {
     PNPM_ALLOWED=$(IFS=,; echo "${pnpm_allowlist[*]}")
   fi
   log "pnpm: config.yaml and rc in $pnpm_dir"
-  local pnpm_version
-  pnpm_version=$(detect_version pnpm "pnpm --version")
   set_tool_version "pnpm" "$pnpm_version"
   if [[ ${#pnpm_allowlist[@]} -gt 0 ]]; then
     log "pnpm: onlyBuiltDependencies=[${pnpm_allowlist[*]}] (pnpm 10 rc), minimumReleaseAge=${PNPM_AGE_MINUTES}m"
     if [[ -z "$pnpm_version" ]] || version_ge "$pnpm_version" "11.0.0"; then
       warn "pnpm_built_dependencies takes effect on pnpm 10 only. pnpm ${pnpm_version:-11+} has no global build allowlist: add the packages to the project's pnpm-workspace.yaml as allowBuilds (e.g. 'allowBuilds: {${pnpm_allowlist[0]}: true}'), or their install fails with ERR_PNPM_IGNORED_BUILDS"
     fi
+  elif [[ -n "$pnpm_old" ]] && [[ -n "$pnpm_version" ]] && version_ge "$pnpm_version" "$PNPM_HAS_APPROVALS"; then
+    v="names pnpm $pnpm_old"
+    if [[ "$pnpm_old" == "?" ]]; then v="may name an older pnpm, in a form that is not read here"; fi
+    log "pnpm: the package.json of a project here $v, which pnpm $pnpm_version then starts. Before 10.26 pnpm does not leave all install scripts to the project's approvals, so ignore-scripts=true stays for pnpm 10 and older, also for packages that are approved. minimumReleaseAge=${PNPM_AGE_MINUTES}m"
+  elif [[ "$pnpm_rc_blocks" == false ]] || { [[ -n "$pnpm_version" ]] && version_ge "$pnpm_version" "11.0.0"; }; then
+    log "pnpm: build scripts of a dependency run only if the project approves it (onlyBuiltDependencies in pnpm 10, allowBuilds from 11 on), minimumReleaseAge=${PNPM_AGE_MINUTES}m"
   else
-    log "pnpm: ignoreScripts=true (blanket block), minimumReleaseAge=${PNPM_AGE_MINUTES}m"
+    log "pnpm: ignore-scripts=true for pnpm 10 and older, minimumReleaseAge=${PNPM_AGE_MINUTES}m"
   fi
   # SAY IT HERE, NOT ONLY IN THE VERIFIER: the npm rule, for pnpm. minimumReleaseAge
   # arrived in pnpm 10.16.0 (MEASURED, see the pnpm rows in files/verify-probes.sh).
@@ -3421,6 +3965,7 @@ harden_pip() {
   section "pip"
   local pip_conf="$HOME/.config/pip/pip.conf"
   if ! home_guard "$pip_conf"; then home_skip pip "$(outside "$pip_conf")"; end_section; return 0; fi
+  if upgrade_wanted pip; then upgrade_pip; fi
   write_env PIP_DISABLE_PIP_VERSION_CHECK 1
   write_env PYTHONDONTWRITEBYTECODE       1
   # pip 26.0+ native age gate. Shares uv's cutoff deliberately: one clock for
@@ -3466,6 +4011,13 @@ harden_pip() {
     fi
   fi
 
+  # The line has to stand below only-binary: pip takes them in the order of the file, and
+  # only-binary = :all: empties the other list (pip's handle_mutual_excludes).
+  local pip_source=""
+  [[ -z "$PYTHON_SOURCE_PACKAGES" ]] || pip_source="
+; python_source_packages: pip builds these from source, a wheel or not.
+no-binary = $PYTHON_SOURCE_PACKAGES"
+
   sch_mkdir "$HOME/.config/pip"
   put_user_cfg pip "$pip_conf" <<EOF || { end_section; return 0; }
 ; Managed by supply-chain-harden action
@@ -3477,10 +4029,10 @@ disable-pip-version-check = true
 uploaded-prior-to = $UV_EXCLUDE_NEWER
 
 [install]
-; Refuse sdists — blocks the March-2026 LiteLLM / BufferZoneCorp-class attack
-; (NOT the October-2026 LiteLLM wheel-startup-hook compromise)
-; where setup.py executes arbitrary code at install time.
-only-binary = :all:
+; Refuse sdists that pip resolves from an index: building one runs its setup.py.
+; This does NOT cover code inside a wheel. The LiteLLM compromises of March and
+; October 2026 were wheels, and ran at import or at the next start of Python.
+only-binary = :all:$pip_source
 EOF
 
   cat <<EOF | write_etc /etc/pip.conf
@@ -3490,7 +4042,7 @@ disable-pip-version-check = true
 uploaded-prior-to = $UV_EXCLUDE_NEWER
 
 [install]
-only-binary = :all:
+only-binary = :all:$pip_source
 EOF
 
   HARDENED+=("pip")
@@ -3505,13 +4057,13 @@ EOF
   if [[ -n "$pip_version" ]] && ! version_ge "$pip_version" "26.0"; then
     case "$(cd / && "$pip_cmd" --version 2>/dev/null || true)" in
       "pip "*)
-        warn "pip $pip_version does NOT implement uploaded-prior-to (added in pip 26.0) — the age gate is written and NOT enforced. only-binary=:all: still applies. Install pip 26.0 or later before this step to make it effective."
+        warn "pip $pip_version does NOT implement uploaded-prior-to (added in pip 26.0) — the age gate is written and NOT enforced. only-binary=:all: still applies. Install pip 26.0 or later before this step, or set upgrade_tools: pip, to make it effective."
         degrade_eco pip INERT "age gate written but pip $pip_version does not implement uploaded-prior-to (pip 26.0); only-binary still applies" ;;
     esac
   else
     version_unread pip "$pip_version" "the age gate needs pip 26.0" "$pip_cmd" || true
   fi
-  log "pip: only-binary=:all: (refuses sdist setup.py execution), uploaded-prior-to=$UV_EXCLUDE_NEWER (pip 26.0+ age gate)"
+  log "pip: only-binary=:all: (refuses sdist setup.py execution${PYTHON_SOURCE_PACKAGES:+, but for $PYTHON_SOURCE_PACKAGES}), uploaded-prior-to=$UV_EXCLUDE_NEWER (pip 26.0+ age gate)"
   end_section
 }
 
@@ -3577,11 +4129,16 @@ harden_uv() {
     UV_SPAN=true
   fi
 
+  local uv_source=""
+  [[ -z "$PYTHON_SOURCE_PACKAGES" ]] || uv_source="
+# python_source_packages: uv builds these from source, a wheel or not.
+no-binary-package = [\"${PYTHON_SOURCE_PACKAGES//,/\", \"}\"]"
+
   sch_mkdir "$uv_config_dir"
   put_user_cfg uv "$uv_config_dir/uv.toml" <<EOF || { end_section; return 0; }
 # Managed by supply-chain-harden action
 exclude-newer = "$uv_cutoff"
-no-build = true
+no-build = true$uv_source
 index-strategy = "first-index"
 allow-insecure-host = []
 
@@ -3592,7 +4149,7 @@ EOF
   cat <<EOF | write_etc /etc/uv/uv.toml
 # Managed by supply-chain-harden action
 exclude-newer = "$UV_EXCLUDE_NEWER"
-no-build = true
+no-build = true$uv_source
 index-strategy = "first-index"
 allow-insecure-host = []
 
@@ -3602,7 +4159,7 @@ EOF
 
   HARDENED+=("uv")
   set_tool_version "uv" "$(detect_version uv "uv --version")"
-  log "uv: exclude-newer='$uv_cutoff', no-build=true, index-strategy=first-index (user config at $uv_config_dir/uv.toml)"
+  log "uv: exclude-newer='$uv_cutoff', no-build=true${PYTHON_SOURCE_PACKAGES:+ (but for $PYTHON_SOURCE_PACKAGES)}, index-strategy=first-index (user config at $uv_config_dir/uv.toml)"
   end_section
 }
 
@@ -3736,9 +4293,10 @@ harden_composer() {
   # 2.8.5 (every script ran with it set), honoured on 2.8.6+. (This comment said "2.9+" before; the number
   # was wrong and it was the number everyone cited.) On 2.2-2.7 the var is
   # inert, so the notice below says so instead of leaving an env var in the
-  # log that reads as coverage.
+  # log that reads as coverage. The list is every event Composer has, as sch
+  # writes it. Composer ignores a name it does not know.
   write_env COMPOSER_SKIP_SCRIPTS \
-    "pre-install-cmd,post-install-cmd,pre-update-cmd,post-update-cmd,pre-autoload-dump,post-autoload-dump,post-root-package-install,post-create-project-cmd,pre-package-install,post-package-install,pre-package-update,post-package-update,pre-package-uninstall,post-package-uninstall,pre-command-run"
+    "pre-install-cmd,post-install-cmd,pre-update-cmd,post-update-cmd,pre-status-cmd,post-status-cmd,pre-autoload-dump,post-autoload-dump,post-root-package-install,post-create-project-cmd,pre-archive-cmd,post-archive-cmd,pre-package-install,post-package-install,pre-package-update,post-package-update,pre-package-uninstall,post-package-uninstall,init,command,pre-file-download,post-file-download,pre-command-run,pre-pool-create,pre-operations-exec"
   # No COMPOSER_ALLOW_SUPERUSER here: the wrapper sets it for its own run only.
   # In the job's environment it switched off composer's root guard for every
   # caller that bypasses the wrapper (MEASURED 2.7.1/2.11.2: without it a
@@ -4181,10 +4739,11 @@ harden_bun() {
   # auto-install gap is closed by the wrapper below.
   #
   # ignoreScripts (NOT lifecycleScripts — earlier action versions wrote
-  # the wrong key which bun silently ignored) blocks bun install's
-  # preinstall/install/postinstall/prepare hooks. Fixed 2026-05-28 after
-  # a fresh audit caught the made-up key. Same bug-shape as the original
-  # composer COMPOSER_NO_SCRIPTS bug we shipped + later fixed.
+  # the wrong key which bun silently ignored) is false: bun itself runs the
+  # scripts of a dependency only if the project lists it in trustedDependencies,
+  # and true turns that list off. A project that has no trustedDependencies gets
+  # bun's own short list of well-known packages; an empty one turns it off
+  # (MEASURED on 1.2.23). Written out, so that the verifier sees it is ours.
   #
   # Written with `if` blocks, not `[[ ... ]] && echo`: a false test as the
   # last command of the group would return 1 and `set -e` would kill the run.
@@ -4197,7 +4756,7 @@ harden_bun() {
     fi
     echo "exact = true"
     if [[ "$has_ignore_scripts" == "true" ]]; then
-      echo "ignoreScripts = true"
+      echo "ignoreScripts = false"
     fi
     echo "frozenLockfile = true"
     echo 'auto = "disable"'
@@ -4321,12 +4880,14 @@ case "\${1:-}" in
     if [ "\$#" -eq 1 ]; then
       exec "\$REAL_BUN" "\$@"
     fi
-    exec "\$REAL_BUN" --no-install "\$@"
-    ;;
-  *)
-    exec "\$REAL_BUN" --no-install "\$@"
     ;;
 esac
+# bun reads the bunfig.toml of the folder after the flags, and auto under [install] there
+# switched --no-install off again. With -c=, which stands for the same file, it reads it
+# first, and the flag holds. MEASURED on bun 1.0.0 to 1.5.0, for files, folders, scripts
+# and a program on standard input. A plain -c made 1.5.0 print its help in place of running
+# \`bun --cwd DIR run dev\`.
+exec "\$REAL_BUN" --no-install -c= "\$@"
 EOF
   log "bun: wrapper deployed at $wrapper_target (injects --no-install for runtime paths)"
   record_wrapper bun
@@ -4848,8 +5409,10 @@ use_cooldown() {
 }
 
 subcmd=""
+subat=0 # its place: the value of an option can be the same word
 skip_value=0
 for arg in "$@"; do
+  subat=$((subat + 1))
   if [ "$skip_value" = "1" ]; then skip_value=0; continue; fi
   case "$arg" in
     +*) ;;                                             # rustup toolchain override
@@ -4903,15 +5466,7 @@ locked_note() {
 # `cargo run -- prog` would otherwise hand the flag to prog.
 exec_with() {
   local extra="$1"; shift
-  local -a out=()
-  local inserted=0 a
-  for a in "$@"; do
-    out+=("$a")
-    if [ "$inserted" = "0" ] && [ "$a" = "$subcmd" ]; then
-      out+=("$extra"); inserted=1
-    fi
-  done
-  run_real "${out[@]}"
+  run_real "${@:1:subat}" "$extra" "${@:subat+1}"
 }
 
 # Replace the subcommand token IN PLACE. Order matters: rustup requires
@@ -4920,16 +5475,7 @@ exec_with() {
 # rejects.
 exec_sub() {
   local b="$1" c="$2"; shift 2
-  local -a out=()
-  local done_sub=0 a
-  for a in "$@"; do
-    if [ "$done_sub" = "0" ] && [ "$a" = "$subcmd" ]; then
-      out+=("$b" "$c"); done_sub=1
-    else
-      out+=("$a")
-    fi
-  done
-  run_real "${out[@]}"
+  run_real "${@:1:subat-1}" "$b" "$c" "${@:subat+1}"
 }
 
 # Occupy cargo-cooldown's TOP precedence level (environment) with this run's
@@ -5445,8 +5991,10 @@ if [ -z "$REAL_DENO" ] || [ ! -x "$REAL_DENO" ] || [ "$REAL_DENO" = "__WRAPPER_P
 fi
 
 subcmd=""
+subat=0 # its place: the value of an option can be the same word
 skip_value=0
 for arg in "$@"; do
+  subat=$((subat + 1))
   # Skip the VALUE of a value-taking global flag before the subcommand, or the
   # scan reads that value as the subcommand and misses the gate. MEASURED on
   # deno 2.9.8: `deno --log-level debug run app.ts` (and `-L debug`) are accepted
@@ -5489,15 +6037,7 @@ deno_ver_ge() { # <x.y.z>: is the real deno at least this version?
 
 # exec the real deno with EXTRA[@] placed directly after the subcommand.
 exec_with_extra() {
-  local new_args=() inserted=0 arg
-  for arg in "$@"; do
-    new_args+=("$arg")
-    if [ "$inserted" = "0" ] && [ "$arg" = "$subcmd" ]; then
-      new_args+=("${EXTRA[@]}")
-      inserted=1
-    fi
-  done
-  exec "$REAL_DENO" "${new_args[@]}"
+  exec "$REAL_DENO" "${@:1:subat}" "${EXTRA[@]}" "${@:subat+1}"
 }
 
 case "$subcmd" in
@@ -5505,7 +6045,7 @@ case "$subcmd" in
     EXTRA=("--minimum-dependency-age=__MIN_AGE__")
     exec_with_extra "$@"
     ;;
-  info)
+  info|outdated|update)
     # `deno info` accepts the flag only from 2.8.3. MEASURED on 2.8.2: "error:
     # unexpected argument '--minimum-dependency-age' found", so injecting it
     # unconditionally broke `deno info` outright on older deno.
@@ -5739,13 +6279,17 @@ harden_gradle() {
 // alongside Maven. (ECH-171: the old script covered only project
 // MavenArtifactRepository, so http in buildscript/pluginManagement/ivy passed.)
 val rejectHttp: (org.gradle.api.artifacts.repositories.ArtifactRepository) -> Unit = { repo ->
-  val url = when (repo) {
-    is org.gradle.api.artifacts.repositories.MavenArtifactRepository -> repo.url.toString()
-    is org.gradle.api.artifacts.repositories.IvyArtifactRepository -> repo.url.toString()
-    else -> null
+  // A Maven repository on https can name other addresses for the files
+  // themselves: artifactUrls (MEASURED, gradle 8.14 and 9.1).
+  val urls = when (repo) {
+    is org.gradle.api.artifacts.repositories.MavenArtifactRepository -> listOf(repo.url) + repo.artifactUrls
+    is org.gradle.api.artifacts.repositories.IvyArtifactRepository -> listOf(repo.url)
+    else -> listOf()
   }
-  if (url != null && url.startsWith("http://")) {
-    throw GradleException("supply-chain-harden: refusing HTTP repo: $url (use HTTPS)")
+  urls.forEach { url: java.net.URI? ->
+    if ("http".equals(url?.scheme, ignoreCase = true)) {
+      throw GradleException("supply-chain-harden: refusing HTTP repo: $url (use HTTPS)")
+    }
   }
 }
 // Refuse dynamic / changing version selectors (1.+, latest.release, -SNAPSHOT)
@@ -5879,13 +6423,15 @@ _sch_realpath() {
 }
 
 # sfw_seed_binary <sfw>: puts the pinned firewall binary in that sfw's cache.
-# Prints why not, and returns 1, when it does not.
+# Prints why not when it does not, and returns 1; or 2 where nothing is missing:
+# sfw has a binary cached, or is not the npm package, so it downloads none.
 #
-# sfw's npm package is a launcher: it asks the GitHub API which binary to
-# download, with no credentials, and that quota (60 calls an hour per IP) is
-# shared by every job on a hosted runner's address. MEASURED 2026-11-23: with
-# api.github.com answering 403, sfw 2.0.6 exits 1 within 0.3 s and this script
-# moved it aside, while the same binary still downloaded from its release URL;
+# sfw's npm package is a launcher: it asks the GitHub API for the newest release and
+# runs that, checked against the digest in the same answer alone (read in sfw 2.0.6).
+# So a release of the last hour ran here, as root. The API also takes 60 calls an hour
+# per address, which all jobs on a hosted runner's address share. MEASURED 2026-11-23:
+# with api.github.com answering 403, sfw 2.0.6 exits 1 within 0.3 s, while the same
+# binary still downloaded from its release URL;
 # and sfw runs over a cache laid out by hand as it lays it out itself
 # (.sfw-cache/<release>/<asset>, with .sfw-cache/latest a symlink to it), its
 # update check due or not. The role does the same for a host's first install
@@ -5902,10 +6448,15 @@ sfw_seed_binary() {
   shim=$(_sch_realpath "$1") || { echo "$1 could not be resolved"; return 1; }
   pkg=${shim%/*}; pkg=${pkg%/*}
   if ! grep -Eqs '"name": *"sfw"' "$pkg/package.json"; then
-    echo "$1 is not the sfw npm package"; return 1
+    # A version manager's shim, such as asdf's, starts the package that was just
+    # installed: its cache is the one to fill.
+    pkg=$(cd / && $SUDO "$(command -v npm)" root -g 2>/dev/null)/sfw
+    if ! grep -Eqs '"name": *"sfw"' "$pkg/package.json"; then
+      echo "$1 is not the sfw npm package"; return 2
+    fi
   fi
   if [[ -e "$pkg/.sfw-cache/latest" ]]; then
-    echo "a binary is already cached"; return 1
+    echo "a binary is already cached"; return 2
   fi
   # The platform as sfw sees it (mapPlatform and mapArch in its dist/sfw.mjs):
   # the Node that runs sfw, which need not match the kernel.
@@ -6023,31 +6574,22 @@ install_sfw_and_wrap() {
   # WARM IT HERE, AND REFUSE TO WRAP IF IT CANNOT RUN. Parity with the role's
   # "Warm the Socket Firewall binary cache" task (tasks/socket.yml).
   #
-  # sfw's npm package is a shim: the firewall binary is downloaded from GitHub
-  # on first use, through an UNAUTHENTICATED API call (60 requests/hour per IP,
-  # shared by every job on a hosted runner's address). Left cold, that fetch
-  # happened inside the user's first `npm install`, and when it failed the shim
-  # exited 1 there. MEASURED on sfw 2.0.6 with api.github.com refused and with
+  # sfw's npm package is a shim: it downloads the firewall binary on first use. Left
+  # cold, that happened inside the user's first `npm install`, and when it failed the
+  # shim exited 1 there. MEASURED on sfw 2.0.6 with api.github.com refused and with
   # a 403 rate-limit reply: `npm install` rc=1, "[sfw] Failed to prepare
   # firewall binary", while this script exited 0 and reported sfw installed.
-  # The first successful use took 79 s and downloaded 137 MB.
   #
-  # So sfw runs now, where a failure is visible. TWICE, because the cache is
-  # inside sfw's own package directory, which the install above made
-  # root-owned: a warm run as the user failed on a GitHub runner with "EACCES:
-  # permission denied, mkdir '/usr/local/lib/node_modules/sfw/.sfw-cache'".
-  #   1. warm with the install's privilege, so the download can land;
-  #   2. run as THIS user, exactly as the npm/npx wrappers will: with
-  #      SFW_SKIP_UPDATE_CHECK=1, so sfw never tries to write the root-owned
-  #      cache (see the wrappers below). Only if that works is anything
-  #      wrapped.
-  # If the first fails, the pinned binary goes into the cache and it is tried
-  # once more (sfw_seed_binary); a run whose own fetch works downloads nothing
-  # else. If either still fails, sfw is MOVED ASIDE so `command -v sfw` fails
-  # for the cargo wrapper too, no npm/npx wrapper is deployed, and sfw_installed
-  # stays false: the job runs unfiltered, says so, and builds. The target is
-  # whichever `true` exists: macOS has /usr/bin/true and no /bin/true.
-  local sfw_bin sfw_out sfw_rc true_bin sfw_why=""
+  # So the pinned binary goes into the cache now (sfw_seed_binary), and sfw is started
+  # once as THIS user, exactly as the npm/npx wrappers will: with
+  # SFW_SKIP_UPDATE_CHECK=1, so sfw never tries to write the cache, which is root's
+  # (see the wrappers below). Only if that works is anything wrapped. sfw is not
+  # started at all when the pin could not be placed: it would download a release of
+  # its own choice. Then, and when it does not run, sfw is MOVED ASIDE so
+  # `command -v sfw` fails for the cargo wrapper too, no npm/npx wrapper is deployed,
+  # and sfw_installed stays false: the job runs unfiltered, says so, and builds. The
+  # target is whichever `true` exists: macOS has /usr/bin/true and no /bin/true.
+  local sfw_bin sfw_out sfw_rc=0 true_bin sfw_why
   sfw_bin=$(command -v sfw 2>/dev/null || true)
   if [[ -z "$sfw_bin" ]]; then
     warn "sfw installed but not on PATH; skipping wrapper deployment"
@@ -6055,26 +6597,21 @@ install_sfw_and_wrap() {
     return 0
   fi
   true_bin=/usr/bin/true; [[ -x "$true_bin" ]] || true_bin=/bin/true
-  sfw_rc=0
-  # umask 022 for the root warm: sudo applies the union of the caller's umask
-  # and its own, and a 077 caller would leave the binary in a 0700 directory
-  # that the user check below (and every other account) cannot reach.
-  sfw_out=$(cd / && run_bounded 180 $SUDO sh -c 'umask 022; exec "$@"' sh "$sfw_bin" "$true_bin" 2>&1) || sfw_rc=$?
-  if [[ "$sfw_rc" -ne 0 ]]; then
-    if sfw_why=$(sfw_seed_binary "$sfw_bin"); then
-      log "sfw could not fetch its firewall binary (rc=$sfw_rc: $(printf '%s' "$sfw_out" | grep -v '^[[:space:]]*$' | tail -n 1)); the pinned $SFW_BINARY_VERSION, its SHA-256 checked, is in its cache instead"
-      sfw_rc=0
-      # Without the update check: it is the call that just failed.
-      sfw_out=$(cd / && run_bounded 180 $SUDO sh -c 'umask 022; SFW_SKIP_UPDATE_CHECK=1; export SFW_SKIP_UPDATE_CHECK; exec "$@"' sh "$sfw_bin" "$true_bin" 2>&1) \
-        || { sfw_rc=$?; sfw_why="its SHA-256 matched and it was put in sfw's cache, but it did not run"; }
-    fi
-  fi
+  sfw_why=$(sfw_seed_binary "$sfw_bin") || sfw_rc=$?
+  case "$sfw_rc" in
+    0) log "sfw: the pinned firewall binary $SFW_BINARY_VERSION, its SHA-256 checked, is in its cache" ;;
+    2) sfw_rc=0 ;;
+    *) sfw_why="the pinned $SFW_BINARY_VERSION could not be used: $sfw_why" ;;
+  esac
   if [[ "$sfw_rc" -eq 0 ]]; then
-    sfw_out=$(cd / && SFW_SKIP_UPDATE_CHECK=1 run_bounded 120 "$sfw_bin" "$true_bin" 2>&1) || sfw_rc=$?
+    sfw_out=$(cd / && SFW_SKIP_UPDATE_CHECK=1 run_bounded 120 "$sfw_bin" "$true_bin" 2>&1) || {
+      sfw_rc=$?
+      sfw_why="it does not run, rc=$sfw_rc: $(printf '%s\n' "$sfw_out" | sed '/^[[:space:]]*$/d' | tail -n 1)"
+    }
   fi
   if [[ "$sfw_rc" -ne 0 ]]; then
     $SUDO mv -f "$sfw_bin" "${sfw_bin}.broken" 2>/dev/null || true
-    warn "sfw could not prepare its firewall binary (rc=$sfw_rc: $(printf '%s' "$sfw_out" | grep -v '^[[:space:]]*$' | tail -n 1)); it was moved aside and NO npm/npx wrapper was deployed, so installs in this job are NOT threat-intel filtered. sfw downloads that binary from the GitHub API on first use; a 403 here is usually the shared runner's unauthenticated rate limit${sfw_why:+. The pinned $SFW_BINARY_VERSION was not used instead: $sfw_why}"
+    warn "sfw could not prepare its firewall binary ($sfw_why); it was moved aside and NO npm/npx wrapper was deployed, so installs in this job are NOT threat-intel filtered"
     end_section
     return 0
   fi
@@ -6183,6 +6720,7 @@ for arg in "\$@"; do
   case "\$arg" in
     --registry|--prefix|-C|--cache|--location|--loglevel|--userconfig|--globalconfig|\\
     --workspace|-w|--omit|--include|--before|--node-options|--script-shell|\\
+    --package|-p|--call|-c|--scope|--min-release-age|\\
     --depth|--tag|--otp|--auth-type|--ca|--cafile|--cert|--key|\\
     --proxy|--https-proxy|--noproxy)
       skip_value=1 ;;
@@ -6190,11 +6728,18 @@ for arg in "\$@"; do
     *) subcmd="\$arg"; break ;;
   esac
 done
+# Only commands that fetch no package go past sfw, and everything else through it.
+# This was a list of the commands that do fetch, and it missed clean-install, ic,
+# install-test, it, create, init, upgrade, in and pack. npm also takes any
+# abbreviation that is not ambiguous (npm insta), so such a list is never complete.
 case "\$subcmd" in
-  # rebuild/exec/x/
-  # link/view/info/show/search/outdated also touch the registry and were routed
-  # there but not here, so \`npm exec\`/\`npx\`-style fetch-and-run went unfiltered.
-  install|i|add|ci|update|up|rebuild|exec|x|dedupe|link|audit|view|info|show|search|outdated)
+  ""|run|run-script|rum|urn|test|t|tst|start|stop|restart|\\
+  config|c|get|set|help|help-search|completion|prefix|root|bin|version|pkg|\\
+  ls|list|la|ll|explain|why|query|login|logout|adduser|add-user|whoami|token|\\
+  publish|unpublish|deprecate|undeprecate|dist-tag|dist-tags|access|owner|author|\\
+  org|ogr|team|profile|ping)
+    ;;
+  *)
     if sfw_ready; then
       exec sfw "\$REAL_NPM" "\$@"
     fi
@@ -6230,7 +6775,7 @@ EOF
   npx_target="$real_npx"
   # Before the re-wrap too, and not only before the first wrap: an npx wrapper an
   # earlier run as root left is not this account's to rewrite.
-  require_privilege npx "$npx_target" || { end_section; return 0; }
+  require_privilege npm "$npx_target" PARTIAL "npx goes through no wrapper: @WHY@." || { end_section; return 0; }
   if is_our_wrapper "$real_npx"; then
     if [[ -x "${real_npx}-real" ]]; then
       real_npx="${real_npx}-real"
@@ -6367,6 +6912,36 @@ for raw in "${REQUESTED[@]}"; do
     *)        warn "Unknown ecosystem: '$eco' (supported: npm,pnpm,yarn,pip,uv,bun,composer,cargo,go,bundler,deno,maven,gradle,nuget) — skipping" ;;
   esac
 done
+for _t in npm pip; do
+  case " ${HARDENED[*]:-} " in *" $_t "*) continue ;; esac
+  ! upgrade_wanted "$_t" || warn "upgrade_tools names $_t, but $_t is not among the hardened ecosystems of this run, so it was left as it is"
+done
+
+# npm's block reaches further than npm: pnpm 10 and Bun read ~/.npmrc, and pnpm 10 and
+# Bun 1.4 the variable too, and it outranks what is in their own files (MEASURED, pnpm
+# 10.34.10 and Bun 1.2.23 to 1.4.5). So where npm is too old to have a list, theirs do
+# not count either, and pnpm_built_dependencies does nothing.
+npm_block_reaches() {
+  local v names="" way
+  [[ "$NPM_BLOCKS" == true ]] || return 0
+  way="Put npm $NPM_HAS_APPROVALS or later on the runner before this step, or leave npm out of ecosystems if the job does not use it"
+  case " ${HARDENED[*]:-} " in *" pnpm "*)
+    v=$(tool_version_of pnpm)
+    case "$v" in 10.*)
+      if [[ -n "$PNPM_ALLOWED" ]]; then
+        warn "pnpm_built_dependencies has no effect here: pnpm $v also reads npm's ignore-scripts=true, which stays because this npm has no list of approved packages. $way"
+      elif version_ge "$v" "$PNPM_HAS_APPROVALS"; then
+        names="pnpm $v"
+      fi ;;
+    esac ;;
+  esac
+  case " ${HARDENED[*]:-} " in *" bun "*)
+    v=$(tool_version_of bun)
+    [[ -z "$v" ]] || names="${names:+$names and }Bun $v" ;;
+  esac
+  [[ -z "$names" ]] || log "$names also read npm's ignore-scripts=true, which stays because this npm has no list of approved packages. So install scripts that the project approves for them do not run either. $way"
+}
+npm_block_reaches
 
 if [[ "$INSTALL_SFW" == "true" ]]; then
   install_sfw_and_wrap
@@ -6427,6 +7002,7 @@ emit_output tool_versions         "$tool_versions_json"
 emit_output env_file              "$HARDENING_ENV_FILE"
 emit_output wrappers_deployed     "$wrappers_str"
 emit_output pnpm_built_dependencies "$PNPM_ALLOWED"
+emit_output python_source_packages "$PYTHON_SOURCE_PACKAGES"
 emit_output job_id                "$(job_identity)"
 # --home-only (action/verify.sh reads the first two): no env file was written, so
 # there is no env layer to look for; and what this run printed, for the next one.

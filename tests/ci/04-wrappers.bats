@@ -37,9 +37,16 @@ setup() {
 @test "bun: runtime invocations get --no-install injected" {
   stub_bin bun
   harden ECOSYSTEMS=bun -- --emit=plain >/dev/null
+  # Without -c a project's bunfig.toml switches the flag off for "bun run".
   run "$TEST_BIN/bun" run myscript.ts
   [ "$status" -eq 0 ]
-  [[ "$output" == *"--no-install run myscript.ts"* ]]
+  [[ "$output" == *"--no-install -c= run myscript.ts"* ]]
+  run "$TEST_BIN/bun" --silent run "my script.ts" -c=x
+  [[ "$output" == *"--no-install -c= --silent run my script.ts -c=x"* ]]
+  run "$TEST_BIN/bun" --version run myscript.ts
+  [[ "$output" == *"--no-install -c= --version run myscript.ts"* ]]
+  run "$TEST_BIN/bun" myscript.ts
+  [[ "$output" == *"--no-install -c= myscript.ts"* ]]
 }
 
 @test "bun: package-management subcommands are NOT given --no-install" {
@@ -58,7 +65,7 @@ setup() {
   stub_bin bun
   harden ECOSYSTEMS=bun -- --emit=plain >/dev/null
   run "$TEST_BIN/bun" --version x cowsay hi
-  [[ "$output" == *"--no-install --version x cowsay hi"* ]]
+  [[ "$output" == *"--no-install -c= --version x cowsay hi"* ]]
   run "$TEST_BIN/bun" --version
   [[ "$output" != *"--no-install"* ]]
 }
@@ -242,7 +249,7 @@ FIXTURE
   harden ECOSYSTEMS=bun -- --emit=plain >/dev/null
 
   run "$TEST_BIN/bun" run script.ts
-  [[ "$output" == *"--no-install run script.ts"* ]]
+  [[ "$output" == *"--no-install -c= run script.ts"* ]]
   run "$TEST_BIN/bunx" cowsay
   [[ "$output" == *"--no-install cowsay"* ]]
 }
@@ -283,6 +290,13 @@ lockdir() { mkdir -p "$BATS_TEST_TMPDIR/proj/sub"; touch "$BATS_TEST_TMPDIR/proj
   harden ECOSYSTEMS=cargo -- --emit=plain >/dev/null
   run bash -c "cd '$(lockdir)' && '$TEST_BIN/cargo' --color always build"
   [[ "$output" == *"ARGS=[--color always build --locked]"* ]]
+}
+
+@test "cargo: a value that is the same word as the subcommand" {
+  stub_bin cargo
+  harden ECOSYSTEMS=cargo -- --emit=plain >/dev/null
+  run bash -c "cd '$(lockdir)' && '$TEST_BIN/cargo' -C build build --release"
+  [[ "$output" == *"ARGS=[-C build build --locked --release]"* ]]
 }
 
 @test "cargo: a rustup toolchain override keeps its required first position" {
@@ -827,6 +841,13 @@ cargo_sfw_stubs() {
   [[ "$output" == *"--minimum-dependency-age=P2D"* ]]
 }
 
+@test "deno: a value that is the same word as the subcommand" {
+  deno_stub_version 2.9.10
+  harden ECOSYSTEMS=deno -- --emit=plain >/dev/null
+  run "$TEST_BIN/deno" -L info info mod.ts
+  [[ "$output" == *"ARGS=[-L info info --minimum-dependency-age=P2D mod.ts]"* ]]
+}
+
 @test "deno: the flag lands after the subcommand, not after the script" {
   # Everything after the script path belongs to the script.
   stub_bin deno
@@ -894,10 +915,16 @@ deno_stub_version() { # a deno stub that reports the given version
   harden ECOSYSTEMS=deno -- --emit=plain >/dev/null
   run "$TEST_BIN/deno" info npm:is-number
   [[ "$output" == *"ARGS=[info npm:is-number]"* ]]
+  run "$TEST_BIN/deno" outdated --update
+  [[ "$output" == *"ARGS=[outdated --update]"* ]]
   deno_stub_version 2.8.3
   harden ECOSYSTEMS=deno -- --emit=plain >/dev/null
   run "$TEST_BIN/deno" info npm:is-number
   [[ "$output" == *"ARGS=[info --minimum-dependency-age=P2D npm:is-number]"* ]]
+  run "$TEST_BIN/deno" outdated --update
+  [[ "$output" == *"ARGS=[outdated --minimum-dependency-age=P2D --update]"* ]]
+  run "$TEST_BIN/deno" update
+  [[ "$output" == *"ARGS=[update --minimum-dependency-age=P2D]"* ]]
 }
 
 @test "deno: x runs with --ignore-scripts on 2.9.3+ and is refused below" {
@@ -961,6 +988,25 @@ esac'
   [[ "$output" == *"STUB:npm ARGS=[install foo]"* ]]
 }
 
+@test "sfw: every npm command that can fetch goes through it, by any name, and the others do not" {
+  sfw_stubs
+  stub_bin sfw 'echo "SFW-WRAPPED" >&2; exec "$@"'
+  harden ECOSYSTEMS=npm INSTALL_SFW=true -- --emit=plain >/dev/null 2>&1
+  local c
+  # The first ones were missing from the old list; npm takes insta for install.
+  for c in "clean-install" "ic" "install-test" "it" "create vite" "init vite" "upgrade" "pack x" "insta x" "cache add x" \
+           "install x" "ci" "exec x" "--scope @a install x" "--package x exec y" "--min-release-age 0 install x"; do
+    # shellcheck disable=SC2086
+    run env PATH="$TEST_BIN:$PATH" "$TEST_BIN/npm" $c
+    [[ "$output" == *"SFW-WRAPPED"* ]] || { echo "not filtered: npm $c"; echo "$output"; return 1; }
+  done
+  for c in "run install" "--min-release-age 0 run ci" "test" "config get registry" "--version" "ls" "--scope @a run ci" "publish"; do
+    # shellcheck disable=SC2086
+    run env PATH="$TEST_BIN:$PATH" "$TEST_BIN/npm" $c
+    [[ "$output" != *"SFW-WRAPPED"* ]] || { echo "filtered: npm $c"; echo "$output"; return 1; }
+  done
+}
+
 @test "sfw: re-running does not wrap the wrapper" {
   sfw_stubs
   harden ECOSYSTEMS=npm INSTALL_SFW=true -- --emit=plain >/dev/null
@@ -1012,7 +1058,7 @@ esac'
   stub_bin sfw 'echo "[sfw] Failed to prepare firewall binary" >&2; exit 1'
   run harden ECOSYSTEMS=npm INSTALL_SFW=true -- --emit=plain
   [ "$status" -eq 0 ]
-  [[ "$output" == *"could not prepare its firewall binary"* ]]
+  [[ "$output" == *"could not prepare its firewall binary (it does not run, rc=1: "* ]]
   [[ "$output" == *"Failed to prepare firewall binary"* ]]
   assert_file_lacks "$TEST_BIN/npm" "supply-chain-harden"
   assert_file_contains "$OUT_FILE" "sfw_installed=false"
@@ -1074,7 +1120,7 @@ esac'
   # for a non-root caller that has not set SFW_SKIP_UPDATE_CHECK. The user
   # check has to pass the variable, or it judges sfw by a call the wrappers
   # never make.
-  [ "$(id -u)" != 0 ] || skip "the user check is only distinct from the root warm for a non-root caller"
+  [ "$(id -u)" != 0 ] || skip "root can write the cache"
   sfw_stubs
   stub_bin sfw 'if [ "$(id -u)" != 0 ] && [ -z "${SFW_SKIP_UPDATE_CHECK:-}" ]; then
   echo "[sfw] Failed to prepare firewall binary: EACCES: permission denied, open next-check" >&2; exit 1

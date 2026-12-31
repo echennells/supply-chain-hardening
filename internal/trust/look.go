@@ -32,6 +32,7 @@ type Peeked struct {
 	Exec     bool     // as Look's exec
 	Head     []byte   // nil if not requested or unreadable, non-nil on a successful read
 	Names    []string // the same for a folder: up to n of the names in it
+	Modified int64    // when a regular file was last written, in nanoseconds; 0 on Windows
 }
 
 // Peek is Look, and also reports where the lookup ended and up to n bytes
@@ -149,7 +150,7 @@ func (r *Resolver) lookFrom(path string, n int, noProcessPaths bool) (Peeked, er
 			if len(comps) > 0 {
 				return Peeked{}, failed(where, "not a directory", unix.ENOTDIR)
 			}
-			p := Peeked{Path: where, HostPath: r.hostPath(where), Info: got, Exec: got.IsRegular() && unix.Faccessat(cur.fd, c, unix.X_OK, 0) == nil}
+			p := Peeked{Path: where, HostPath: r.hostPath(where), Info: got, Exec: got.IsRegular() && unix.Faccessat(cur.fd, c, unix.X_OK, 0) == nil, Modified: st.Mtim.Nano()}
 			if n > 0 && got.IsRegular() {
 				p.Head = readHead(cur.fd, c, where, got, n)
 			}

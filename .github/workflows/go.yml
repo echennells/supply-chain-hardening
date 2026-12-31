@@ -115,6 +115,17 @@ jobs:
           done
           exit "$fail"
 
+      - name: The personal wrappers, with stand-ins for the tools (tests/wrappers)
+        run: |
+          set -euo pipefail
+          # sch copies itself only from a folder that no other account can change.
+          dir=/opt/sch-ci
+          if [ "$RUNNER_OS" = Linux ]; then dir=/var/lib/sch-ci; fi
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$RUNNER_TEMP/sch" ./cmd/sch
+          sudo mkdir -m 0755 "$dir"
+          sudo install -o root -g 0 -m 0755 "$RUNNER_TEMP/sch" "$dir/sch"
+          python3 -I -B tests/wrappers/host.py "$dir/sch" "$HOME"
+
   stock-mac:
     name: "default apply on a stock Mac (macos-15)"
     runs-on: macos-15

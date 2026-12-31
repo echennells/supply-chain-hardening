@@ -31,6 +31,9 @@ func AccountVariables(s Settings, f Facts) ([]Variable, error) {
 	if d.npmAllowGit {
 		add("NPM_CONFIG_ALLOW_GIT", "none", "npm: no Git sources, which have no date")
 	}
+	if d.npmIgnoreExtension {
+		add("NPM_CONFIG_IGNORE_EXTENSION", "true", "npm 12: no code of a project that changes what npm installs")
+	}
 	// In small letters: pnpm 11.0.0 to 11.0.5 read no others.
 	add("pnpm_config_minimum_release_age", itoa(policy.PnpmMinReleaseAgeMinutes(d.h)), "pnpm 11 and later: the wait")
 	add("pnpm_config_minimum_release_age_exclude", d.pnpmExcludes, "pnpm: packages without it")

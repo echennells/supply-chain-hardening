@@ -139,6 +139,13 @@ var vouchedEnv = []vouch{
 	{name: "CLICOLOR_FORCE", why: vwOutput, src: vsInv},
 	{name: "LS_COLORS", why: vwOutput, src: vsRuntime},
 	{name: "LSCOLORS", why: vwOutput, src: vsNotRead},
+	// Deno's own that its image, installer or a job sets.
+	{name: "DENO_VERSION", why: vwImage, src: "denoland/deno images; not in deno 2.9.10 (its strings)"},
+	{name: "DENO_INSTALL", why: "Where deno's installer put deno; deno itself does not read it.", src: "deno.land/install.sh; not in deno 2.9.10 --help"},
+	{name: "DENO_INSTALL_ROOT", why: "Where deno install puts its commands.", src: "deno 2.9.10 --help, Environment variables"},
+	{name: "DENO_NO_UPDATE_CHECK", why: "Only whether deno looks for a newer deno.", src: "deno 2.9.10 --help, Environment variables"},
+	{name: "DENO_NO_PROMPT", why: "deno asks for no permission at the terminal and refuses instead.", src: "deno 2.9.10 --help, Environment variables"},
+	{name: "DENO_USE_CGROUPS", why: "How deno finds its memory limit.", src: "deno 2.9.10 --help, Environment variables"},
 	// Programs run only on request.
 	{name: "EDITOR", why: vwOnAsk, src: vsInv + "; " + vsRuntime},
 	{name: "VISUAL", why: vwOnAsk, src: vsInv + "; " + vsRuntime},
@@ -654,6 +661,7 @@ var toolRows = map[string][]string{
 	"composer": composerRows,
 	"bundle":   bundlerRows,
 	"cargo":    cargoRows,
+	"deno":     denoRows,
 }
 
 // invFound maps an inventory's tool to the tools verify found that it is
@@ -834,7 +842,13 @@ func (c *runCtx) readersOf(name string) ([]string, bool) {
 		return c.settingTools(asciiUpper(name))
 	}
 	if envKey(name) == "npm registry" {
-		return c.registryReaders(c.env[name]), true
+		tools := c.registryReaders(c.env[name])
+		// This spelling alone (MEASURED, 2.8.0 and 2.9.10), but Windows finds a name in any letters.
+		if (name == "NPM_CONFIG_REGISTRY" || goosWindows && strings.EqualFold(name, "NPM_CONFIG_REGISTRY")) && c.readerFound("deno") {
+			tools = append(tools, "deno")
+			slices.Sort(tools)
+		}
+		return tools, true
 	}
 	readers := invReaders(name)
 	// The default GitHub endpoints are vouched. A different endpoint

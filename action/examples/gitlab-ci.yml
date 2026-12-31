@@ -46,8 +46,10 @@ build-with-dotenv:
   image: node:22
   script:
     - ./action/harden.sh --emit=gitlab
-    - cp "${HARDENING_ENV_FILE:-${RUNNER_TEMP:-$HOME/.cache/supply-chain-hardening}/supply-chain-hardening.env}" hardening.env
-    - sed -i 's/^export //' hardening.env    # dotenv wants KEY=value
+    # dotenv wants KEY=value and takes the value literally, so a shell reads the
+    # quoted lines of the env file and writes them out plain.
+    - F="${HARDENING_ENV_FILE:-${RUNNER_TEMP:-$HOME/.cache/supply-chain-hardening}/supply-chain-hardening.env}"
+    - bash -c '. "$1"; for v in $(sed -n "s/^export \([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p" "$1"); do printf "%s=%s\n" "$v" "${!v}"; done' - "$F" > hardening.env
   artifacts:
     reports:
       dotenv: hardening.env

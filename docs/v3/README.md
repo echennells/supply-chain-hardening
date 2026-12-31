@@ -1,9 +1,13 @@
 # supply-chain-hardening v3 (`sch`)
 
 v3 is a single static Go binary, `sch`, built in gated steps on `v3/main`. It
-implements `preflight`, `apply`, `verify`, `remove`, `root-apply`, and
+implements `preflight`, `apply`, `exec`, `verify`, `remove`, `root-apply`, and
 `root-remove` with strict privilege separation between your user configs and
 root-owned system configs.
+
+See [personal wrappers](wrappers.md) for optional runtime flags,
+PATH activation and Socket Firewall. The [pip comparison](pip-compatibility.md)
+explains why pip and pip3 keep their own installers.
 
 ## Choose the scope before applying
 
@@ -15,6 +19,11 @@ and `sch apply --home-only`. This leaves system files alone.
 **Reserve `--agent-host` for a dedicated machine.** It is off by default.
 It affects all users who load the system profile, including other accounts.
 Running an agent does not enable it automatically.
+
+When run as an ordinary user, the same flag selects [personal wrappers](wrappers.md#dedicated-agent-hosts)
+for eligible installed tools. `--wrappers=false` skips that part. Root never
+installs them. Only the invoking account gets the copies. Use `sch exec -- COMMAND`
+to activate them for an agent or set the PATH entry in its session.
 
 - `PYTHONSAFEPATH` can break imports of modules next to a Python script.
   Use `--python-safe-path=false` to omit it.
@@ -102,7 +111,7 @@ cannot both leave restoration to the other installation. A preview
 does not write a marker. Finish one operation before starting another.
 
 An interrupted apply or personal removal can leave `.sch-apply-pending` in the home or system
-record directory. Stop if you find this marker. Check that no apply is
+record directory. So can a personal removal that puts files back and then cannot save the record. Stop if you find this marker. Check that no apply is
 running, keep the records and private backups, and compare the changed
 files with those records. Only clear the marker after reconciling the files
 with a known good record or manually restoring the earlier state. A retry
@@ -302,6 +311,7 @@ the tool has a list of approved packages.
 | Bun 1.2 or newer | Bun runs only what the project trusts, and a list of its own | `bun pm trust NAME` |
 | Yarn 2 or newer | sch blocks all that the project does not enable | `"dependenciesMeta": {"NAME": {"built": true}}` in `package.json` |
 | Yarn 1 | They run. sch has no block for it | |
+| Composer | No package has any. The project's own ones that start by themselves are skipped after a full `sch apply` (Composer 2.8.6 or newer) | `COMPOSER_SKIP_SCRIPTS= composer install`, for that command |
 
 What to expect from this:
 
@@ -316,6 +326,13 @@ What to expect from this:
   one command with `--allow-git`, npm runs their `prepare` script without an
   approval, though it says that it blocked it. Add `--ignore-scripts` if you do
   not want that.
+- A full `sch apply` sets `COMPOSER_SKIP_SCRIPTS` in the environment layer, for every
+  login. A new Laravel project then has no `.env` and no key, and Composer does not say
+  why (MEASURED). Create it with `COMPOSER_SKIP_SCRIPTS= composer create-project
+  laravel/laravel NAME`. `sch apply --home-only` does not set the variable.
+- npm 12 can run a project's `.npm-extension.cjs` on each install. sch turns that
+  off. A project's own `.npmrc` can turn it on again, except where the environment
+  layer is loaded. For one command, use `--ignore-extension=false`.
 - sch goes by the versions that it finds when it runs. All npm versions of an
   account read the same `~/.npmrc`, and so do pnpm 10 and older. If one of them
   has no list of approved packages, or if sch cannot tell its version, the block
@@ -353,8 +370,9 @@ What to expect from this:
   `pnpm rebuild NAME`) for the packages that need their script.
 - `pnpm dlx NAME` starts the package NAME, so pnpm runs its install script without
   an approval.
-- The GitHub Action in [action/](../../action/README.md) still blocks all install
-  scripts and source builds.
+- The GitHub Action in [action/](../../action/README.md) follows the same rule for
+  install scripts, but refuses Python source builds. Where the two differ, and why,
+  is in [its own page](action-and-host.md).
 - pnpm 10 and Bun can read npm's settings. Where npm's block stays, these two
   may not run the scripts that a project approves either. The commands in the
   table can then fail for them: `pnpm approve-builds` finds nothing to approve,
@@ -460,9 +478,10 @@ More about single tools:
   `sudo gem install` does not wait, because root has no such line.
 - A program can make Bun load a missing package while it runs, if there is no
   `node_modules` folder. That package does not wait, and `auto = "disable"` in
-  `~/.bunfig.toml` does not stop it (Bun 1.2.23 and 1.4.5). Use
-  `bun --no-install run FILE`, or put `auto = "disable"` under `[install]` into the
-  `bunfig.toml` of the project.
+  `~/.bunfig.toml` does not stop it (Bun 1.2.23 and 1.4.5). Put `auto = "disable"`
+  under `[install]` into the `bunfig.toml` of the project, or use
+  `bun --no-install -c= run FILE`. Without `-c=` a project whose `bunfig.toml` sets
+  `auto` to something else gets the downloads back (MEASURED, Bun 1.0.36 to 1.5.0).
 
 Two tools have more protections, which sch does not switch on:
 
@@ -776,7 +795,7 @@ original assessment.
 ## Repeating apply at different scopes
 
 A home-only pass updates the user's files. It leaves the machine's existing
-profile, container settings and wrappers under the system record. Verify
+profile and container settings under the system record. Verify
 still checks those layers. An explicitly disabled system layer stays off.
 With only a home-only record, verify does not expect a system installation.
 
@@ -841,9 +860,9 @@ against the tool in the current session.
   `{"release_age_hours": N, "env_layer": bool, "wrappers": bool,
   "accept_overwrite": [...], "skip_refused": bool}` on stdin (never a path), with `release_age_hours`
   in `1..8760`. It computes every step itself, from templates compiled into
-  `sch`, those values, and facts it gathers: the wrapped tools in root-owned bin
-  directories (judged by the trust walk; inspected, never run) and its own
-  executable, the only source of a wrapper's bytes. Each step must be on the
+  `sch`, those values, and facts it gathers. The reserved `wrappers`
+  field must be false. Personal wrappers use the user plan exclusively.
+  Each system step must be on the
   root allowlist and resolve there. Root's record and lock live in
   `/var/lib/supply-chain-hardening` on Linux and
   `/var/db/supply-chain-hardening` on macOS; root makes that directory
@@ -1950,9 +1969,11 @@ against the tool in the current session.
   links into a checkout. It can use an installed copy elsewhere.
   Verification checks the copy selected by the session and reports a
   gap if that copy is in a project directory.
-- Under a wrapped tool's name (`npm`, `pip`, `cargo`, ...) `sch` is that tool's
-  wrapper; for now every wrapper refuses and exits 126. Under any other name
-  that is not `sch` (or `sch-*`, `sch_*`, `sch.*`) it refuses with 126.
+- Under a supported tool's name, a private copy of `sch` dispatches to
+  [that tool's wrapper](wrappers.md). An invalid invocation, an unsupported
+  reserved name such as `pip` or a failed trust check exits 126, and a tool that is
+  not installed 127. Only
+  `sch`, `sch-*`, `sch_*` and `sch.*` can reach the main CLI.
 
 ## Packages
 
@@ -1962,11 +1983,11 @@ against the tool in the current session.
 | `internal/sys` | The system calls of the other packages. On Linux and macOS each one is the call of the same name. On Windows it is made of handles, owners and access lists, and paths are written `/C/Users/ann` (see [sch on Windows](windows.md)). |
 | `internal/winvars` | The variables of an account in the registry of Windows, as bytes with their type. Linux and macOS have none |
 | `internal/safefs` | Changes inside trusted directory handles only: create or replace by a 0600 temporary file and `renameat2(RENAME_NOREPLACE)` (macOS `renameatx_np`), move-aside, a 0600 copy beside the original, a directory maker that never follows a link, the hard-link rule, a sweep of leftover temporary files, and (for the user's own files only) an in-place fallback where a rename is impossible. |
-| `internal/proc` | The only way root starts a child: a just-judged native binary (executed through its descriptor on Linux), fixed environment, `/`, stdin `/dev/null`, a new session, a parent-death signal, a timeout. `main` first marks every inherited descriptor close-on-exec. |
+| `internal/proc` | The only way root starts a child: a just-judged native binary (executed through its descriptor on Linux), fixed environment, `/`, stdin `/dev/null`, a new session, a parent-death signal, a timeout. `main` first marks every inherited descriptor close-on-exec, except where it becomes the one program the person asked for (a wrapper, `sch exec`; never root). |
 | `internal/root` | The root half: `Options`, the allowlist, the template, facts, the record, and the executor. |
 | `internal/plan` | The user half: the plan of a user's own files and its executor. |
 | `internal/report` | One line of printable ASCII per step; content is never printed. |
-| `internal/wrapper` | argv[0] dispatch to the wrappers (refusing for now). |
+| `internal/wrapper` | Personal wrapper dispatch, flags, tool lookup and optional Socket filtering. |
 | `internal/verify` | Read-only offline verifier (root zero-exec mode + non-root tool probes, table and JSON formatting). |
 | `cmd/sch` | `version`, `preflight`, `apply`, `verify`, `remove`, `root-apply`, `root-remove`. |
 
@@ -1984,18 +2005,26 @@ GOTOOLCHAIN=go1.25.14 CGO_ENABLED=0 go build -mod=readonly -trimpath -o sch ./cm
 Set `GOOS`/`GOARCH` for `linux/amd64`, `linux/arm64`, `darwin/amd64`,
 `darwin/arm64`, `windows/amd64` or `windows/arm64`. Other systems are not
 supported: the packages do not build there.
-For `root-apply` to install wrappers (a later step), `sch` itself must be
-root-owned in root-owned directories: root never copies an `sch` it cannot
-trust.
+The personal wrapper option copies the running `sch` from a trusted
+location and records each copy for removal. It leaves system tools in place.
 
 ### Releases
 
 A tag such as `v3.0.0-rc.1` starts `.github/workflows/release-sch.yml`. It builds
 all six programs on Linux and again on Windows, stops if one byte differs, writes
 `SHA256SUMS`, signs the files with a GitHub attestation and puts them into a
-prerelease. For a pull request that changes the workflow it only builds and
-compares. After its first run, or once the file is in the default branch,
-`gh workflow run release-sch.yml --ref BRANCH` does the same for a branch.
+prerelease.
+
+The tag of a stable version, such as `v3.0.0`, is only built and compared.
+`gh workflow run release-sch.yml --ref v3.0.0 -f stable=true` publishes it and then
+moves the tag `v3`, which projects with `uses: .../action@v3` follow, unless a newer
+stable version has a tag. After the first one, change `@v2` to `@v3` in the job
+`action-external-reference` of `action-smoke.yml`, and take "It exists from the release
+of v3.0.0 on" out of `action/README.md`.
+
+For a pull request that changes the workflow it only builds and compares. After its
+first run, or once the file is in the default branch, `gh workflow run release-sch.yml
+--ref BRANCH` does the same for a branch.
 
 To build the same file yourself, take the tag, any system and
 
@@ -2217,8 +2246,10 @@ below.
     belongs to cargo-cooldown, and verify does not look at it. Cargo reads its own
     wait from `config.toml` (decision 42).
   - The Bun install checks and the runtime checks have separate rows.
-    The verifier cannot confirm wrapper coverage, so runtime auto-install
+    Without the corresponding personal wrappers, runtime auto-install
     and bunx remain toolchain gaps even when install settings are present.
+    Active wrappers provide static evidence based on the recorded files and
+    PATH order in this session.
     A missing standalone bunx still leaves `bun x` available when Bun is
     installed. A skipped
     project copy is reported as a gap with the reason it was skipped.
@@ -2374,8 +2405,8 @@ npm 12 takes it out.
   session's own value of one, or one unset, is a note on the row, naming
   it, that does not count against the host (`internal/verify/envclass.go`
   gives each its reason). No value is printed. `--python-safe-path`, `--uv-exclude-newer-env` and
-  `--agent-host` only add variables to the env layer, so on both platforms
-  they are refused (exit 2, nothing changed) where it is not written
+  `--agent-host` can request Python and uv exports. On both platforms
+  active exports are refused (exit 2, nothing changed) without the env layer
   (`--env-layer=false`, `--home-only`), and `root-apply` refuses
   `env_layer:false` with either variable on (POL1-7). go.yml's job
   "default apply on a stock Mac" runs this on macos-15, and the end-state
@@ -2520,8 +2551,8 @@ npm 12 takes it out.
   the xnu-8020 source, not measured), so there the user half refuses an
   execute-only binary it cannot open, `sudo` included: `sch apply` cannot start
   the root half on macOS 12, and `--home-only` is not affected. A binary it can
-  open neither way on 13 and later (0100, which only root may run) is judged by
-  `fstatat`, without its ACL; the user half cannot run it. Root judges the
+  open neither way (0700, which only root may run) is refused, because its ACL
+  cannot be seen: install `sch` with mode 0755. Root judges the
   `sch` binary it is handed, ACL included, but not the `sudo` that started it.
 - Account lookups read `/etc/passwd` and `/etc/group` only (a static binary has
   no NSS): an LDAP or sssd account has no passwd home here. `sch apply` then
@@ -2551,8 +2582,8 @@ npm 12 takes it out.
 - Root as the caller runs no tool and reads no `PATH`, so it does not look
   for Maven, Gradle or NuGet and writes none of their per-user files,
   wherever its home is (decision 68 leaves this as it was). A note says so.
-- `root-apply` executes no wrapped tool when gathering facts (inspected only);
-  runtime tool checks belong to the wrappers (step 4).
+- `root-apply` neither installs nor executes personal wrappers. Check them
+  as the user who runs the tools.
 - A repository can choose an older package manager (ZFU2-3, decision 53). A
   checkout whose `package.json` has `"packageManager": "pnpm@10.15.0"` makes
   pnpm 10.34.10, 11 and 12 hand over to 10.15.0, which has no age gate, and a
@@ -2560,8 +2591,8 @@ npm 12 takes it out.
   2E-zshenv-followup2-1). `sch verify` asks the host's pnpm, so it reads
   `packageManager` and `devEngines` in that checkout and shows a WEAK for a
   pnpm before 10.26 (decision 83), and for an npm before 12 where Corepack
-  starts npm. It does not do this for Yarn or for another file that names a
-  version, such as `package.yaml`. Whether sch should turn off pnpm's
+  starts npm. For pnpm it also reads `package.json5` and `package.yaml`, and shows a
+  WEAK for one of these that has `packageManager` in a form sch does not read. Whether sch should turn off pnpm's
   version switching on the host (`manage-package-manager-versions`), which
   trades a repository's chosen pnpm for the host's gate, is a DECISION FOR
   ERIC.

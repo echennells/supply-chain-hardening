@@ -1,13 +1,14 @@
 """The variables of the account on Windows: as they are stored, and as a new session gets them."""
 import ctypes
 import re
+import subprocess
 import winreg
 from ctypes import wintypes as W
 
 # The ones that a new window has on any machine, not those of this machine's image.
 KEEP = r"(?i)(ALLUSERSPROFILE|APPDATA|CommonProgram.*|COMPUTERNAME|ComSpec|DriverData|HOMEDRIVE|HOMEPATH|LOCALAPPDATA|LOGONSERVER|NUMBER_OF_PROCESSORS|" \
        r"OS|PATH|PATHEXT|PROCESSOR_.*|ProgramData|ProgramFiles.*|ProgramW6432|PSModulePath|PUBLIC|SystemDrive|SystemRoot|TEMP|TMP|USERDOMAIN.*|USERNAME|USERPROFILE|windir)"
-OF_SCH = {"NPM_CONFIG_MIN_RELEASE_AGE", "NPM_CONFIG_ALLOW_GIT", "pnpm_config_minimum_release_age", "pnpm_config_minimum_release_age_exclude",
+OF_SCH = {"NPM_CONFIG_MIN_RELEASE_AGE", "NPM_CONFIG_ALLOW_GIT", "NPM_CONFIG_IGNORE_EXTENSION", "pnpm_config_minimum_release_age", "pnpm_config_minimum_release_age_exclude",
           "pnpm_config_minimum_release_age_strict", "POETRY_SOLVER_MIN_RELEASE_AGE", "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE",
           "CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE", "COMPOSER_POLICY_COOLDOWN_PERIOD", "COMPOSER_POLICY_COOLDOWN_BLOCK"}
 advapi32, kernel32, userenv = (ctypes.WinDLL(n, use_last_error=True) for n in ("advapi32", "kernel32", "userenv"))
@@ -82,3 +83,9 @@ def clean(env):
 
 def of_sch(env):
     return {k: v for k, v in env.items() if k in OF_SCH}
+
+
+def complete(env):
+    """The session has all that sch sets here. npm 11 warns about the name that only npm 12 knows, so sch leaves that one out."""
+    npm = subprocess.run("npm --version", shell=True, capture_output=True, text=True).stdout
+    return of_sch(env).keys() == OF_SCH - ({"NPM_CONFIG_IGNORE_EXTENSION"} if npm.startswith("11.") else set())

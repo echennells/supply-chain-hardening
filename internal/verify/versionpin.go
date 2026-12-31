@@ -109,7 +109,9 @@ func (c *runCtx) checkBundlerPin(row string, host policy.Version, ownConfig stri
 
 var (
 	rustChannelRe = regexp.MustCompile(`^([0-9]+)\.([0-9]+)(?:\.([0-9]+))?(?:-.*)?$`)
-	rustDatedRe   = regexp.MustCompile(`^(?:stable|beta|nightly)-([0-9]{4}-[0-9]{2}-[0-9]{2})(?:-.*)?$`)
+	// rustMayPinRe finds a toolchain in a file that sch cannot read whole.
+	rustMayPinRe = regexp.MustCompile(`channel|path|\\`)
+	rustDatedRe  = regexp.MustCompile(`^(?:stable|beta|nightly)-([0-9]{4}-[0-9]{2}-[0-9]{2})(?:-.*)?$`)
 )
 
 // checkRustPin: rustup starts the toolchain that a project asks for.
@@ -123,9 +125,14 @@ func (c *runCtx) checkRustPin(row string) {
 		return
 	}
 	// The old file without .toml may hold the name alone.
-	channel := strings.TrimSpace(string(data))
+	body := strings.TrimPrefix(string(data), "\ufeff")
+	channel := strings.TrimSpace(body)
 	if strings.ContainsAny(channel, "\n[=") {
-		t := readTableSettings(string(data), true, "toolchain")
+		t := readTableSettings(body, true, "toolchain")
+		if t == nil && rustMayPinRe.MatchString(body) || strings.ContainsRune(t["toolchain.channel"], '\\') {
+			c.limitGate(row, StatusWEAK, fmt.Sprintf("sch cannot tell which Rust %s asks for. An older one has no waiting period", sanitizeText(file)))
+			return
+		}
 		channel = t.text("toolchain.channel")
 		if channel == "" && t["toolchain.path"] == "" {
 			return
