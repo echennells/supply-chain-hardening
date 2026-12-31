@@ -229,9 +229,15 @@ func (s *scanner) workspace(name string, data []byte) {
 }
 
 func populated(raw []byte) bool {
-	var value any
-	if json.Unmarshal(raw, &value) != nil {
+	if absent(raw) {
 		return false
+	}
+	// Other readers accept numbers that do not fit a float64.
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var value any
+	if dec.Decode(&value) != nil {
+		return true
 	}
 	switch v := value.(type) {
 	case string:

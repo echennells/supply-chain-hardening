@@ -18,7 +18,7 @@ var (
 	configName = regexp.MustCompile(`(?i)^(?:(?:postcss|tailwind|vite|next|nuxt|svelte|eslint|webpack|rollup|astro|babel|prisma|prettier|vitest|jest|tsup|rspack|playwright|cypress|vue)\.config|\.(?:eslint|prettier|babel|postcss)rc|gulpfile)\.[cm]?[jt]s$`)
 	// A shell command boundary keeps documentation and echo arguments out.
 	// This intentionally does not try to interpret an arbitrary shell.
-	commandStart   = `(?i)(?:^|[;&|(\n])[ \t]*(?:[A-Za-z_][A-Za-z_0-9]*=(?:"[^"]*"|'[^']*'|[^ \t;&|]+)[ \t]+)*(?:(?:/usr/bin/)?env[ \t]+)?(?:sh[ \t]+-c[ \t]+["'])?(?:/[^ \t;&|]+/)?`
+	commandStart   = `(?i)(?:^|[;&|(\n])[ \t]*(?:[A-Za-z_][A-Za-z_0-9]*=(?:"[^"]*"|'[^']*'|[^ \t;&|]+)[ \t]+)*(?:(?:/usr/bin/)?env[ \t]+)?(?:sh[ \t]+-c[ \t]+["']?)?(?:/[^ \t;&|]+/)?`
 	runtimeOptions = `(?:\.exe)?[ \t]+(?:--?[a-z0-9_-]*(?:=[^ \t;&|]+)?[ \t]+)*`
 	initCommand    = regexp.MustCompile(commandStart + `node(?:js)?` + runtimeOptions + `["']?(?:\.[/\\])?init["']?(?:$|[ \t;&|)\n\r])`)
 	assetCommand   = regexp.MustCompile(commandStart + `(?:node|nodejs|bun|deno)` + runtimeOptions + `(?:run[ \t]+)?["']?[^\s"';&|]+\.(?:woff2?|[to]tf|eot|png|jpe?g|ico|gif|webp|svg|bmp|pdf|mp[34])(?:["' \t;&|)\n\r]|$)`)
@@ -209,6 +209,9 @@ func (s *scanner) inspect(name string, data []byte) {
 // and other readers of the same files do not, so refuse those two.
 func jsonc(src []byte) []byte {
 	out := bytes.Clone(src)
+	if mark := []byte("\ufeff"); bytes.HasPrefix(out, mark) {
+		copy(out, bytes.Repeat([]byte(" "), len(mark)))
+	}
 	quoted := false
 	for i := 0; i < len(out); i++ {
 		if quoted && out[i] == '\\' {
@@ -317,19 +320,21 @@ func (c taskCommand) line() string {
 
 // lines returns every command line that VS Code could build from a task. The
 // version, suppressTaskName and empty values decide which one it runs.
-func (c taskCommand) lines(shared string, names ...string) []string {
+func (c taskCommand) lines(shared []string, names ...string) []string {
 	out := []string{c.line()}
 	args := strings.Join(c.args, " ")
 	if c.cleared {
 		out = append(out, args)
 	}
-	if c.command != "" || shared == "" {
+	if c.command != "" {
 		return out
 	}
-	out = append(out, shared+" "+args)
-	for _, name := range names {
-		if name != "" {
-			out = append(out, shared+" "+name+" "+args)
+	for _, line := range shared {
+		out = append(out, line+" "+args)
+		for _, name := range names {
+			if name != "" {
+				out = append(out, line+" "+name+" "+args)
+			}
 		}
 	}
 	return out
@@ -341,15 +346,16 @@ const unclearTasks = "Cannot unambiguously read the VS Code task definitions."
 const taskKeys = `(?:_?runner|args|command|declares|echoCommand|group|inputs|isBackground|isShellCommand|isWatching|linux|options|osx|` +
 	`presentation|problemMatcher|promptOnClose|showOutput|suppressTaskName|taskSelector|tasks|terminal|type|version|windows|__proto__)`
 
-var (
-	dottedTasks = regexp.MustCompile(`^tasks\.` + taskKeys + `(?:\.|$)`)
-	// Escapes can spell any key.
-	namesTasks = regexp.MustCompile(`"tasks(?:"|\.` + taskKeys + `[."])|\\u`)
-)
+// VS Code splits a key at its dots. Copying "__proto__" sets inherited values.
+var dottedTasks = regexp.MustCompile(`^(?:tasks\.` + taskKeys + `(?:\.|$)|__proto__\.)`)
 
-// VS Code also takes tasks from its settings and from a workspace file.
+// VS Code also takes tasks from its settings and from a workspace file. It
+// keeps what it can read of a damaged file, so such a file is always unread.
 func (s *scanner) editorSettings(name string, data []byte) {
 	text := jsonc(data)
+	if text != nil && len(bytes.TrimSpace(text)) == 0 {
+		return
+	}
 	settings, ok := object(text)
 	certain := true
 	if ok && workspaceFile(name) {
@@ -357,13 +363,9 @@ func (s *scanner) editorSettings(name string, data []byte) {
 			tasks, valid := object(raw)
 			certain = valid && s.tasks(name, tasks)
 		}
-		data = settings["settings"]
 		settings, ok = settings.child("settings")
 	}
-	if !ok {
-		// VS Code keeps what it can read of a damaged file.
-		certain = certain && !namesTasks.Match(data)
-	}
+	certain = certain && ok
 	// It merges task settings with tasks.json, so one file does not show what
 	// runs. Report what is here and never call it complete.
 	if raw := settings["tasks"]; populated(raw) {
@@ -412,7 +414,7 @@ func (s *scanner) platformTasks(doc fields) (scopes map[string]taskScope, tasks 
 		scope.taskCommand, scope.shell = command, scope.shell || shell
 		scopes[platform] = scope
 		tasks = append(tasks, list...)
-		if command.command != "" {
+		if command.command != "" || command.cleared {
 			// Without any task VS Code offers this command itself.
 			tasks = append(tasks, json.RawMessage("{}"))
 		}
@@ -443,15 +445,18 @@ func (s *scanner) tasks(name string, doc fields) bool {
 	for key := range doc {
 		certain = certain && !strings.Contains(key, ".")
 	}
-	shared := make(map[string]string)
+	shared := make(map[string][]string)
 	for platform, scope := range scopes {
-		if scope.command != "" {
-			shared[platform] = scope.line()
+		if scope.command != "" || scope.cleared {
+			shared[platform] = scope.lines(nil)
 		}
 	}
 	text := 0
 	var auto, hidden, asset, pipe, shell, near bool
 	for _, raw := range tasks {
+		if text > maxTaskText {
+			break
+		}
 		t, ok := object(raw)
 		run, rok := t.child("runOptions")
 		presentation, pok := t.child("presentation")
@@ -487,18 +492,19 @@ func (s *scanner) tasks(name string, doc fields) bool {
 				hidden = hidden || hide || quiet
 			}
 			for _, line := range c.lines(shared[platform], label, taskName) {
-				text += len(line)
+				if text += len(line); text > maxTaskText {
+					break
+				}
 				asset = asset || assetCommand.MatchString(line)
 				if s.Extended {
 					pipe = pipe || pipeInterpreter.MatchString(line)
 					near = near || nearbyCalls([]byte(line)) != 0
 				}
 			}
-			if text > maxTaskText {
-				s.unread(name, "The task commands are too long to check.")
-				return true
-			}
 		}
+	}
+	if text > maxTaskText {
+		s.unread(name, "The task commands are too long to check.")
 	}
 	if shell {
 		s.add(Review, "tool-override", name, 0, "A workspace task selects its own shell. Review the executable.")

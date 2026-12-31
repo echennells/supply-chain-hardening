@@ -262,9 +262,12 @@ and trailing commas. A shared command, a task name or a section for one platform
 can change what a task runs. The scan checks each command line that they can
 form, so it can report one that VS Code would not use. VS Code merges task
 settings with `tasks.json`, and the scan reads each file by itself. It therefore
-reports `unread` for every settings file that defines tasks. It does the same for
-`taskSelector`, for dotted task keys, for a line comment with a Unicode line
-separator and for more than 4 MiB of combined command text.
+reports `unread` for tasks in `.vscode/settings.json` or below `settings` in a
+workspace file. VS Code also uses what it can read of a damaged file. The scan
+reports `unread` for such a settings or workspace file, including one that has a
+key twice. It does the same for `taskSelector`, dotted task keys, a `__proto__`
+key, a line comment with a Unicode line separator and more than 4 MiB of
+combined command text.
 
 pnpm 10, pnpm 11 and Yarn 1 also run a script that `package.json` gives as a
 list, joined with commas. The scan reads such a list in the same way.
