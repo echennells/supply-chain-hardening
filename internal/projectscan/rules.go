@@ -136,6 +136,7 @@ func (s *scanner) inspect(name string, data []byte) {
 		s.font(name, data)
 		return
 	}
+	data = manifestText(name, data)
 	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
 		s.unread(name, "Expected a UTF-8 text file.")
 		return

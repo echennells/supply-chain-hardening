@@ -131,10 +131,31 @@ func (s *scanner) compareBaseline() {
 type scriptKey struct{ file, event string }
 type manifest struct{ Scripts fields }
 
+// readManifest returns the scripts of a package.json or composer.json. Bun also
+// accepts comments and trailing commas. Bun and node --run even run scripts from
+// some damaged files, so such a file counts as read only if it cannot name any.
 func readManifest(data []byte) (manifest, bool) {
-	doc, ok := object(data)
+	if len(bytes.TrimSpace(data)) == 0 {
+		return manifest{}, true
+	}
+	doc, ok := objectFields(data, "scripts")
+	if !ok {
+		doc, ok = objectFields(jsonc(data), "scripts")
+	}
+	if !ok {
+		// An escape can spell the name in another way.
+		return manifest{}, !bytes.Contains(data, []byte("scripts")) && bytes.IndexByte(data, '\\') < 0
+	}
 	scripts, valid := doc.child("scripts")
-	return manifest{Scripts: scripts}, ok && valid
+	return manifest{Scripts: scripts}, valid
+}
+
+// manifestText replaces invalid UTF-8 in a package.json, as its readers do.
+func manifestText(name string, data []byte) []byte {
+	if matchBase(name) != "package.json" {
+		return data
+	}
+	return bytes.ToValidUTF8(data, []byte("\ufffd"))
 }
 
 // scriptCommand returns the command that a package script runs. pnpm 10, pnpm 11
@@ -191,6 +212,7 @@ func (s *scanner) recordScripts(name string, pkg manifest, base bool) {
 }
 
 func (s *scanner) readBase(name string, data []byte) {
+	data = manifestText(name, data)
 	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
 		s.unread(name, "Cannot compare a non-text baseline file.")
 		return

@@ -211,9 +211,10 @@ sch verify --project --json
   `verify --project` adds `project_scan` to JSON. A high finding contributes
   exit 1 even with `--fail-on=config`. Review items affect `--strict`.
   `--fail-on=never` suppresses status 1. An incomplete check still returns 2.
-* To let a command depend on the result, join the two yourself, for example
-  `sch scan && npm run dev`. Status 0 needs a complete scan without high
-  findings. Scan the folder that holds the project's `package.json`: npm, pnpm
+* For a new project, run `sch scan` once and read the result before you start
+  anything. In a script you can join two commands, for example
+  `sch scan && npm run dev`. The shell then starts the second one only after
+  status 0, which needs a complete scan without high findings. Scan the folder that holds the project's `package.json`: npm, pnpm
   and Yarn look for it in the folders above too, and the scan does not.
 * A clean result is no permission to run a project. The scan knows a set of
   patterns, reads files at one point in time and starts nothing. A program can
@@ -271,6 +272,10 @@ combined command text.
 
 pnpm 10, pnpm 11 and Yarn 1 also run a script that `package.json` gives as a
 list, joined with commas. The scan reads such a list in the same way.
+Bun accepts comments and trailing commas in `package.json`, and Bun and
+`node --run` run scripts from some damaged files. The scan reads the first kind.
+It ignores a damaged file that cannot name any scripts, such as an empty one,
+and reports `unread` for the others.
 Only folders named exactly `.git` and `node_modules` are skipped.
 Reports show paths, rule descriptions and optional line numbers. File contents
 and script bodies are omitted. Review paths and ref names before sharing output.

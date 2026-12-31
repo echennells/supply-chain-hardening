@@ -24,7 +24,7 @@ func TestDecisions(t *testing.T) {
 		{"task comments", ".vscode/tasks.json", `{"tasks":[/* example */{"command":"echo https://example.invalid","runOptions":{"runOn":"folderOpen"},},]}`, "", Review},
 		{"quoted argument", ".vscode/tasks.json", `{"tasks":[{"command":"node","args":[{"value":"example.woff2"}]}]}`, "", High},
 		{"malformed", ".vscode/tasks.json", `{"tasks":[/*`, "", Incomplete},
-		{"unreadable UTF-8", "package.json", "\xff", "", Incomplete},
+		{"unreadable UTF-8", ".vscode/tasks.json", "\xff", "", Incomplete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := scanner{Report: Report{Complete: true}, ctx: context.Background()}

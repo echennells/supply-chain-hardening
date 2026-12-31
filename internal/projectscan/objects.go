@@ -14,7 +14,11 @@ import (
 // after comment removal. Unknown values remain opaque.
 type fields map[string]json.RawMessage
 
-func object(data []byte) (fields, bool) {
+func object(data []byte) (fields, bool) { return objectFields(data, "") }
+
+// objectFields keeps one field when only is set. The others then need valid
+// syntax but no unique names.
+func objectFields(data []byte, only string) (fields, bool) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if first, err := dec.Token(); err != nil || first != json.Delim('{') {
 		return nil, false
@@ -23,12 +27,18 @@ func object(data []byte) (fields, bool) {
 	for dec.More() {
 		token, err := dec.Token()
 		key, ok := token.(string)
-		// JavaScript readers can take this one for inherited properties.
-		if err != nil || !ok || out[key] != nil || key == "__proto__" {
+		if err != nil || !ok {
 			return nil, false
 		}
 		var raw json.RawMessage
 		if dec.Decode(&raw) != nil {
+			return nil, false
+		}
+		if only != "" && key != only {
+			continue
+		}
+		// JavaScript readers can take __proto__ for inherited properties.
+		if out[key] != nil || key == "__proto__" {
 			return nil, false
 		}
 		out[key] = raw

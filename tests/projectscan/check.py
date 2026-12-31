@@ -184,6 +184,12 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
     one('size limit', 'unread', 'incomplete', 2)
     css.unlink()
     manifest.write_text('{invalid')
+    check('broken manifest without scripts', not scan()['findings'])
+    manifest.write_text('')
+    check('empty manifest', not scan()['findings'])
+    manifest.write_text('{"//":"a","//":"b","scripts":{"dev":"node absent.woff2",},}')
+    one('manifest that only some tools accept', 'runtime-asset', 'high', 1)
+    manifest.write_text('{"scripts":{"dev":"echo demo"}')
     one('parse failure', 'unread', 'incomplete', 2)
     package('echo demo')
     weird = project / 'odd\x1b[31m\n\u202e'
