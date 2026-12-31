@@ -543,7 +543,21 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		return e.mergeKeys(h, name, s, want, wantHex, opts)
 	}
 	if s.SelfCheck == "" {
-		meta, _ := safefs.Inspect(h, name)
+		meta, inspectErr := safefs.Inspect(h, name)
+		if s.WrapperFile {
+			opts.InPlace = false
+			if inspectErr != nil {
+				return "", "", StepRecord{}, inspectErr
+			}
+			if meta.Kind != safefs.Missing {
+				// The same bytes without a record are from a run that was cut off.
+				if meta.Kind != safefs.Regular || meta.Info.UID != uint32(e.UID) ||
+					e.KnownSHA[s.Dest] != hex.EncodeToString(meta.SHA256[:]) && meta.SHA256 != wantSum {
+					return "", "", StepRecord{}, errors.New("not a file that sch wrote, or changed since; left alone. Look at it, and delete it to have it written again")
+				}
+				opts.Prev = &meta.SHA256
+			}
+		}
 		if e.CheckShared != nil {
 			if err := e.CheckShared(h, s, meta); err != nil {
 				return "", "", StepRecord{}, err
@@ -551,7 +565,7 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		}
 		out, err := safefs.CreateOrReplace(h, name, want, opts)
 		sr := StepRecord{SHA256: wantHex}
-		if meta.Kind == safefs.Missing {
+		if _, tracked := e.KnownSHA[s.Dest]; meta.Kind == safefs.Missing || s.WrapperFile && !tracked {
 			sr.Prior = "absent"
 		} else if meta.Kind == safefs.Regular && meta.SHA256 == wantSum {
 			if _, tracked := e.KnownSHA[s.Dest]; !tracked {
@@ -577,7 +591,11 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		return "", "", StepRecord{}, errors.New(safefs.NotRegular(ent.Kind))
 	}
 	if e.rootComposer(s) {
-		if ent.Info.Perm() == 0 || ent.Info.Perm()&^0644 != 0 || trust.GroupMayBeOutsideIDMap(ent.Info.GID) {
+		// A group from outside the id map cannot be given back. That changes
+		// who may read the file only where the group and others differ.
+		perm := ent.Info.Perm()
+		groupCounts := perm>>3&7 != perm&7
+		if perm == 0 || perm&^0644 != 0 || groupCounts && trust.GroupMayBeOutsideIDMap(ent.Info.GID) {
 			return "", "", StepRecord{}, errors.New("cannot safely restore the original mode or group")
 		}
 	}
@@ -826,10 +844,12 @@ func (e *Executor) mergeKeys(h *trust.Handle, name string, s Step, want []byte, 
 		return "", "", StepRecord{}, fmt.Errorf("%s: merged %s exceeds %d bytes", trust.Quote(s.Dest), kind, MaxPlanBytes)
 	}
 	if len(added) == 0 {
+		known, tracked := e.KnownSHA[s.Dest]
+		if !tracked {
+			return safefs.Unchanged, kept, StepRecord{KeptCreate: true}, nil // the person's own
+		}
 		sr := StepRecord{SHA256: existHex, ExistingSHA256: existHex}
-		if known, tracked := e.KnownSHA[s.Dest]; !tracked {
-			sr.Prior = "preexisting"
-		} else if known != "" {
+		if known != "" {
 			// Nothing was written. Preserve the last sch digest so remove
 			// still detects edits to a file originally created by sch.
 			sr.SHA256 = known

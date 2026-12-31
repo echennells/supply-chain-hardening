@@ -11,7 +11,7 @@ name: macOS
 
 on:
   push:
-    branches: [main, 'feat/**', 'fix/**']
+    branches: [main, 'feat/**', 'fix/**', 'v3/**']
     paths:
       - 'action/**'
       - 'files/**'
@@ -45,12 +45,14 @@ jobs:
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Install missing tools from verified Intel binaries
         if: matrix.runner == 'macos-15-intel'
         run: bash tests/macos/intel-tools.sh
 
-      - name: The tools the image does not have
+      - name: The tools the image does not have # zizmor: ignore[adhoc-packages] -- pinned pnpm test subjects, scripts disabled
         run: |
           set -euo pipefail
           for t in deno uv composer; do command -v "$t" >/dev/null || brew install -q "$t"; done
@@ -64,8 +66,8 @@ jobs:
           fi
           # Two pnpm majors, each in a directory of its own: they read different
           # files. Pinned, so a red run is about this repo.
-          npm install -g --silent --prefix "$RUNNER_TEMP/pnpm10" pnpm@10.34.9
-          npm install -g --silent --prefix "$RUNNER_TEMP/pnpm11" pnpm@11.29.0
+          npm install -g --silent --ignore-scripts --prefix "$RUNNER_TEMP/pnpm10" pnpm@10.34.9
+          npm install -g --silent --ignore-scripts --prefix "$RUNNER_TEMP/pnpm11" pnpm@11.29.0
           echo "PNPM10=$RUNNER_TEMP/pnpm10/bin" >> "$GITHUB_ENV"
           echo "PNPM11=$RUNNER_TEMP/pnpm11/bin" >> "$GITHUB_ENV"
           echo "XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-<unset>}"
@@ -108,7 +110,7 @@ jobs:
           "$GITHUB_WORKSPACE/action/verify.sh" --fail-on=config > "$RUNNER_TEMP/verify.txt" 2>&1 || rc=$?
           cat "$RUNNER_TEMP/verify.txt"
           grep -qE '^OK +PARSED +pnpm lifecycle scripts blocked' "$RUNNER_TEMP/verify.txt" \
-            || { echo "::error::pnpm does not report our ignore-scripts"; exit 1; }
+            || { echo "::error::the verifier does not say that pnpm asks the project"; exit 1; }
           grep -qE '^OK +PARSED +pnpm age gate' "$RUNNER_TEMP/verify.txt" \
             || { echo "::error::pnpm does not report our age gate"; exit 1; }
           [ "$rc" -eq 0 ] || { echo "::error::the verifier found a gap a re-run could close"; exit 1; }

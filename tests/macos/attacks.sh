@@ -53,24 +53,30 @@ npm_postinstall() {
   else result npm UNCLEAR "rc=$rc $(tail -3 o)"; fi
 }
 
-# --- pnpm: the project's own postinstall, with and without our environment ---
-# The files on their own have to hold it (env -i), or a shell that did not inherit
-# the job's environment is open. XDG_CONFIG_HOME is kept: it is where pnpm looks.
+# --- pnpm: a dependency's postinstall, with and without our environment --------
+# pnpm 10 and later and Bun run it only for a package that the project approves, with or
+# without the Action, which must not undo that. So here the control is the approval: the
+# script runs with it (before) and must not run without it (after).
+# The files on their own have to hold it too (env -i), for a shell that did not inherit
+# the job's environment. XDG_CONFIG_HOME is kept: it is where pnpm looks.
 pnpm_attack() { # <label> <directory that holds pnpm>
-  local p="$2/pnpm" v
+  local p="$2/pnpm" v all=""
   [ -x "$p" ] || { result "pnpm $1" NOT-TESTED "no pnpm at $p"; return; }
   v=$(cd / && "$p" --version 2>/dev/null </dev/null | tail -1)
+  [ "$MODE" = after ] || all=--config.dangerously-allow-all-builds=true
   local m
   for m in env clean; do
     mkdir "$W/a-pnpm$1$m"; cd "$W/a-pnpm$1$m" || return
-    printf '{"name":"p","version":"1.0.0","scripts":{"postinstall":"touch %s/pnpm%s%s"}}\n' "$M" "$1" "$m" > package.json
+    pkg package "$M/pnpm$1$m"; tar czf evil.tgz package
+    printf '{"name":"p","version":"1.0.0","dependencies":{"evilpkg":"file:./evil.tgz"}}\n' > package.json
     if [ $m = clean ]; then
-      bounded 150 env -i PATH="$2:$PATH" HOME="$HOME" ${XDG_CONFIG_HOME:+XDG_CONFIG_HOME="$XDG_CONFIG_HOME"} "$p" install > o 2>&1 </dev/null; rc=$?
+      bounded 150 env -i PATH="$2:$PATH" HOME="$HOME" ${XDG_CONFIG_HOME:+XDG_CONFIG_HOME="$XDG_CONFIG_HOME"} "$p" install $all > o 2>&1 </dev/null; rc=$?
     else
-      bounded 150 env PATH="$2:$PATH" "$p" install > o 2>&1 </dev/null; rc=$?
+      bounded 150 env PATH="$2:$PATH" "$p" install $all > o 2>&1 </dev/null; rc=$?
     fi
-    if [ -e "$M/pnpm$1$m" ]; then result "pnpm $1 script ($m)" FIRED "pnpm $v: the project's postinstall ran"
-    elif [ $rc -eq 0 ]; then result "pnpm $1 script ($m)" blocked "pnpm $v: rc=0, the postinstall did not run"
+    if [ -e "$M/pnpm$1$m" ]; then result "pnpm $1 script ($m)" FIRED "pnpm $v: the dependency's postinstall ran"
+    elif [ ! -e node_modules/evilpkg/package.json ]; then result "pnpm $1 script ($m)" UNCLEAR "pnpm $v: rc=$rc, not installed $(tail -3 o)"
+    elif [ $rc -eq 0 ] || grep -q ERR_PNPM_IGNORED_BUILDS o; then result "pnpm $1 script ($m)" blocked "pnpm $v: rc=$rc, installed, its postinstall did not run"
     else result "pnpm $1 script ($m)" UNCLEAR "pnpm $v: rc=$rc $(tail -3 o)"; fi
   done
 }
@@ -93,13 +99,15 @@ t=json.load(sys.stdin).get(sys.argv[1]); d=datetime.datetime.now(datetime.timezo
   else result "pnpm $1 age gate" UNCLEAR "rc=$rc $(tail -3 o)"; fi
 }
 
-# --- Bun: a trusted dependency's postinstall ---------------------------------
+# --- Bun: a dependency's postinstall, trusted before and not after (see pnpm) ----
 bun_postinstall() {
   have bun || { result bun NOT-TESTED "bun is not installed"; return; }
   pkg "$W/e-bun" "$M/bun"; mkdir "$W/a-bun"; cd "$W/a-bun" || return
-  echo '{"name":"a","version":"1.0.0","trustedDependencies":["evilpkg"],"dependencies":{"evilpkg":"file:../e-bun"}}' > package.json
+  local trust=""
+  [ "$MODE" = after ] || trust='"trustedDependencies":["evilpkg"],'
+  echo "{\"name\":\"a\",\"version\":\"1.0.0\",$trust\"dependencies\":{\"evilpkg\":\"file:../e-bun\"}}" > package.json
   bounded 150 bun install > o 2>&1; rc=$?
-  if [ -e "$M/bun" ]; then result bun FIRED "bun $(bun --version 2>/dev/null): the trusted dependency's postinstall ran"
+  if [ -e "$M/bun" ]; then result bun FIRED "bun $(bun --version 2>/dev/null): the dependency's postinstall ran"
   elif [ $rc -eq 0 ] && [ -e node_modules/evilpkg/package.json ]; then result bun blocked "bun $(bun --version 2>/dev/null): installed, its postinstall did not run"
   else result bun UNCLEAR "rc=$rc $(tail -3 o)"; fi
 }

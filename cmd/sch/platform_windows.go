@@ -52,7 +52,8 @@ const usageHere = `
 On Windows sch protects the account that runs it, with its own files and
 variables. --env-layer=false and --home-only leave the variables out. Nothing is
 written for all accounts yet, so --podman, --agent-host, --accept-overwrite,
-root-apply and root-remove do nothing here or are refused.
+root-apply and root-remove do nothing here or are refused. There are no wrappers
+on Windows either: --wrappers, --intel=sfw and exec are refused.
 `
 
 const envLayerUsage = "set variables for the account that go before a project's settings"

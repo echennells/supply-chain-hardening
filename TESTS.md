@@ -24,6 +24,23 @@ The Go workflow runs them on topic pushes and pull requests. Each target
 runs with a budget of 100,000 executions to avoid a timed deadline. The longer fuzz matrix on v3/main and manual runs
 also includes these targets and keeps its separate stall checks.
 
+## Personal wrappers
+
+The Go workflow runs this on Linux and macOS. To run it yourself, use a regular
+account and a trusted checkout. Choose a
+trusted scratch parent outside a project. The harness makes a disposable
+home and a private tools directory. It checks exact arguments and exit
+codes, PATH precedence, agent defaults and opt-out, `sch exec` and child
+processes, project paths, reapply, missing helpers, file drift and removal.
+It uses a local stand-in for Socket Firewall, so the service's verdicts
+remain untested. See the [real tool results](tests/wrappers/README.md)
+for the separate manual checks.
+
+```sh
+make build
+python3 -I -B tests/wrappers/host.py ./sch "$HOME"
+```
+
 ## Project scanning
 
 See [the project scan tests](tests/projectscan/README.md) for offline checks
@@ -40,7 +57,9 @@ test is independent of the normal Go suite.
 
 Run the [offline pip checks](tests/pip/README.md) to measure package
 selection, source filtering, missing timestamps and overrides alongside
-the installed Python module's configuration readback.
+the installed Python module's configuration readback. The separate
+[pip version comparison](docs/v3/pip-compatibility.md#reproduce-the-comparison)
+exercises native age filtering with fixed and relative cutoffs.
 
 ## uv compatibility
 
@@ -110,7 +129,7 @@ machines that are thrown away. Do not run these scripts anywhere else.
 |---|---|
 | [Package selection](.github/workflows/selection.yml) | [Offline fixtures](tests/offline/README.md) for uv, pip and Composer, the [Linux version matrix](tests/offline/matrix/README.md) and native uv on macOS |
 | [Go](.github/workflows/go.yml) | Dependencies, formatting, vet, race tests, native macOS and reproducible builds |
-| [Release](.github/workflows/release-sch.yml) | On a branch a dry run: all six programs, built on Linux and on Windows and compared. It signs and publishes only for the tag of a v3 prerelease |
+| [Release](.github/workflows/release-sch.yml) | On a branch a dry run: all six programs, built on Linux and on Windows and compared. It signs and publishes for the tag of a v3 prerelease, and for a stable v3 only when it is started by hand with `stable` |
 | [Installation and removal](.github/workflows/endstate.yml) | State after application and removal on Linux and macOS |
 | [Windows](.github/workflows/windows.yml) | Personal installation on Windows Server 2025 (x64) and Windows 11 (ARM) |
 | [Privilege separation](.github/workflows/privsep.yml) | Privileged operations, harness checks and the [environment scenarios](tests/env/README.md) |

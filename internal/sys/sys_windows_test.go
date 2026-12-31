@@ -731,7 +731,7 @@ func writeList(t *testing.T, path, text string) bool {
 
 func giveList(t *testing.T, h windows.Handle, text string) bool {
 	t.Helper()
-	sd, err := windows.SecurityDescriptorFromString(text)
+	sd, err := fromText(text)
 	if err != nil {
 		t.Fatal(err)
 	}

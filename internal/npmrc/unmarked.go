@@ -54,13 +54,13 @@ var scriptLine = regexp.MustCompile(`(?im)^[ \t]*["']?ignore[-_]?scripts\b`)
 // BlockSets reports whether sch's block in an npmrc, or a file that an earlier
 // version wrote whole, has a line for key as sch writes it.
 func BlockSets(data []byte, key string) bool {
-	text := "\n" + strings.ReplaceAll(string(data), "\r\n", "\n") + "\n"
+	text := "\n" + strings.ReplaceAll(strings.TrimPrefix(string(data), bom), "\r\n", "\n") + "\n"
 	if i := strings.Index(text, "\n"+BeginPrefix); i >= 0 {
 		text = text[i:]
 		if j := strings.Index(text, "\n"+End); j >= 0 {
 			text = text[:j]
 		}
-	} else if !strings.Contains(text, "\n"+roleHeader+"\n") && !strings.Contains(text, "\n"+actionHeader+"\n") {
+	} else if wroteWhole(text) == "" {
 		return false
 	}
 	return strings.Contains(text, "\n"+key+"=")
@@ -71,7 +71,7 @@ func BlockSets(data []byte, key string) bool {
 // file again without comments, and the line is taken for sch's, because its other
 // settings are there too: with sch's values, or in sch's order.
 func OwnBlock(data []byte) (own, rewritten bool) {
-	text := "\n" + strings.ReplaceAll(string(data), "\r\n", "\n") + "\n"
+	text := "\n" + strings.ReplaceAll(strings.TrimPrefix(string(data), bom), "\r\n", "\n") + "\n"
 	has := func(lines ...string) bool {
 		return !slices.ContainsFunc(lines, func(l string) bool { return !strings.Contains(text, "\n"+l) })
 	}
@@ -81,7 +81,7 @@ func OwnBlock(data []byte) (own, rewritten bool) {
 		if j := strings.Index(text[i:], "\n"+End); j >= 0 {
 			text = text[:i] + text[i+j:] // End is a comment
 		}
-	case has(roleHeader), has(actionHeader):
+	case wroteWhole(text) != "":
 		return false, false // the whole file is sch's
 	}
 	own, known := EffectiveIgnoreScripts([]byte(text))

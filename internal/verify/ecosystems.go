@@ -24,6 +24,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
+	"github.com/echennells/supply-chain-hardening/internal/wrapper"
 )
 
 // findTool returns the copy of name verify asks (decision 66: the one the
@@ -190,7 +191,7 @@ func (c *runCtx) checkNpm() {
 			"npm reports ignore-scripts=true", rowMeta{})
 	case hasIgnore && !ignoreScripts:
 		c.report.add(StatusGAP, EvidenceParsed, "npm lifecycle scripts blocked",
-			"npm reports ignore-scripts=false; "+c.npmFix("npm_config_ignore_scripts", "re-run sch apply or check higher-precedence npmrc/env overrides"),
+			"npm reports ignore-scripts=false; "+c.npmFix("npm_config_ignore_scripts", "re-run "+c.report.again()+" or check higher-precedence npmrc/env overrides"),
 			rowMeta{class: ClassConfig})
 	default:
 		c.report.add(StatusGAP, EvidenceParsed, "npm lifecycle scripts blocked",
@@ -296,7 +297,7 @@ func (c *runCtx) checkNpm() {
 				fmt.Sprintf("npm %s user wait of %d day(s) is below the required %d", verStr, userDays, wantDays), rowMeta{class: ClassConfig})
 		} else if !hasDays || days < float64(wantDays) {
 			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
-				fmt.Sprintf("npm %s reports min-release-age below required %d day(s) (%dh window); %s", verStr, wantDays, c.wantHours, c.npmFix("npm_config_min_release_age", "re-run sch apply")),
+				fmt.Sprintf("npm %s reports min-release-age below required %d day(s) (%dh window); %s", verStr, wantDays, c.wantHours, c.npmFix("npm_config_min_release_age", "re-run "+c.report.again())),
 				rowMeta{class: ClassConfig})
 		} else if !beforeChecked {
 			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate",
@@ -822,14 +823,21 @@ func (c *runCtx) checkPnpmApprovals(bin, verStr string) {
 
 func (c *runCtx) checkBun() {
 	virt, bin, ok := c.findTool("bun")
+	var verOut string
+	var verOK bool
+	if ok {
+		verOut, verOK = c.runTool(bin, c.childEnv, "--version")
+	}
+	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
+	if verOK && hasVer {
+		c.bunVer = ver
+	}
 	c.checkBunRuntime(virt, ok)
 	if !ok {
 		c.absRow("bun install scripts blocked", "bun not installed")
 		c.absRow("bun install age gate", "bun not installed")
 		return
 	}
-	verOut, verOK := c.runTool(bin, c.childEnv, "--version")
-	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
 	bunPath := filepath.Join(c.opts.Home, ".bunfig.toml")
 	if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
 		bunPath = filepath.Join(x, ".bunfig.toml")
@@ -873,35 +881,82 @@ func (c *runCtx) checkBun() {
 	}
 }
 
-// checkBunRuntime reports the two run-time holes no bun configuration closes
-// (as v2's verifier does): `bun run` installs and executes a missing import,
-// and bunx fetches and executes a package in one step. bunfig is not
-// consulted for either. Only a wrapper closes them, and v3 has none before
-// Phase 3, so both are gaps of the toolchain class whatever the wrapper rows
-// say (they say whether wrappers were asked for, not what bun does).
+// bunItself says that the scripts of a project here start the real Bun, "" for no
+// such project. With [run] bun in its bunfig.toml, Bun puts itself first on their
+// PATH, as bun and as node, so the wrapper is not in between (MEASURED, 1.1.20 to
+// 1.5.0). It then fetches what is missing where there is no node_modules, and with
+// [install] auto = "force", "fallback" or true everywhere (from 1.2.23).
+func (c *runCtx) bunItself() (why string, always bool) {
+	if c.projects == nil || !strings.HasPrefix(c.projects.SearchFrom, "/") {
+		return "", false
+	}
+	dir := filepath.Clean(c.projects.SearchFrom)
+	for range 64 {
+		file := filepath.Join(dir, "bunfig.toml")
+		data, err := probe.Content(c.opts.Resolver, file, maxProjectFile)
+		if err != nil {
+			return "sch could not read " + trust.Quote(file) + ", which can make the scripts of this project start Bun past the wrapper", false
+		}
+		run, install := readTableSettings(string(data), true, "run"), readTableSettings(string(data), true, "install")
+		if (run == nil || install == nil) && len(data) > 0 {
+			return "sch does not follow " + trust.Quote(file) + ", which can make the scripts of this project start Bun past the wrapper", false
+		}
+		if strings.Trim(run["run.bun"], `"'`) == "true" {
+			auto := strings.Trim(install["install.auto"], `"'`)
+			if auto == "disable" || auto == "false" {
+				return "", false
+			}
+			why := trust.Quote(file) + " sets bun = true under [run], so a bun or node in a script of this project goes past the wrapper"
+			if auto != "" && auto != "auto" {
+				return why + ", and with auto = " + trust.Quote(auto) + " under [install] it fetches missing packages and runs them", true
+			}
+			return why + ", and fetches missing packages where there is no node_modules", false
+		}
+		if dir == "/" {
+			break
+		}
+		dir = filepath.Dir(dir)
+	}
+	return "", false
+}
+
+// Runtime imports and bunx need their own checks even with an install age gate.
 func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 	bunxVirt, _, hasBunx := c.findTool("bunx")
-	wrapper := "Wrapper checks are planned for Phase 3."
-	if hasBun {
+	advice := c.useWrappers()
+	if itself, always := c.bunItself(); hasBun && c.wrapped["bun"] && itself != "" {
+		status := StatusWEAK
+		if always {
+			status = StatusGAP
+		}
+		c.report.add(status, EvidencePresent, "bun runtime auto-install blocked", itself, rowMeta{class: ClassConfig})
+	} else if hasBun && c.wrapped["bun"] {
+		c.report.add(StatusOK, EvidenceStatic, "bun runtime auto-install blocked", "recorded bun wrapper injects --no-install on PATH; direct invocations and cached packages remain outside this check", rowMeta{})
+	} else if hasBun {
 		c.report.add(StatusGAP, EvidencePresent, "bun runtime auto-install blocked",
-			fmt.Sprintf("bun at %s: cannot confirm a wrapper blocks runtime auto-install. Without one, `bun run` can fetch missing imports regardless of bunfig. %s", trust.Quote(bunVirt), wrapper),
+			fmt.Sprintf("bun at %s: cannot confirm a wrapper blocks runtime auto-install. Without one, `bun run` can fetch missing imports regardless of bunfig. %s", trust.Quote(bunVirt), advice),
 			rowMeta{class: ClassToolchain})
 	} else if why := c.d66["bun"]; why != "" {
 		c.report.add(StatusGAP, EvidencePresent, "bun runtime auto-install blocked", why, rowMeta{class: ClassConfig})
 	} else {
 		c.absRow("bun runtime auto-install blocked", "bun not installed")
 	}
+	active := (hasBun || hasBunx) && (!hasBunx || c.wrapped["bunx"]) && (!hasBun || c.wrapped["bun"]) && c.d66["bun"] == "" && c.d66["bunx"] == ""
 	switch {
+	case active && !wrapper.BunxTakesFlag(c.bunVer):
+		c.report.add(StatusGAP, EvidenceStatic, "bunx fetch-and-execute blocked", "bunx and bun x ignore --no-install before bun 1.1.44, and sch found no newer version, so the wrappers do not stop them", rowMeta{class: ClassToolchain, skipTools: !hasBunx})
+	case active:
+		c.report.add(StatusOK, EvidenceStatic, "bunx fetch-and-execute blocked", "recorded wrappers inject --no-install for available bunx and bun x commands on PATH. bun create NAME still fetches the package it names", rowMeta{skipTools: !hasBunx})
 	case hasBunx:
 		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked",
-			fmt.Sprintf("bunx at %s: cannot confirm a wrapper blocks `bunx <pkg>` from fetching and running a package. %s", trust.Quote(bunxVirt), wrapper),
+			fmt.Sprintf("bunx at %s: cannot confirm a wrapper blocks `bunx <pkg>` from fetching and running a package. %s", trust.Quote(bunxVirt), advice),
 			rowMeta{class: ClassToolchain})
 	case c.d66["bunx"] != "":
 		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked", c.d66["bunx"],
 			rowMeta{class: ClassConfig})
 	case hasBun:
 		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked",
-			fmt.Sprintf("bunx is not on PATH, but bun at %s supports `bun x <pkg>`. sch cannot confirm a wrapper blocks fetching and running a package. %s", trust.Quote(bunVirt), wrapper),
+			fmt.Sprintf("bunx is not on PATH, but bun at %s supports `bun x <pkg>`. sch cannot confirm a wrapper blocks fetching and running a package. %s", trust.Quote(bunVirt), advice),
 			rowMeta{class: ClassToolchain, skipTools: true})
 	case c.d66["bun"] != "":
 		// The shell could still run bun x through the skipped Bun.
@@ -1867,7 +1922,7 @@ func (c *runCtx) checkGo() {
 			}
 		}
 		if len(set) == 0 {
-			return "re-run sch apply"
+			return "re-run " + c.report.again()
 		}
 		return fmt.Sprintf("%s sets %s there; sch apply keeps a value set in that file (decision 39), so change it there", trust.Quote(envFile), strings.Join(set, ", "))
 	}
@@ -2039,6 +2094,8 @@ func (c *runCtx) gradeComposerSettings(ver policy.Version, fileSettings composer
 		verStr = "(unknown build)"
 	}
 	switch {
+	case c.wrapped["composer"]:
+		c.report.add(StatusOK, EvidenceStatic, "composer plugin execution blocked", "recorded composer wrapper adds --no-plugins on PATH; direct PHP invocations are separate", rowMeta{})
 	case !hasCompCfg:
 		c.report.add(StatusWEAK, EvidencePresent, "composer plugin execution blocked", "no confirmed global Composer config.json", rowMeta{})
 	case !fileSettings.pluginsDenied:
@@ -2169,7 +2226,7 @@ func (c *runCtx) gradeComposerSettings(ver policy.Version, fileSettings composer
 				rowMeta{class: ClassConfig})
 		case sec < wantSec:
 			c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
-				fmt.Sprintf("composer %s has policy.cooldown.period=%s from %s, below declared %ds (%dh); re-run sch apply", verStr, secShown, cpsrc, wantSec, c.wantHours),
+				fmt.Sprintf("composer %s has policy.cooldown.period=%s from %s, below declared %ds (%dh); re-run %s", verStr, secShown, cpsrc, wantSec, c.wantHours, c.report.again()),
 				rowMeta{class: ClassConfig})
 		case ignCount > 0:
 			c.report.add(StatusWEAK, EvidenceStatic, "composer publish-age gate",
@@ -2184,9 +2241,11 @@ func (c *runCtx) gradeComposerSettings(ver policy.Version, fileSettings composer
 
 	// Composer 2.8.6+ honors COMPOSER_SKIP_SCRIPTS=<comma-separated event names>.
 	skipRaw := strings.TrimSpace(c.env["COMPOSER_SKIP_SCRIPTS"])
-	if ver != nil && ver.Less(policy.MustVersion("2.8.6")) {
+	if c.wrapped["composer"] {
+		c.report.add(StatusOK, EvidenceStatic, "composer lifecycle scripts blocked", "recorded composer wrapper adds --no-scripts on PATH except for explicit script runs; direct PHP invocations are separate", rowMeta{})
+	} else if ver != nil && ver.Less(policy.MustVersion("2.8.6")) {
 		c.report.add(StatusGAP, EvidenceStatic, "composer lifecycle scripts blocked",
-			fmt.Sprintf("composer %s ignores COMPOSER_SKIP_SCRIPTS (needs >= 2.8.6 or Phase 3 wrapper)", verStr),
+			fmt.Sprintf("composer %s ignores COMPOSER_SKIP_SCRIPTS (needs >= 2.8.6%s)", verStr, orWrapper),
 			rowMeta{class: ClassToolchain})
 	} else if skipRaw == "" {
 		c.report.add(StatusGAP, EvidenceStatic, "composer lifecycle scripts blocked",
@@ -2539,7 +2598,7 @@ func (c *runCtx) checkBundler() {
 	if verOK && hasVer && !ver.Less(bundlerWait) {
 		if !ver.Less(gemWait) {
 			if file, days := c.gemrcWait(); days < wantBundlerDays {
-				c.limitGate("bundler publish-age gate", StatusWEAK, fmt.Sprintf("%s has no :cooldown: >= %d, so a project can shorten the wait, and gem install has none: run sch apply", file, wantBundlerDays))
+				c.limitGate("bundler publish-age gate", StatusWEAK, fmt.Sprintf("%s has no :cooldown: >= %d, so a project can shorten the wait, and gem install has none: run %s", file, wantBundlerDays, c.report.again()))
 			}
 		}
 		c.checkBundlerPin("bundler publish-age gate", ver, cfgStr)
@@ -2659,37 +2718,55 @@ func (c *runCtx) checkCargo() {
 	// The old name goes first where both are there.
 	file := "config"
 	data, found := c.readUserFile(filepath.Join(dir, file))
-	if !found {
+	if !found && (c.isRoot || !c.mayExist(filepath.Join(dir, file))) {
 		file = "config.toml"
-		data, _ = c.readUserFile(filepath.Join(dir, file))
+		data, found = c.readUserFile(filepath.Join(dir, file))
 	}
 	named := trust.Quote(filepath.Join(dir, file))
 	if d != "" {
 		named = "$CARGO_HOME/" + file // rule 1.9: no value of the session
 	}
+	if !found && !c.isRoot && c.mayExist(filepath.Join(dir, file)) {
+		add(StatusGAP, ClassConfig, fmt.Sprintf("cargo %s: sch could not read %s, which can turn the wait off", text, named))
+		return
+	}
 	want := uint64(c.wantHours) * 3600
-	of := func(table, key string) (string, bool) {
-		v, there := readTableSettings(string(data), true, table)[table+"."+key]
-		return strings.Trim(v, `"'`), there
+	body := strings.TrimPrefix(string(data), "\ufeff")
+	of := func(table, key string) string {
+		return strings.Trim(readTableSettings(body, true, table)[table+"."+key], `"'`)
 	}
 	where := named + " sets"
-	age, _ := of("registry", "global-min-publish-age")
+	age := of("registry", "global-min-publish-age")
 	if v := c.env["CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE"]; v != "" { // it goes before the file
 		age, where = v, "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE sets"
 	}
-	switch policyWord, _ := of("resolver", "incompatible-publish-age"); {
-	case cargoOwnRegistryAge.Match(data):
+	// cargo takes the words allow and deny, in any TOML spelling, and stops at
+	// another one; the session's goes before the file's (MEASURED, 1.100.0).
+	policyWord := of("resolver", "incompatible-publish-age")
+	unsure := readTableSettings(body, true, "resolver") == nil && cargoMaySetPolicy.MatchString(body)
+	denied := c.env["CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE"] == "deny"
+	switch {
+	case cargoOwnRegistryAge.MatchString(body):
 		add(StatusGAP, ClassConfig, fmt.Sprintf("cargo %s: %s has a min-publish-age for one registry, which goes before the general one. sch does not compare it: check the file", text, named))
 		return
-	case policyWord == "allow" && c.env["CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE"] == "":
+	case cargoEscapedKey.MatchString(body):
+		add(StatusGAP, ClassConfig, fmt.Sprintf("cargo %s: %s spells the name of a setting with an escape (\\u). sch does not read that, and it can turn the wait off: check the file", text, named))
+		return
+	case !denied && policyWord == "allow":
 		add(StatusGAP, ClassConfig, fmt.Sprintf("cargo %s: %s sets incompatible-publish-age = \"allow\", which turns the wait off", text, named))
 		return
+	case !denied && (unsure || policyWord != "" && policyWord != "deny"):
+		add(StatusGAP, ClassConfig, fmt.Sprintf("cargo %s: sch cannot tell whether %s sets incompatible-publish-age = \"allow\", which turns the wait off: check the file", text, named))
+		return
 	case cargoPeriodSeconds(age) < want:
-		add(StatusGAP, ClassConfig, fmt.Sprintf("cargo %s: %s has no confirmed active [registry] global-min-publish-age >= %dh; check the file and run sch apply", text, named, c.wantHours))
+		add(StatusGAP, ClassConfig, fmt.Sprintf("cargo %s: %s has no confirmed active [registry] global-min-publish-age >= %dh; check the file and run %s", text, named, c.wantHours, c.report.again()))
 		return
 	}
 	add(StatusWEAK, "", fmt.Sprintf("cargo %s and %s a wait of %dh for a project's dependencies (want >= %dh; cargo does not report it). `cargo install NAME` does not wait",
 		text, where, cargoPeriodSeconds(age)/3600, c.wantHours))
+	if cargoInclude.MatchString(body) {
+		c.limitGate(row, StatusWEAK, named+" has cargo read other files too (include), which can turn the wait off. sch does not read them")
+	}
 	if v := c.env["RUSTUP_TOOLCHAIN"]; v != "" && !releaseRe.MatchString(v) {
 		c.limitGate(row, StatusWEAK, "RUSTUP_TOOLCHAIN names another cargo, which sch did not start")
 	} else if rustup && v == "" {
@@ -2699,6 +2776,18 @@ func (c *runCtx) checkCargo() {
 
 // cargoOwnRegistryAge is a wait for one registry in cargo's settings.
 var cargoOwnRegistryAge = regexp.MustCompile(`(?m)^[^#\n]*[^-\w]min-publish-age|^min-publish-age`)
+
+// cargoEscapedKey is a key, or a part of a table's name, with an escape that can
+// spell a letter. What does not name a setting, such as a folder on Windows or a
+// quote in cfg(), has no such escape.
+var cargoEscapedKey = regexp.MustCompile(`"(?:[^"\\\n]|\\[^uUx\n])*\\[uUx][^"\n]*"[ \t]*[=.\]]`)
+
+// cargoMaySetPolicy finds the policy in a file that sch cannot read whole.
+var cargoMaySetPolicy = regexp.MustCompile(`incompatible-publish-age`)
+
+// cargoInclude is the key with which cargo's settings name other files. What
+// those say counts where this one says nothing (MEASURED, 1.100.0).
+var cargoInclude = regexp.MustCompile(`(?m)^[ \t]*(?:\[\[[ \t]*)?["']?include["']?[ \t]*[]=]`)
 
 // cargoAgeEnvOff returns the session variables that turn off or shorten
 // cargo's publish-age gate (decision 60, envinventory.go; CHECKED in cargo
@@ -2748,15 +2837,16 @@ func (c *runCtx) checkDeno() {
 		add(StatusGAP, ClassToolchain, "deno --version returned no version")
 		return
 	}
+	c.denoVer = ver
 	if ver.Less(denoWait) {
 		add(StatusGAP, ClassToolchain, fmt.Sprintf("deno %s does not read min-release-age in ~/.npmrc (added in deno 2.8.0). A wait for one command: --minimum-dependency-age", text))
 		return
 	}
 	path, want := filepath.Join(c.opts.Home, ".npmrc"), policy.NpmMinReleaseAgeDays(c.wantHours)
 	data, _ := c.readUserFile(path)
-	days, ok := npmrc.UserWaitDays(data)
+	days, ok := npmrc.DenoWaitDays(data)
 	if !ok || days < want {
-		add(StatusGAP, ClassConfig, fmt.Sprintf("deno %s: %s has no confirmed min-release-age >= %d day(s), which deno reads too; check the file and run sch apply", text, trust.Quote(path), want))
+		add(StatusGAP, ClassConfig, fmt.Sprintf("deno %s: %s has no confirmed min-release-age >= %d day(s), which deno reads too; check the file and run %s", text, trust.Quote(path), want, c.report.again()))
 		return
 	}
 	add(StatusWEAK, "", fmt.Sprintf("deno %s takes min-release-age = %d day(s) from %s for npm and JSR packages (want >= %d; file presence check). Code from other web addresses has no release date", text, days, trust.Quote(path), want))
@@ -2780,7 +2870,7 @@ func (c *runCtx) checkMavenGradleNuget() {
 			c.report.add(StatusWEAK, EvidencePresent, "maven settings honored", why, rowMeta{})
 		} else {
 			c.report.add(StatusGAP, EvidencePresent, "maven settings honored",
-				fmt.Sprintf("%s missing active <checksumPolicy>fail</checksumPolicy>; run sch apply", trust.Quote(p)), rowMeta{class: ClassConfig})
+				fmt.Sprintf("%s missing active <checksumPolicy>fail</checksumPolicy>; run %s", trust.Quote(p), c.report.again()), rowMeta{class: ClassConfig})
 		}
 	}
 
@@ -2824,7 +2914,7 @@ func (c *runCtx) checkMavenGradleNuget() {
 				fmt.Sprintf("%s sets signatureValidationMode=require, <trustedSigners>, and <clear /> (file presence check)", trust.Quote(p)), rowMeta{})
 		} else {
 			c.report.add(StatusGAP, EvidencePresent, "nuget config read by dotnet",
-				fmt.Sprintf("%s missing hardening settings (signatureValidationMode=require, trustedSigners, clear); run sch apply", trust.Quote(p)), rowMeta{class: ClassConfig})
+				fmt.Sprintf("%s missing hardening settings (signatureValidationMode=require, trustedSigners, clear); run %s", trust.Quote(p), c.report.again()), rowMeta{class: ClassConfig})
 		}
 	}
 }
@@ -2873,7 +2963,8 @@ func parsePosFloat(s string) (float64, error) {
 	return f, nil
 }
 
-func parseYAMLKeyVal(body, key string) string {
+// parseYAMLKeyVal: of a key that stands twice, Bundler takes the last one.
+func parseYAMLKeyVal(body, key string) (val string) {
 	for _, line := range strings.Split(body, "\n") {
 		t := strings.TrimSpace(line)
 		if t == "" || t[0] == '#' || t == "---" {
@@ -2883,9 +2974,9 @@ func parseYAMLKeyVal(body, key string) string {
 		if !ok || strings.TrimSpace(k) != key {
 			continue
 		}
-		return strings.Trim(strings.TrimSpace(v), `"'`)
+		val = strings.Trim(strings.TrimSpace(v), `"'`)
 	}
-	return ""
+	return val
 }
 
 func parseIniSectionVal(body, section, key string) string {
@@ -2903,9 +2994,9 @@ func parseIniSectionVal(body, section, key string) string {
 		if cur != strings.ToLower(section) {
 			continue
 		}
-		k, v, ok := strings.Cut(t, "=")
-		if ok && strings.EqualFold(strings.TrimSpace(k), key) {
-			val = strings.TrimSpace(v)
+		at := strings.IndexAny(t, "=:")
+		if at > 0 && strings.EqualFold(strings.TrimSpace(t[:at]), key) {
+			val = strings.TrimSpace(t[at+1:])
 		}
 	}
 	return val

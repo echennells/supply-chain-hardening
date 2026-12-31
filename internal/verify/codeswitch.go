@@ -49,7 +49,8 @@ import (
 //     worked out as Corepack does (corepackHome), so XDG_CACHE_HOME and
 //     LOCALAPPDATA count where they pick it (ZFU2f-1), an npm or npx shim
 //     counts as yarn and pnpm do (ZFU2f-2), and COREPACK_HOME set to the
-//     default home does not.
+//     default home does not. A home that only the system can write does not
+//     either: verify asks the release there (corepackSwitched).
 //   - PIP_PYTHON: pip 26.3.1 runs itself under that interpreter (--python),
 //     which can be any program.
 //   - BUNDLER_VERSION, this exact name: RubyGems runs that installed Bundler
@@ -177,6 +178,7 @@ var (
 	bundlerRows   = []string{"bundler publish-age gate"}
 	composerRows  = []string{"composer config in effect", "composer lifecycle scripts blocked", "composer plugin execution blocked", "composer audit blocking", "composer publish-age gate"}
 	cargoRows     = []string{"cargo publish-age gate"}
+	denoRows      = []string{"deno publish-age gate"}
 	// The tools that read a file under XDG_CONFIG_HOME verify reads too.
 	xdgRows      = slices.Concat(pnpmRows, uvRows, pipRows, poetryRows, goRows, bunRows, composerRows)
 	wsDoes       = "pnpm reads the pnpm-workspace.yaml and runs the .pnpmfile.cjs there"
@@ -199,7 +201,7 @@ var codeSwitches = []codeSwitch{
 		when: func(c *runCtx, _ string) bool { return pnpmBelow11(c) }},
 	{name: "pnpm_config_lockfile_dir", does: "pnpm runs the .pnpmfile.cjs there", rows: pnpmRows,
 		when: func(c *runCtx, _ string) bool { return !pnpmIs10(c) }},
-	{name: "COREPACK_HOME", exact: true, does: "a Corepack shim runs the release named in the Corepack home that picks", when: corepackFound, rows: corepackRows, loc: corepackHome,
+	{name: "COREPACK_HOME", exact: true, does: "a Corepack shim runs the release named in the Corepack home that picks", when: corepackSwitched, rows: corepackRows, loc: corepackHome,
 		vars: []string{"COREPACK_HOME", "XDG_CACHE_HOME", "LOCALAPPDATA"}},
 	{name: "PIP_PYTHON", does: "pip runs under another interpreter", rows: pipRows},
 	{name: "BUNDLER_VERSION", exact: true, does: "RubyGems runs that Bundler release", rows: bundlerRows},

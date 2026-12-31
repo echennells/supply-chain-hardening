@@ -65,6 +65,7 @@ type Owner struct {
 
 // Step is one change.
 type Step struct {
+	WrapperFile   bool    `json:"-"` // built-in plan only, never displace a foreign executable
 	Op            Op      `json:"op"`
 	Dest          string  `json:"dest"`
 	Content       *string `json:"content,omitempty"`

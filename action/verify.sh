@@ -344,6 +344,9 @@ elif [ -n "$OUTPUT_FILE" ] && [ -r "$OUTPUT_FILE" ]; then
     # verification to yesterday's ecosystem list.
     _record_note_status=weak
     _record_note_detail="the hardening outputs file at $OUTPUT_FILE was written by job '$_recjob', not this one ('$_thisjob') — it is a leftover from an earlier run on this machine. Ignoring it and checking every installed tool"
+    # Ignored by all of this script: its age window and its allowed packages too.
+    OUTPUT_FILE=""
+    HARDENED_LIST=""
   else
     SCV_EXPECT_KNOWN=1
     # Give the shared probes and JSON the same hours as npm. A value
@@ -1265,14 +1268,15 @@ npm_implements() {
   local key="$1" tmp v
   tmp=$(mktemp -d 2>/dev/null) || return 1
   : > "$tmp/u"; : > "$tmp/g"
-  # Drop NPM_CONFIG_* (the env-layer leak) but keep the rest of the env: `env -i`
+  # Drop NPM_CONFIG_* in any case, which npm reads alike (the env-layer leak), but keep
+  # the rest of the env: `env -i`
   # breaks version-manager shims (mise/asdf/volta) that need their env to resolve
   # the real npm — a mise shim under `env -i` errors and the empty output reads
   # as "npm does not implement ignore-scripts" (a FALSE GAP, MEASURED on an
   # Omarchy/Arch host). --userconfig neutralises ~/.npmrc; running from the
   # scratch dir neutralises a project .npmrc.
   v=$( cd "$tmp" && \
-       ( for _k in ${!NPM_CONFIG_@}; do unset "$_k"; done
+       ( for _k in $(env | LC_ALL=C sed -n 's/^\([Nn][Pp][Mm]_[Cc][Oo][Nn][Ff][Ii][Gg]_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$_k"; done
          npm config get "$key" --userconfig="$tmp/u" --globalconfig="$tmp/g" 2>/dev/null ) \
        | head -1 | tr -d '\r')
   rm -rf "$tmp"
@@ -1377,6 +1381,13 @@ else
     v=$(npm config get ignore-scripts 2>/dev/null | tr -d '\r')
     if [ "$v" = "true" ]; then
       row OK PARSED "npm lifecycle scripts blocked" "npm implements ignore-scripts and reports true"
+    elif [ "${nv%%.*}" -ge 12 ] 2>/dev/null; then
+      # npm 12 has a list of approved packages, and the hardening leaves scripts to it.
+      if [ "$(npm config get dangerously-allow-all-scripts 2>/dev/null | tr -d '\r')" = true ]; then
+        gap npm.ignore-scripts PARSED "npm lifecycle scripts blocked" "npm reports dangerously-allow-all-scripts=true, so every install script runs"
+      else
+        row OK PARSED "npm lifecycle scripts blocked" "npm $nv runs an install script of a dependency only if the project approves it (allowScripts in package.json)"
+      fi
     else
       gap npm.ignore-scripts PARSED "npm lifecycle scripts blocked" "npm reports ignore-scripts=${v:-<unset>}"
     fi
@@ -1461,8 +1472,10 @@ else
   # (MEASURED on pip 22.0.2, 23.0.1, 24.0, 25.1.1 and 26.0.1; README "Known
   # limitations" and the action-pip-only-binary-limitation smoke job say the
   # same).
+  # The packages the job lets pip and uv build from source (python_source_packages).
+  _pysrc=""; [ -f "${OUTPUT_FILE:-}" ] && _pysrc=$(_rec python_source_packages)
   if [ "$v" = ":all:" ]; then
-    row WEAK PARSED "pip sdist execution blocked" "pip reports only-binary=:all: - it refuses an sdist it resolves from an index or --find-links, but NOT one named by path or URL (pip install ./x.tar.gz), which still runs setup.py. uv's no-build refuses both: prefer uv pip"
+    row WEAK PARSED "pip sdist execution blocked" "pip reports only-binary=:all:${_pysrc:+, and python_source_packages lets it build $_pysrc} - it refuses an sdist it resolves from an index or --find-links, but NOT one named by path or URL (pip install ./x.tar.gz), which still runs setup.py. uv's no-build refuses both: prefer uv pip"
   else
     gap pip.only-binary PARSED "pip sdist execution blocked" "pip reports only-binary='${v:-<unset>}'"
   fi

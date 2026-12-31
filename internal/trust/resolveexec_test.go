@@ -43,7 +43,7 @@ func matrixLine(out, path string) string {
 }
 
 // ResolveExec as uid 1000 under the root policy, on Linux (O_PATH) and macOS
-// (O_RDONLY, else the EACCES fallback), adopted from review 4's
+// (O_RDONLY, else O_EXEC), adopted from review 4's
 // TestPoC4ResolveExecMatrix. The readable bad leaves (ow0757, user0755) take
 // macOS's O_RDONLY branch, the one /usr/local/bin/sch takes: a judgement
 // dropped there (review 4's D08) is caught on macOS CI, not only on Linux.
@@ -76,6 +76,9 @@ func TestResolveExecMatrix(t *testing.T) {
 		"/usr/bin/user0111": "not owned by root", "/usr/bin/nobody0111": "not owned by root", "/usr/bin/nobody0755": "not owned by root",
 		"/usr/bin/none0000": "not executable", "/usr/bin/none0644": "not executable", "/usr/bin/fifo0111": "not a regular file",
 		"/usr/bin/rlink": "RESOLVED", "/usr/bin/ulink": "a link not owned by root", "/opt/udir/x0111": "not owned by root",
+	}
+	if runtime.GOOS == "darwin" {
+		expect["/usr/bin/ok0100"] = "its ACL cannot be checked"
 	}
 	var paths []string
 	for p := range expect {

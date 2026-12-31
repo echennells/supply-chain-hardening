@@ -27,6 +27,7 @@ import (
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/verify"
+	"github.com/echennells/supply-chain-hardening/internal/wrapper"
 )
 
 func cmdVerify(args []string, stdout, stderr io.Writer) int {
@@ -147,6 +148,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 			opts.JVMHome = hs.jvm
 			opts.WorkDir = probe.UserWorkDir()
 			opts.Variables = variableStore()
+			opts.Self, _ = selfPath()
 			if host, herr := os.Hostname(); herr == nil {
 				opts.Hostname = host
 			}
@@ -572,6 +574,10 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *
 		rec.AddCreatedDir(d)
 	}
 
+	// An automatic agent install can find no eligible tools. Only record
+	// wrapper intent when planned or when retaining a previous policy.
+	planned := slices.ContainsFunc(p.Steps, func(s plan.Step) bool { return s.WrapperFile })
+	policyPath := filepath.Join(wrapper.Dir(f.scopes.home), wrapper.PolicyFile)
 	wantIntent := root.Intent{
 		AppliedAt:              nowUTC().UTC().Format(time.RFC3339Nano),
 		ReleaseAgeHours:        f.opts.ReleaseAgeHours,
@@ -581,7 +587,8 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *
 		AgentHost:              f.opts.AgentHost,
 		PythonSafePath:         f.opts.PythonSafePath,
 		UVExcludeNewerEnv:      f.opts.UVExcludeNewerEnv,
-		Wrappers:               f.opts.Wrappers && !f.homeOnly,
+		Wrappers:               planned || rec.Files[policyPath].SHA256 != "",
+		WrappersDeclined:       f.noWrappers || f.homeOnly && !f.wrappers && hasPrev && prevRec.Intent != nil && prevRec.Intent.WrappersDeclined,
 		HomeOnly:               f.homeOnly,
 		PnpmBlockExoticSubdeps: f.pnpmRCBlockExoticSubdeps,
 		BlockSourceBuilds:      f.opts.BlockSourceBuilds,

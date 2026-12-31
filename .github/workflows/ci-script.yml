@@ -11,24 +11,30 @@ name: harden.sh unit tests
 
 on:
   push:
-    branches: [main, 'feat/**', 'fix/**']
+    branches: [main, 'feat/**', 'fix/**', 'v3/**']
     paths:
       - 'action/**'
       - 'files/**'
       - 'tests/ci/**'
+      - 'docs/v3/action-and-host.md'
       - 'tests/lib/**'
       - 'tests/smoke/**'
       - '.github/workflows/action-smoke.yml'
       - '.github/workflows/ci-script.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/release-sch.yml'
   pull_request:
     paths:
       - 'action/**'
       - 'files/**'
       - 'tests/ci/**'
+      - 'docs/v3/action-and-host.md'
       - 'tests/lib/**'
       - 'tests/smoke/**'
       - '.github/workflows/action-smoke.yml'
       - '.github/workflows/ci-script.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/release-sch.yml'
   workflow_dispatch:
 
 permissions:
@@ -38,6 +44,7 @@ jobs:
   unit:
     name: "harden.sh (${{ matrix.os }})"
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120 # an hour on macos-15-intel
     strategy:
       fail-fast: false
       matrix:
@@ -48,13 +55,15 @@ jobs:
         os: [ubuntu-24.04, macos-15, macos-15-intel]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
           node-version: '22'
 
-      - name: Install bats
-        run: npm install -g bats@1.13.0
+      - name: Install bats # zizmor: ignore[adhoc-packages] -- pinned test runner, scripts disabled
+        run: npm install -g --ignore-scripts bats@1.13.0
 
       - name: Install uv (exercises the ecosystem's own behavioral tests)
         run: curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -84,18 +93,21 @@ jobs:
   persons-mac:
     name: "harden.sh (a person's Mac)"
     runs-on: macos-15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
           node-version: '22'
 
-      - name: npm 11.5.1, Apple's tools, uv, and a javac that cannot run
+      - name: npm 11.5.1, Apple's tools, uv, and a javac that cannot run # zizmor: ignore[adhoc-packages] -- pinned test runner + fixture npm, scripts disabled
         run: |
           set -euo pipefail
-          npm install -g --silent --prefix "$RUNNER_TEMP/bats" bats@1.13.0
-          npm install -g --silent --prefix "$RUNNER_TEMP/npm115" npm@11.5.1
+          npm install -g --silent --ignore-scripts --prefix "$RUNNER_TEMP/bats" bats@1.13.0
+          npm install -g --silent --ignore-scripts --prefix "$RUNNER_TEMP/npm115" npm@11.5.1
           curl -LsSf https://astral.sh/uv/install.sh | sh
           bin="$RUNNER_TEMP/mac/bin"; mkdir -p "$bin"
           ln -s "$(command -v node)" "$bin/node"

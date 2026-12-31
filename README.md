@@ -52,6 +52,11 @@ mv sch-linux-amd64 sch && chmod +x sch
 ./sch apply --home-only
 ```
 
+On Linux and macOS there are also optional protections for Bun, bunx, Deno
+and Cargo: include `--wrappers` in both commands. To also filter npm and Cargo
+downloads through an existing Socket Firewall, use `--intel=sfw`. See
+[personal wrappers and PATH activation](docs/v3/wrappers.md) before enabling them.
+
 **4. Open a new terminal and verify.** Run this as the account that uses the tools.
 [What the results mean](#reading-results) is below.
 
@@ -92,6 +97,13 @@ before switching scopes.
 **Keep `--agent-host` off on shared machines.** Its environment settings
 can affect other accounts and projects. An agent running on a computer
 does not by itself require this option.
+
+On a dedicated agent host, `--agent-host` also selects personal wrappers
+for Bun, bunx, Composer, Deno and Cargo when present. Run preflight and
+apply as the agent account. Use `--wrappers=false` to skip installation or
+refresh. Socket filtering requires a separate opt-in. For a service, start
+the agent with `sch exec -- /absolute/path/to/agent` so its child processes
+inherit the checked wrapper PATH. See the [agent setup](docs/v3/wrappers.md#dedicated-agent-hosts).
 
 ## Windows
 

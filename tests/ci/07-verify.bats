@@ -226,6 +226,16 @@ EOF
   [[ "$output" == *'`bun --version x some-cli`'* ]]
 }
 
+@test "bun: a wrapper without -c in front of bun run is a GAP" {
+  stub_bin bun 'case "${1:-}" in --version|-v) echo "1.5.0";; --help) echo "Usage: bun <command> [...flags]"; echo "  --no-install";; *) echo STUB;; esac'
+  harden ECOSYSTEMS=bun -- --emit=plain >/dev/null
+  run verify_sourced --emit=plain
+  grep -qE '^OK +FUNCTIONAL +bun runtime auto-install blocked' <<<"$output" || { grep 'bun runtime' <<<"$output"; false; }
+  sed -i.old 's/--no-install -c= /--no-install /' "$TEST_BIN/bun"
+  run verify_sourced --emit=plain
+  grep -qE '^GAP +FUNCTIONAL +bun runtime auto-install blocked .*does not put -c' <<<"$output" || { grep 'bun runtime' <<<"$output"; false; }
+}
+
 @test "pip age gate: a cutoff in the future is a GAP, not OK" {
   # A future uploaded-prior-to admits everything published before it. The row
   # used to compute a negative age, miss the > 7 day test and print OK.
@@ -450,6 +460,17 @@ if a and a[-1].startswith("+"):
 sys.exit(1)
 SHIM
   chmod +x "${TEST_BIN}/date"
+}
+
+@test "uv: a wait of 48 hours alone is a config in effect" {
+  stub_bin uv 'case "$*" in
+  --version*|-V*) echo "uv 0.13.9" ;;
+  "pip list --show-settings") printf "%s\n" "PipSettings {" "    no_build: None," "    exclude_newer: ExcludeNewer {" "        global: Some(" "            Relative(" "                ExcludeNewerSpan(" "                    48h," "                )," "            )," "        )," "    }," "}" ;;
+  *) echo /tmp ;;
+esac'
+  run verify_sourced --emit=plain
+  [[ "$output" == *"OK     FUNCTIONAL  uv config in effect"* ]]
+  [[ "$output" == *"GAP    PARSED      uv sdist builds blocked"* ]]
 }
 
 @test "uv age gate: a cutoff weeks old reads as a freeze, not as OK" {
@@ -2039,7 +2060,7 @@ pnpm_row() { grep -E "pnpm $1 " <<<"$output"; }
   # reads neither ("undefined", MEASURED on 9.15.9 to 12.23.0).
   pnpm_says 11.29.0 undefined undefined
   harden ECOSYSTEMS=pnpm -- --emit=plain >/dev/null
-  assert_file_contains "$PNPM_DIR/config.yaml" "ignoreScripts: true"
+  assert_file_contains "$PNPM_DIR/config.yaml" "ignoreScripts: false"
   run verify_sourced --emit=plain
   [ "$status" -eq 1 ]
   [[ "$(pnpm_row 'lifecycle scripts blocked')" == "GAP    PARSED      "*"reports ignore-scripts=undefined"*"$PNPM_DIR/config.yaml"* ]] || { echo "$output" | grep pnpm; false; }
@@ -2072,14 +2093,198 @@ pnpm_row() { grep -E "pnpm $1 " <<<"$output"; }
   [[ "$(pnpm_row 'age gate')" == "OK     PARSED      "* ]] || { echo "$output" | grep pnpm; false; }
 }
 
-@test "pnpm: ignore-scripts=false is WEAK with a declared build allowlist and a GAP without one" {
+@test "pnpm: ignore-scripts=false is OK from 10.26, WEAK with a declared build allowlist and a GAP on an older pnpm" {
   pnpm_says 10.34.9 false 2880
   harden ECOSYSTEMS=pnpm PNPM_BUILT_DEPENDENCIES="esbuild,@scope/native" -- --emit=plain >/dev/null
   run verify_sourced --emit=plain
   [[ "$(pnpm_row 'lifecycle scripts blocked')" == "WEAK   PARSED      "*"pnpm_built_dependencies allows esbuild,@scope/native"* ]] || { echo "$output" | grep pnpm; false; }
   harden ECOSYSTEMS=pnpm -- --emit=plain >/dev/null
   run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'lifecycle scripts blocked')" == "OK     PARSED      "*"only if the project approves it"* ]] || { echo "$output" | grep pnpm; false; }
+  pnpm_says 10.25.0 false 2880
+  run verify_sourced --emit=plain
   [[ "$(pnpm_row 'lifecycle scripts blocked')" == "GAP    PARSED      "*"ignore-scripts=false"* ]] || { echo "$output" | grep pnpm; false; }
+  # pnpm's own switch that approves every package.
+  stub_bin pnpm 'case "$*" in --version) echo 11.29.0 ;; "config get ignore-scripts") echo false ;;
+    "config get dangerously-allow-all-builds") echo true ;; "config get minimum-release-age") echo 2880 ;; *) echo undefined ;; esac'
+  run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'lifecycle scripts blocked')" == "GAP    PARSED      "*"dangerously-allow-all-builds=true"* ]] || { echo "$output" | grep pnpm; false; }
+}
+
+@test "pnpm: what the project says about install scripts lowers the row, and only what this pnpm reads" {
+  # pnpm|ignore-scripts it reports|file|its text|grade|words of the row
+  local host says file text want words n=0 w="$BATS_TEST_TMPDIR/checkout"
+  while IFS='|' read -r host says file text want words; do
+    n=$((n + 1)); cd /; rm -rf "$w"; mkdir -p "$w/sub"; printf '%b' "$text" > "$w/$file"
+    pnpm_says "$host" "$says" 2880
+    cd "$w"
+    harden GITHUB_WORKSPACE="$w" ECOSYSTEMS=pnpm -- --emit=plain >/dev/null
+    run verify_sourced --emit=plain
+    [[ "$(pnpm_row 'lifecycle scripts blocked')" == "$want "*" PARSED "*"$words"* ]] || { echo "$host $file $text: expected $want $words"; echo "$output" | grep pnpm; return 1; }
+  done <<'EOF'
+10.34.10|false|package.json|{"packageManager": "pnpm@9.15.9"}|GAP|package.json names pnpm 9.15.9
+10.34.10|true|package.json|{"packageManager": "pnpm@9.15.9"}|OK|reports ignore-scripts=true
+10.34.10|false|package.json|{"packageManager": "pnpm@10.28.0"}|OK|only if the project approves it
+10.34.10|false|package.json|{"packageManager": "pnpm@9"}|OK|only if the project approves it
+10.34.10|false|package.json|{"devEngines": {"packageManager": {"name": "pnpm", "version": "9.15.9"}}}|OK|only if the project approves it
+10.34.10|false|pnpm-workspace.yaml|dangerouslyAllowAllBuilds: true\n|GAP|sets dangerouslyAllowAllBuilds
+12.31.0|false|pnpm-workspace.yaml|"dangerouslyAllowAllBuilds": "true"\n|GAP|sets dangerouslyAllowAllBuilds
+10.34.10|false|pnpm-workspace.yaml|dangerouslyAllowAllBuilds: false\n|OK|only if the project approves it
+10.34.10|false|pnpm-workspace.yaml|neverBuiltDependencies: [other]\n|GAP|sets neverBuiltDependencies
+11.29.1|false|pnpm-workspace.yaml|neverBuiltDependencies: [other]\n|OK|only if the project approves it
+10.34.10|false|package.json|{"pnpm": {"neverBuiltDependencies": []}}|GAP|sets pnpm.neverBuiltDependencies
+10.34.10|false|.npmrc|dangerously-allow-all-builds=true\n|GAP|sets dangerously-allow-all-builds
+11.29.1|false|.npmrc|dangerously-allow-all-builds=true\n|OK|only if the project approves it
+12.31.0|false|pnpm-workspace.yaml|{dangerouslyAllowAllBuilds: true}\n|GAP|sets dangerouslyAllowAllBuilds
+12.31.0|false|pnpm-workspace.yaml|# {dangerouslyAllowAllBuilds: true}\n|OK|only if the project approves it
+12.31.0|false|package.json|{"packageManager": "pnpm@10.34.10", "pnpm": {"neverBuiltDependencies": []}}|GAP|sets pnpm.neverBuiltDependencies
+10.34.10|false|package.json|{"packageManager": "pnpm@12.31.0", "pnpm": {"neverBuiltDependencies": []}}|OK|only if the project approves it
+10.34.10|false|package.yaml|packageManager: pnpm@9.15.9\n|GAP|package.yaml names pnpm 9.15.9
+10.34.10|false|package.json5|{packageManager: 'pnpm@9.15.9'}|GAP|package.json5 names pnpm 9.15.9
+12.31.0|true|package.yaml|devEngines:\n  packageManager: {name: pnpm, version: 10.34.10}\npnpm: {neverBuiltDependencies: []}\n|GAP|sets pnpm.neverBuiltDependencies
+12.31.0|false|package.yaml|devEngines:\n  packageManager: {name: pnpm, version: 10.34.10}\npnpm: {neverBuiltDependencies: []}\n|GAP|sets pnpm.neverBuiltDependencies
+10.34.10|false|package.yaml|name: a\n# packageManager: pnpm@9.15.9\n|OK|only if the project approves it
+12.31.0|false|package.yaml|devEngines:\n  runtime: {name: node, version: 9.0.0}\nscripts:\n  x: pnpm run y\n|OK|only if the project approves it
+10.34.10|false|package.yaml|packageManager: \x26x pnpm@9.15.9\n|WEAK|package.yaml may name an older pnpm
+10.34.10|true|package.yaml|packageManager: \x26x pnpm@9.15.9\n|OK|reports ignore-scripts=true
+10.34.10|false|package.json5|{description: 'fix # 1', packageManager: 'pnpm@9.15.9',}|GAP|package.json5 names pnpm 9.15.9
+12.31.0|false|package.json|{"packageManager": "pnpm@12.31.0", "devEngines": {"packageManager": {"name": "pnpm", "version": "10.34.10"}}, "pnpm": {"neverBuiltDependencies": []}}|GAP|sets pnpm.neverBuiltDependencies
+12.31.0|false|pnpm-workspace.yaml|{packages: ["a#b"], dangerouslyAllowAllBuilds: true}\n|GAP|sets dangerouslyAllowAllBuilds
+12.31.0|false|pnpm-workspace.yaml|packages: [] # dangerouslyAllowAllBuilds: true\n|OK|only if the project approves it
+EOF
+  [ "$n" -eq 29 ]
+  # pnpm 10 has its block from ~/.npmrc. The pnpm 12 that the project names reads neither
+  # that file nor the rc, and the other way round.
+  cd /; rm -rf "$w"; mkdir -p "$w"; cd "$w"
+  echo '{"packageManager": "pnpm@12.31.0"}' > package.json; echo 'dangerouslyAllowAllBuilds: true' > pnpm-workspace.yaml
+  pnpm_says 10.34.10 true 2880
+  run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'lifecycle scripts blocked')" == "GAP "*"sets dangerouslyAllowAllBuilds"* ]] || { echo "$output" | grep pnpm; false; }
+  echo '{"packageManager": "pnpm@10.34.10"}' > package.json
+  pnpm_says 12.31.0 false 2880
+  harden GITHUB_WORKSPACE="$w" ECOSYSTEMS=pnpm -- --emit=plain >/dev/null
+  run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'lifecycle scripts blocked')" == "GAP "*"sets dangerouslyAllowAllBuilds"* ]] || { echo "$output" | grep pnpm; false; }
+  sed -i.old 's/^ignore-scripts=.*/ignore-scripts=true/' "$PNPM_DIR/rc"
+  run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'lifecycle scripts blocked')" == "OK "* ]] || { echo "$output" | grep pnpm; false; }
+  # The .npmrc counts for a pnpm 10 that the project names, whatever starts it, and a
+  # list in the input approves nothing against a switch that approves all.
+  local allow
+  for allow in "" esbuild; do
+    cd /; rm -rf "$w"; mkdir -p "$w"; echo '{"packageManager": "pnpm@10.34.10"}' > "$w/package.json"
+    cd "$w"
+    pnpm_says 12.31.0 false 2880
+    harden GITHUB_WORKSPACE="$w" ECOSYSTEMS=pnpm PNPM_BUILT_DEPENDENCIES="$allow" -- --emit=plain >/dev/null
+    run verify_sourced --emit=plain
+    [[ "$(pnpm_row 'lifecycle scripts blocked')" != "GAP "* ]] || { echo "$allow"; echo "$output" | grep pnpm; false; }
+    echo 'dangerously-allow-all-builds=true' > "$w/.npmrc"
+    run verify_sourced --emit=plain
+    [[ "$(pnpm_row 'lifecycle scripts blocked')" == "GAP "*"sets dangerously-allow-all-builds"* ]] || { echo "$allow"; echo "$output" | grep pnpm; false; }
+  done
+  mkdir -p "$w/sub"
+  harden GITHUB_WORKSPACE="$TEST_TMP" ECOSYSTEMS=pnpm -- --emit=plain >/dev/null
+  # The root of a workspace decides for a folder in it, and without one pnpm looks no higher.
+  pnpm_says 10.34.10 false 2880
+  echo '{"packageManager": "pnpm@9.15.9"}' > "$w/package.json"; rm -f "$w/.npmrc"; cd "$w/sub"
+  run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'lifecycle scripts blocked')" == "OK "* ]] || { echo "$output" | grep pnpm; false; }
+  echo 'packages: [sub]' > "$w/pnpm-workspace.yaml"
+  run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'lifecycle scripts blocked')" == "GAP "*"names pnpm 9.15.9"* ]] || { echo "$output" | grep pnpm; false; }
+  # pnpm 11 and 12 say nothing about the rc that the older one reads.
+  pnpm_says 12.31.0 false 2880
+  run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'lifecycle scripts blocked')" == "OK "* ]] || { echo "$output" | grep pnpm; false; }
+  # Its scripts are blocked. It has no waiting period, before 10.16 no pnpm has.
+  [[ "$(pnpm_row 'age gate')" == "GAP "*"names pnpm 9.15.9"*"no waiting period"* ]] || { echo "$output" | grep pnpm; false; }
+  sed -i.old 's/^ignore-scripts=.*/ignore-scripts=false/' "$PNPM_DIR/rc"
+  run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'lifecycle scripts blocked')" == "GAP "*"names pnpm 9.15.9"* ]] || { echo "$output" | grep pnpm; false; }
+  echo '{"packageManager": "pnpm@10.20.0"}' > "$w/package.json"
+  run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'age gate')" == "OK "* ]] || { echo "$output" | grep pnpm; false; }
+}
+
+@test "pnpm: a pnpm of 10.16 to 10.25 with a build allowlist still hears of an older one that the project names" {
+  # MEASURED: pnpm 10.20.0 starts 9.15.9 there, which has no age gate.
+  local w="$BATS_TEST_TMPDIR/checkout" text want
+  pnpm_says 10.20.0 false 2880; mkdir -p "$w"; cd "$w"
+  while IFS='|' read -r text want; do
+    printf '%b' "$text" > package.yaml
+    harden GITHUB_WORKSPACE="$w" ECOSYSTEMS=pnpm PNPM_BUILT_DEPENDENCIES=esbuild -- --emit=plain >/dev/null
+    run verify_sourced --emit=plain
+    [[ "$(pnpm_row 'age gate')" == "$want "*package.yaml* ]] || { echo "$text: expected $want"; echo "$output" | grep pnpm; return 1; }
+  done <<'EOF'
+scripts:\n  t: "jest \\"a b\\""\npackageManager: pnpm@9.15.9\n|GAP
+packageManager: \x26x pnpm@9.15.9\n|WEAK
+EOF
+}
+
+# npm_12 <version> <dangerously-allow-all-scripts>: an npm that knows the settings, with
+# no script block.
+npm_12() {
+  stub_bin npm 'case "$*" in --version) echo "'"$1"'" ;; "config get ignore-scripts"*) echo false ;;
+    "config get dangerously-allow-all-scripts"*) echo "'"$2"'" ;; "config get min-release-age"*) echo 2 ;; *) echo undefined ;; esac'
+}
+
+@test "npm: without the block, npm 12 is OK, an older one a GAP, and so is one told to run all" {
+  local c want
+  for c in 12.2.3:false:OK 11.19.1:false:GAP 12.2.3:true:GAP; do
+    want=${c##*:}; c=${c%:*}
+    npm_12 "${c%:*}" "${c#*:}"
+    harden ECOSYSTEMS=npm -- --emit=plain >/dev/null
+    run verify_sourced --emit=plain
+    grep -qE "^$want +PARSED +npm lifecycle scripts blocked" <<<"$output" || { echo "$c: expected $want"; grep 'npm life' <<<"$output"; return 1; }
+  done
+}
+
+@test "npm: a lower-case npm_config_ variable does not pass for a setting that npm knows" {
+  # npm prints whatever it is given, also for a key it does not know.
+  stub_bin npm 'case "$*" in --version) echo 10.9.8 ;; "config get ignore-scripts"*) echo true ;;
+    "config get min-release-age"*) echo "${npm_config_min_release_age:-undefined}" ;; *) echo undefined ;; esac'
+  harden ECOSYSTEMS=npm -- --emit=plain >/dev/null
+  run verify npm_config_min_release_age=2 -- --emit=plain
+  grep -qE '^GAP +[A-Z]+ +npm (install )?age gate|^GAP .*min-release-age' <<<"$output" || { grep npm <<<"$output"; false; }
+}
+
+@test "bun: with bun's own list, the row installs a package that is listed and one that is not" {
+  # When this bun runs a dependency's script, and whether it runs the project's own.
+  local c want
+  for c in listed-own:OK always-own:GAP never-own:WEAK never-none:OK; do
+    want=${c#*:}; c=${c%:*}
+    stub_bin bun 'case "$1" in
+  --version|-v) echo 1.4.5 ;;
+  --help) echo "Usage: bun <command> [...flags]" ;;
+  install)
+    if [ ! -f dep.tgz ]; then [ '"${c#*-}"' = none ] || : > preinstall-ran; exit 0; fi
+    case '"${c%-*}"' in always) : > ../dep-ran ;; listed) ! grep -q trustedDependencies package.json || : > ../dep-ran ;; esac ;;
+esac'
+    harden ECOSYSTEMS=bun -- --emit=plain >/dev/null
+    run verify_sourced --emit=plain
+    grep -qE "^$want +FUNCTIONAL +bun install scripts blocked" <<<"$output" || { echo "$c: expected $want"; grep 'bun install scripts' <<<"$output"; return 1; }
+  done
+}
+
+@test "uv: python_source_packages makes the source row WEAK and names the packages" {
+  command -v uv >/dev/null || skip "uv not installed"
+  harden ECOSYSTEMS=uv PYTHON_SOURCE_PACKAGES=psycopg2 -- --emit=plain >/dev/null
+  run verify_sourced --emit=plain
+  grep -qE '^WEAK +PARSED +uv sdist builds blocked .*lets it build psycopg2' <<<"$output" || { grep 'uv ' <<<"$output"; false; }
+  harden ECOSYSTEMS=uv -- --emit=plain >/dev/null
+  run verify_sourced --emit=plain
+  grep -qE '^OK +PARSED +uv sdist builds blocked' <<<"$output" || { grep 'uv ' <<<"$output"; false; }
+}
+
+@test "a record that another job left does not excuse what this job allows" {
+  pnpm_says 10.25.0 false 2880
+  harden ECOSYSTEMS=pnpm PNPM_BUILT_DEPENDENCIES=esbuild -- --emit=plain >/dev/null
+  local out; out=$(ls "$(dirname "$ENV_FILE")"/*.outputs)
+  sed -i.bak 's/^job_id=.*/job_id=gitlab:1/' "$out"
+  run env -i PATH="$TEST_BIN:$PATH" HOME="$TEST_HOME" TMPDIR="$TEST_TMP" GITLAB_CI=true CI_JOB_ID=2 \
+    HARDENING_ENV_FILE="$ENV_FILE" bash "$VERIFY_SH" --emit=plain
+  [[ "$output" == *"was written by job"* ]] || { echo "$output" | head -20; false; }
+  [[ "$(pnpm_row 'lifecycle scripts blocked')" != *"pnpm_built_dependencies allows"* ]] || { echo "$output" | grep pnpm; false; }
 }
 
 @test "pnpm: the rows are asked from /, never from the project (its pnpmfile would run)" {
@@ -3021,4 +3226,27 @@ ${tab}add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" protoc
 "
   run verify_in "$d/sub" --emit=plain
   [[ "$(grep 'nuget source allowlist' <<<"$output")" == OK*"1 enabled source(s) in $d/sub, all official nuget.org"* ]] || { grep nuget <<<"$output"; return 1; }
+}
+
+@test "bun: a project whose scripts start bun itself lowers the row, though the wrapper is right" {
+  local text want n=0 w="$BATS_TEST_TMPDIR/checkout"
+  stub_bin bun 'case "${1:-}" in --version|-v) echo "1.5.0";; --help) echo "Usage: bun <command> [...flags]"; echo "  --no-install";; *) echo STUB;; esac'
+  harden ECOSYSTEMS=bun -- --emit=plain >/dev/null
+  mkdir -p "$w/sub"; cd "$w/sub"
+  while IFS='|' read -r text want; do
+    n=$((n + 1)); printf '%b' "$text" > "$w/bunfig.toml"
+    run verify_sourced --emit=plain
+    grep -qE "^$want .*bun runtime auto-install blocked" <<<"$output" || { echo "$text: expected $want"; grep 'bun ' <<<"$output"; return 1; }
+  done <<'EOF'
+|OK
+[install]\nauto = "force"\n|OK
+[run]\nbun = false\n|OK
+[run]\n# bun = true\n|OK
+[run]\nbun = true\n[install]\nauto = "disable"\n|OK
+[run]\nbun = true\n|WEAK
+run = { bun = true }\n|WEAK
+[run]\n  bun=true # x\n[install]\nauto = 'force'\n|GAP
+[install]\nauto = true\n[run]\nbun = true\n|GAP
+EOF
+  [ "$n" -eq 9 ]
 }

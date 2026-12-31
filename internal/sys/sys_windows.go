@@ -60,7 +60,13 @@ type Stat_t struct {
 	Dev   uint64
 	Ino   uint64
 	Size  int64
+	Mtim  Timespec
 }
+
+// Timespec stays zero: only the wrappers ask for a time, and Windows has none.
+type Timespec struct{}
+
+func (Timespec) Nano() int64 { return 0 }
 
 const (
 	O_RDONLY    = 0
@@ -694,7 +700,7 @@ func permissions(mask uint32, dir bool) uint32 {
 // change what is in there, or only the files, as where an administrator made the
 // folder for it.
 func Given(fd int) bool {
-	sd, err := windows.GetSecurityInfo(windows.Handle(fd), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	sd, err := securityOf(windows.Handle(fd), windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return true
 	}
@@ -711,7 +717,7 @@ func Given(fd int) bool {
 func here(flags uint8) bool { return flags&windows.INHERIT_ONLY_ACE == 0 }
 
 func rights(h windows.Handle, dir bool) (uid, perm uint32, err error) {
-	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	sd, err := securityOf(h, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_INVALID_FUNCTION) || errors.Is(err, windows.ERROR_NOT_SUPPORTED) {
 			return NoOwners, permissions(windows.GENERIC_ALL, dir), nil
@@ -766,7 +772,7 @@ func newEntry(dirfd int, mode uint32, dir bool) (*windows.SECURITY_DESCRIPTOR, e
 	if err != nil {
 		return nil, asUnix(err)
 	}
-	sd, err := windows.GetSecurityInfo(windows.Handle(dirfd), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	sd, err := securityOf(windows.Handle(dirfd), windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return nil, asUnix(err)
 	}
@@ -782,7 +788,7 @@ func newEntry(dirfd int, mode uint32, dir bool) (*windows.SECURITY_DESCRIPTOR, e
 	if beyond(permissions(mask, dir), mode) {
 		text += alone(own, dir)
 	}
-	out, err := windows.SecurityDescriptorFromString(text)
+	out, err := fromText(text)
 	return out, asUnix(err)
 }
 
@@ -834,7 +840,7 @@ func makeAlone(fd int, dir bool) error {
 	if err != nil {
 		return asUnix(err)
 	}
-	sd, err := windows.SecurityDescriptorFromString(alone(own, dir))
+	sd, err := fromText(alone(own, dir))
 	if err != nil {
 		return asUnix(err)
 	}
@@ -900,7 +906,7 @@ func KeepRights(dirfd int, name string, fd int, mode uint32) error {
 	if err := keepAttributes(old, fd); err != nil {
 		return err
 	}
-	sd, err := windows.GetSecurityInfo(windows.Handle(old), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	sd, err := securityOf(windows.Handle(old), windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return asUnix(err)
 	}
@@ -930,7 +936,7 @@ func KeepRights(dirfd int, name string, fd int, mode uint32) error {
 		perm = permissions(mask, false)
 	}
 	if !protected {
-		from, err := windows.GetSecurityInfo(windows.Handle(dirfd), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+		from, err := securityOf(windows.Handle(dirfd), windows.DACL_SECURITY_INFORMATION)
 		if err != nil {
 			return asUnix(err)
 		}
@@ -950,12 +956,12 @@ func KeepRights(dirfd int, name string, fd int, mode uint32) error {
 	if !own {
 		// Only the entries of the folder. The new file has them, or gets them back
 		// if it was made for the account alone.
-		if now, err := windows.GetSecurityInfo(windows.Handle(fd), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION); err != nil {
+		if now, err := securityOf(windows.Handle(fd), windows.DACL_SECURITY_INFORMATION); err != nil {
 			return asUnix(err)
 		} else if control, _, err := now.Control(); err != nil || control&windows.SE_DACL_PROTECTED == 0 {
 			return asUnix(err)
 		}
-		none, err := windows.SecurityDescriptorFromString("D:")
+		none, err := fromText("D:")
 		if err != nil {
 			return asUnix(err)
 		}

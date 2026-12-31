@@ -724,6 +724,13 @@ func profileEnv(w *writer, s Settings, d derived, f Facts) {
 export NPM_CONFIG_ALLOW_GIT=none
 `)
 	}
+	if d.npmIgnoreExtension {
+		w.text(`# npm 12 runs the .npm-extension.cjs of a project at each install. The variable
+# outranks an ignore-extension=false in the .npmrc of the same project (MEASURED,
+# 12.2.3). For one command of your own: --ignore-extension=false
+export NPM_CONFIG_IGNORE_EXTENSION=true
+`)
+	}
 	w.text(`# pnpm 11+ reads pnpm_config_* from the environment, and it outranks a
 # project's pnpm-workspace.yaml (MEASURED on 11.0.0, 11.0.9, 11.28.13 and
 # 12.21.0: a workspace minimumReleaseAge: 0 resolved the version the gate

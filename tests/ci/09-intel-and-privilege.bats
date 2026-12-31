@@ -367,7 +367,8 @@ EOF
   [ "$status" -eq 0 ]
   grep -q "supply-chain-harden" "${TEST_BIN}/npm"    # FIXTURE CONTROL: the run got as far as wrapping
   cmp "$ro/npx" "${BATS_TEST_TMPDIR}/npx.before"
-  [[ "$output" == *"npx: cannot deploy the PATH wrapper"* ]]
+  [[ "$output" == *"cannot deploy the PATH wrapper at $ro/npx"* ]]
+  [[ "$output" == *"degraded: "*npm* ]]              # npm is, not a tool nobody asked for
   [[ "$output" == *"done (emit=plain)"* ]]
 }
 

@@ -76,6 +76,7 @@ var envProtective = []string{
 	"NPM_CONFIG_SAVE_EXACT",                   // the range npm install writes (decision 47)
 	"NPM_CONFIG_MIN_RELEASE_AGE",              // npm's age gate
 	"NPM_CONFIG_ALLOW_GIT",                    // git dependencies
+	"NPM_CONFIG_IGNORE_EXTENSION",             // npm 12's extension file
 	"pnpm_config_minimum_release_age",         // pnpm's age gate
 	"pnpm_config_minimum_release_age_exclude", // what pnpm's age gate exempts
 	"pnpm_config_minimum_release_age_strict",  // whether it refuses or falls back (decision 50)
@@ -143,9 +144,9 @@ func envPreference(name string) bool { return envPreferences[name] }
 //     so a list holding every event of the layer's, each word as written,
 //     skips at least as much.
 //
-// Not ordered: NPM_CONFIG_ALLOW_GIT and COMPOSER_POLICY_COOLDOWN_BLOCK and
+// Not ordered: NPM_CONFIG_ALLOW_GIT, NPM_CONFIG_IGNORE_EXTENSION, COMPOSER_POLICY_COOLDOWN_BLOCK and
 // DOTNET_NUGET_SIGNATURE_VERIFICATION and GOTOOLCHAIN (the layer's is
-// already the strictest word: none, 1, true, local); GOSUMDB and GOPROXY
+// already the strictest word: none, true, 1, true, local); GOSUMDB and GOPROXY
 // (a database or proxy is not stricter than another; GOPROXY=off fetches
 // nothing, but is not compared); GONOSUMDB, GOPRIVATE, GONOPROXY,
 // GOINSECURE and pnpm_config_minimum_release_age_exclude (pattern lists
