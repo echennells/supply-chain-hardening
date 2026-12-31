@@ -23,8 +23,9 @@ LISTS = os.path.join(HERE, "host-settings")
 TABLE = os.path.join(LISTS, "differences.tsv")
 DOC = os.path.join(HERE, "..", "..", "docs", "v3", "action-and-host.md")
 DATE = re.compile(r"\d{4}-\d\d-\d\dT[\d:]+Z")
-# Written by the Action for itself, in a form of their own, or by .NET for itself.
-NOT_COMPARED = (".cache/", ".m2/", ".gradle/", ".nuget/", ".dotnet/")
+# Written by the Action for itself, in a form of their own, or by .NET and Go for
+# themselves (every start of a real go counts itself under telemetry/).
+NOT_COMPARED = (".cache/", ".m2/", ".gradle/", ".nuget/", ".dotnet/", ".config/go/telemetry/")
 WHOLE = "(whole file)"
 
 

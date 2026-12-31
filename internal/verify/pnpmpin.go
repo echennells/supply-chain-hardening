@@ -6,7 +6,6 @@ import (
 	filepath "path"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
@@ -165,11 +164,7 @@ func (c *runCtx) pnpmAsked(host policy.Version) (text, file string, err error) {
 			}
 		}
 		for _, e := range all {
-			version, _ := e["version"].(string)
-			if n, ok := e["version"].(float64); ok {
-				version = strconv.FormatFloat(n, 'f', -1, 64)
-			}
-			if (e["name"] == "pnpm" || e["name"] == "?") && version != "" {
+			if version, _ := e["version"].(string); (e["name"] == "pnpm" || e["name"] == "?") && version != "" {
 				if fail, _ := e["onFail"].(string); fail == "warn" || fail == "ignore" {
 					return "", "", nil
 				}

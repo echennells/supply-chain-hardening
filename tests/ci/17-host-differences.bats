@@ -40,6 +40,7 @@ current_tools() {
   sed -i '/^min-release-age=/d' "$TEST_HOME/.npmrc"
   echo 'export NPM_CONFIG_STRICT_SSL=false' >> "$ENV_FILE"
   mkdir -p "$TEST_HOME/.dotnet"; echo 70f63431 > "$TEST_HOME/.dotnet/11.0.100_MachineId.dotnetUserLevelCache" # .NET 11
+  mkdir -p "$TEST_HOME/.config/go/telemetry/local"; echo 1 > "$TEST_HOME/.config/go/telemetry/local/weekends" # a real Go
   run python3 "$BATS_TEST_DIRNAME/host-differences.py" "$TEST_HOME" "$ENV_FILE"
   echo "$output"
   [ "$status" -eq 1 ]

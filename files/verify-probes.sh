@@ -1048,10 +1048,11 @@ def manifest(name):  # a package.json, .json5 or .yaml. ValueError: not read exa
             d = json.loads(t, parse_int=float)
         else:
             d = yaml(t) if name.endswith(".yaml") else tokens(t, JSON5)
-    except (ValueError, RecursionError):
+    except (ValueError, RecursionError) as e:
         # pnpm takes no version from a package.json that is no JSON (MEASURED, 10.34.10 and
-        # 12.31.0). The others may hold the name, also spelled with an escape.
-        if not name.endswith(".json") and (re.search("packageManager|neverBuilt", t) or re.search(
+        # 12.31.0). The others may hold the name, also spelled with an escape, and so may one
+        # that is nested deeper than an older Python follows.
+        if (isinstance(e, RecursionError) or not name.endswith(".json")) and (re.search("packageManager|neverBuilt", t) or re.search(
                 r"[^\W\d_bfnrtv]|[\r\n\u2028\u2029]", "".join(re.findall(r"\\(.)", t, re.S)))):
             raise ValueError
         d = {}

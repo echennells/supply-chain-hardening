@@ -82,8 +82,8 @@ T = [
     ("package.json","{\"x\": " + "1"*6000 + ", \"packageManager\": \"pnpm@9.15.9\"}",("9.15.9",None)),
     ("package.json","{\"packageManager\": \"pnpm@9.15.9\", \"devEngines\": {\"packageManager\": {}}}",("9.15.9",None)),
     ("package.json","{\"packageManager\": \"pnpm@9.15.9\", ",(None,None)),
+    ("package.json","{\"x\": " + "[" * 200000 + "]" * 200000 + ", \"packageManager\": \"pnpm@9.15.9\"}","E"),
     ("package.json","{ {{#if ts}} \"test\": \"echo \\\"Error: no test specified\\\" && exit 1\"}",(None,None)),
-    ("package.json","{\"devEngines\": {\"packageManager\": {\"name\": \"pnpm\", \"version\": 9}}}",(None,"9.0.0")),
     ("package.yaml","scripts:\n  t: \"jest \\\"a b\\\" \\\\d \\u0041\"\npackageManager: pnpm@9.15.9\n",("9.15.9",None)),
     ("package.yaml","scripts:\n  t: 'it''s'\n  u: {a: \"b \\\"c\\\"\"}\npackageManager: pnpm@9.15.9\n",("9.15.9",None)),
     ("package.yaml","scripts:\n  t: \"jest \\\"a\n    b\\\" \\n\"\n",(None,None)),
@@ -92,7 +92,6 @@ T = [
     ("package.json5","{t: 'a\\\n b'}","E"),
     ("package.json5","{t: 0x1, u: '\\n\\\\\"'}",(None,None)),
     ("package.json5","{t: 0x1, 'p\\ackageManager': 'pnpm@9.15.9'}","E"),
-    ("package.json5","{devEngines: {packageManager: {name: 'pnpm', version: 9}}}",(None,"9.0.0")),
 ]
 bad = 0
 d = tempfile.mkdtemp()
