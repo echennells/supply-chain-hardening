@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"path"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -61,7 +60,7 @@ func blank(r rune) int {
 
 // Gaps of a full tab stop or more add up along the line, so that a mark in
 // between does not hide the rest. Shorter ones count only when nothing but
-// empty block comments joins them. A comment never ends the check: its marker
+// empty block comments joins them, and the inside of such a comment counts too. A comment never ends the check: its marker
 // can stand inside a string.
 func wideGap(line []byte, comments bool) bool {
 	const wide, stop = 160, 8
@@ -80,8 +79,9 @@ func wideGap(line []byte, comments bool) bool {
 		if sum >= wide {
 			return !comments || !plainComment.Match(line)
 		}
-		if skip := emptyComment(line); skip > 0 {
+		if skip, columns := emptyComment(line); skip > 0 {
 			n = skip
+			run += columns
 		} else {
 			total, run = sum, 0
 		}
@@ -90,15 +90,25 @@ func wideGap(line []byte, comments bool) bool {
 	return false
 }
 
-func emptyComment(line []byte) int {
+// emptyComment measures a block comment that shows nothing: its bytes and the
+// columns between its marks.
+func emptyComment(line []byte) (n, columns int) {
 	if !bytes.HasPrefix(line, []byte("/*")) {
-		return 0
+		return 0, 0
 	}
-	rest := bytes.TrimLeftFunc(line[2:], func(r rune) bool { return blank(r) > 0 })
-	if !bytes.HasPrefix(rest, []byte("*/")) {
-		return 0
+	for n = 2; n < len(line); {
+		if bytes.HasPrefix(line[n:], []byte("*/")) {
+			return n + 2, columns
+		}
+		r, size := utf8.DecodeRune(line[n:])
+		w := blank(r)
+		if w == 0 {
+			break
+		}
+		columns += w
+		n += size
 	}
-	return len(line) - len(rest) + 2
+	return 0, 0
 }
 
 func candidate(name string) bool {
@@ -265,19 +275,25 @@ type taskCommand struct {
 	// Version 0.1.0 adds the arguments of a platform to the general ones.
 	// Later versions replace them.
 	adds bool
+	// An empty command stands where another one could be inherited.
+	cleared bool
 }
 
 func taskParts(obj fields, defaults taskCommand) (taskCommand, bool) {
 	c := defaults
 	if raw, ok := obj["command"]; ok {
-		c.command, ok = commandPart(raw)
+		command, ok := commandPart(raw)
 		if !ok {
 			return c, false
+		}
+		c.cleared = command == ""
+		if !c.cleared {
+			c.command = command
 		}
 	}
 	if raw, ok := obj["args"]; ok {
 		var args []json.RawMessage
-		if json.Unmarshal(raw, &args) != nil {
+		if absent(raw) || json.Unmarshal(raw, &args) != nil {
 			return c, false
 		}
 		c.args = make([]string, 0, len(args))
@@ -295,36 +311,71 @@ func taskParts(obj fields, defaults taskCommand) (taskCommand, bool) {
 	return c, true
 }
 
+func (c taskCommand) line() string {
+	return strings.TrimSpace(c.command + " " + strings.Join(c.args, " "))
+}
+
+// lines returns every command line that VS Code could build from a task. The
+// version, suppressTaskName and empty values decide which one it runs.
+func (c taskCommand) lines(shared string, names ...string) []string {
+	out := []string{c.line()}
+	args := strings.Join(c.args, " ")
+	if c.cleared {
+		out = append(out, args)
+	}
+	if c.command != "" || shared == "" {
+		return out
+	}
+	out = append(out, shared+" "+args)
+	for _, name := range names {
+		if name != "" {
+			out = append(out, shared+" "+name+" "+args)
+		}
+	}
+	return out
+}
+
 const unclearTasks = "Cannot unambiguously read the VS Code task definitions."
 
-// Other keys below "tasks." belong to extensions.
-var dottedTasks = regexp.MustCompile(`^tasks\.(?:tasks|windows|linux|osx|command|args)(?:\.|$)`)
+// The keys that VS Code reads below "tasks". Others belong to extensions.
+const taskKeys = `(?:_?runner|args|command|declares|echoCommand|group|inputs|isBackground|isShellCommand|isWatching|linux|options|osx|` +
+	`presentation|problemMatcher|promptOnClose|showOutput|suppressTaskName|taskSelector|tasks|terminal|type|version|windows|__proto__)`
 
-// VS Code also takes tasks from its settings and from a workspace file, where
-// a dotted key stands for a nested one.
+var (
+	dottedTasks = regexp.MustCompile(`^tasks\.` + taskKeys + `(?:\.|$)`)
+	// Escapes can spell any key.
+	namesTasks = regexp.MustCompile(`"tasks(?:"|\.` + taskKeys + `[."])|\\u`)
+)
+
+// VS Code also takes tasks from its settings and from a workspace file.
 func (s *scanner) editorSettings(name string, data []byte) {
-	doc, ok := object(jsonc(data))
+	text := jsonc(data)
+	settings, ok := object(text)
+	certain := true
+	if ok && workspaceFile(name) {
+		if raw := settings["tasks"]; populated(raw) {
+			tasks, valid := object(raw)
+			certain = valid && s.tasks(name, tasks)
+		}
+		data = settings["settings"]
+		settings, ok = settings.child("settings")
+	}
 	if !ok {
 		// VS Code keeps what it can read of a damaged file.
-		if bytes.Contains(data, []byte("tasks")) || bytes.Contains(data, []byte(`\u`)) {
-			s.unread(name, unclearTasks)
+		certain = certain && !namesTasks.Match(data)
+	}
+	// It merges task settings with tasks.json, so one file does not show what
+	// runs. Report what is here and never call it complete.
+	if raw := settings["tasks"]; populated(raw) {
+		if tasks, valid := object(raw); valid {
+			s.tasks(name, tasks)
 		}
-		return
+		certain = false
 	}
-	parts := []fields{doc}
-	if workspaceFile(name) {
-		var settings fields
-		settings, ok = doc.child("settings")
-		parts = append(parts, settings)
+	for key := range settings {
+		certain = certain && !dottedTasks.MatchString(key)
 	}
-	for _, part := range parts {
-		tasks, valid := part.child("tasks")
-		ok = ok && valid && (tasks == nil || s.tasks(name, tasks))
-		for key := range part {
-			ok = ok && !dottedTasks.MatchString(key)
-		}
-	}
-	if !ok {
+	if !certain {
 		s.unread(name, unclearTasks)
 	}
 }
@@ -336,11 +387,14 @@ type taskScope struct {
 	shell  bool
 }
 
-func (s *scanner) platformTasks(doc fields) (map[string]taskScope, []json.RawMessage, bool) {
-	var tasks []json.RawMessage
+var taskPlatforms = []string{"", "windows", "linux", "osx"}
+
+// platformTasks returns the shared values and all tasks. It also tells whether
+// a selector changes the names in a way that is not followed here.
+func (s *scanner) platformTasks(doc fields) (scopes map[string]taskScope, tasks []json.RawMessage, selector, ok bool) {
 	var version string
 	_ = json.Unmarshal(doc["version"], &version)
-	scopes := map[string]taskScope{"": {taskCommand: taskCommand{adds: version == "0.1.0"}}}
+	scopes = map[string]taskScope{"": {taskCommand: taskCommand{adds: version == "0.1.0"}}}
 	for _, platform := range taskPlatforms {
 		section, ok := doc, true
 		if platform != "" {
@@ -351,10 +405,10 @@ func (s *scanner) platformTasks(doc fields) (map[string]taskScope, []json.RawMes
 		command, cok := taskParts(section, scope.taskCommand)
 		shell, sok := s.ownShell(section)
 		presentation, pok := section.child("presentation")
-		if !ok || !cok || !sok || !pok || !section.get("tasks", &list) || !presentation.get("reveal", &scope.reveal) ||
-			!absent(section["taskSelector"]) {
-			return nil, nil, false
+		if !ok || !cok || !sok || !pok || !section.get("tasks", &list) || !presentation.get("reveal", &scope.reveal) {
+			return nil, nil, false, false
 		}
+		selector = selector || !absent(section["taskSelector"])
 		scope.taskCommand, scope.shell = command, scope.shell || shell
 		scopes[platform] = scope
 		tasks = append(tasks, list...)
@@ -363,10 +417,8 @@ func (s *scanner) platformTasks(doc fields) (map[string]taskScope, []json.RawMes
 			tasks = append(tasks, json.RawMessage("{}"))
 		}
 	}
-	return scopes, tasks, true
+	return scopes, tasks, selector, true
 }
-
-var taskPlatforms = []string{"", "windows", "linux", "osx"}
 
 func (s *scanner) ownShell(section fields) (bool, bool) {
 	if !s.Extended {
@@ -377,28 +429,37 @@ func (s *scanner) ownShell(section fields) (bool, bool) {
 	return populated(shell["executable"]), ok && sok
 }
 
+// Every task repeats a shared command. Bound the text built from one file.
+const maxTaskText = 4 << 20
+
 // tasks reads one set of definitions. It returns false when VS Code could read
 // them in another way than this does.
 func (s *scanner) tasks(name string, doc fields) bool {
-	for key := range doc {
-		if strings.Contains(key, ".") {
-			return false
-		}
-	}
-	scopes, tasks, ok := s.platformTasks(doc)
+	scopes, tasks, selector, ok := s.platformTasks(doc)
 	if !ok {
 		return false
 	}
+	certain := !selector
+	for key := range doc {
+		certain = certain && !strings.Contains(key, ".")
+	}
+	shared := make(map[string]string)
+	for platform, scope := range scopes {
+		if scope.command != "" {
+			shared[platform] = scope.line()
+		}
+	}
+	text := 0
 	var auto, hidden, asset, pipe, shell, near bool
 	for _, raw := range tasks {
 		t, ok := object(raw)
 		run, rok := t.child("runOptions")
 		presentation, pok := t.child("presentation")
-		var runOn, reveal, label string
+		var runOn, reveal, label, taskName string
 		var hide bool
 		base, bok := taskParts(t, taskCommand{adds: scopes[""].adds})
 		if !ok || !rok || !pok || !bok || !run.get("runOn", &runOn) || !presentation.get("reveal", &reveal) || !t.get("hide", &hide) ||
-			!t.get("taskName", &label) || !t.get("label", &label) {
+			!t.get("taskName", &taskName) || !t.get("label", &label) {
 			return false
 		}
 		// VS Code ignores case and has more than one automatic trigger.
@@ -420,21 +481,22 @@ func (s *scanner) tasks(name string, doc fields) bool {
 			if !ok {
 				return false
 			}
-			// A task without a command takes the shared one, and its name
-			// becomes an argument.
-			if c.command == "" && scope.command != "" {
-				c = taskCommand{command: scope.command, args: slices.Concat(scope.args, []string{label}, c.args)}
-			}
+			shell = shell || own || scope.shell
 			if starts {
 				quiet := strings.EqualFold(reveal, "never") || reveal == "" && strings.EqualFold(scope.reveal, "never")
 				hidden = hidden || hide || quiet
 			}
-			line := strings.TrimSpace(c.command + " " + strings.Join(c.args, " "))
-			asset = asset || assetCommand.MatchString(line)
-			if s.Extended {
-				pipe = pipe || pipeInterpreter.MatchString(line)
-				near = near || nearbyCalls([]byte(line)) != 0
-				shell = shell || own || scope.shell
+			for _, line := range c.lines(shared[platform], label, taskName) {
+				text += len(line)
+				asset = asset || assetCommand.MatchString(line)
+				if s.Extended {
+					pipe = pipe || pipeInterpreter.MatchString(line)
+					near = near || nearbyCalls([]byte(line)) != 0
+				}
+			}
+			if text > maxTaskText {
+				s.unread(name, "The task commands are too long to check.")
+				return true
 			}
 		}
 	}
@@ -454,5 +516,5 @@ func (s *scanner) tasks(name string, doc fields) bool {
 	} else if auto {
 		s.add(Review, "folder-open", name, 0, "A task starts on folder open. Review it before trusting this workspace.")
 	}
-	return true
+	return certain
 }

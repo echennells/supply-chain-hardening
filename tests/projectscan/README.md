@@ -20,7 +20,7 @@ python3 -I -B tests/projectscan/extended.py ./sch
 python3 -I -B tests/projectscan/npm.py ./sch /path/to/installed/node-and-npm/bin
 ```
 
-The extended fixture compares 39 inert patterns with paired controls in four
+The extended fixture compares 38 inert patterns with paired controls in four
 directory layouts. It also checks two baseline views and six invalid inputs.
 The npm fixture runs a harmless generated script with an empty local entry
 point. It confirms that the real npm starts what the scan reports, and that

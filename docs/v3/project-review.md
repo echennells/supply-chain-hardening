@@ -252,15 +252,19 @@ Vitest and Jest configs with JS or TS extensions including CJS, ESM and TS
 variants, along with several tool-specific rc files. The padding threshold
 is 160 columns, estimating tabs at four. It includes Unicode spaces and
 characters that have no width. Gaps of eight columns or more add up along a
-line. After such a gap, a build config can end in a comment of plain words.
-Any other text there is a finding.
+line, and so do gaps that only empty block comments interrupt. After such a gap,
+a build config can end in a comment of plain words. Any other text there is a
+finding.
 
 VS Code tasks are read from `.vscode/tasks.json`, from `tasks` in
 `.vscode/settings.json` and from `*.code-workspace` files, including comments
-and trailing commas. The scan combines a shared command, its arguments and the
-sections for each platform as VS Code does. It reports a file as `unread` when
-it uses `taskSelector` or dotted keys for tasks, or when a line comment contains
-a Unicode line separator.
+and trailing commas. A shared command, a task name or a section for one platform
+can change what a task runs. The scan checks each command line that they can
+form, so it can report one that VS Code would not use. VS Code merges task
+settings with `tasks.json`, and the scan reads each file by itself. It therefore
+reports `unread` for every settings file that defines tasks. It does the same for
+`taskSelector`, for dotted task keys, for a line comment with a Unicode line
+separator and for more than 4 MiB of combined command text.
 
 pnpm 10, pnpm 11 and Yarn 1 also run a script that `package.json` gives as a
 list, joined with commas. The scan reads such a list in the same way.

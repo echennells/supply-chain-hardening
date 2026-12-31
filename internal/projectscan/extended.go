@@ -114,7 +114,7 @@ func (s *scanner) extraRules(name string, data []byte) {
 	case "go.mod", "pyproject.toml", ".gitignore", "tasks.json":
 		return
 	}
-	if requirements(b) {
+	if requirements(b) || workspaceFile(name) {
 		return
 	}
 	number := 0
@@ -130,7 +130,7 @@ func (s *scanner) extraRules(name string, data []byte) {
 		}
 	}
 	// Co-occurrence is intentionally lower confidence. It does not establish
-	// data flow and is excluded from ordinary verification and exec.
+	// data flow and is excluded from ordinary verification.
 	if near := nearbyCalls(data); near > 0 {
 		s.add(Review, "network-and-process", name, near, "A selected build or startup file contains nearby network and process indicators. Review their relationship.")
 	}

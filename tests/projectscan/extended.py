@@ -40,10 +40,8 @@ add('.vscode/tasks.json', 'hidden-startup',
 add('.vscode/tasks.json', 'tool-override',
     '{"options":{"shell":{"executable":"demo"}},"tasks":[{"command":"echo"}]}',
     '{"options":{"cwd":"demo"},"tasks":[{"command":"echo"}]}')
-add('.vscode/settings.json', 'download-pipeline',
-    json.dumps({'tasks': {'tasks': [{'command': pipeline}]}}), '{"tasks":{"tasks":[{"command":"echo"}]}}')
-add('demo.code-workspace', 'folder-open',
-    '{"settings":{"tasks":{"tasks":[{"runOptions":{"runOn":"folderOpen"}}]}}}', '{"settings":{"editor.tabSize":2}}')
+add('demo.code-workspace', 'download-pipeline',
+    json.dumps({'tasks': {'tasks': [{'command': pipeline}]}}), json.dumps({'settings': {'demo': pipeline}}))
 add('.vscode/helper.sh', 'editor-delegate', 'node .vscode/demo', 'echo demo')
 add('icon.woff2', 'script-font', 'const label = 1', b'wOF2abcdef')
 add('.gitignore', 'ignore-markers', 'config.bat\nbranch_structure.json', 'config.bat')

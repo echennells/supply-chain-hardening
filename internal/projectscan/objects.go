@@ -23,7 +23,8 @@ func object(data []byte) (fields, bool) {
 	for dec.More() {
 		token, err := dec.Token()
 		key, ok := token.(string)
-		if err != nil || !ok || out[key] != nil {
+		// JavaScript readers can take this one for inherited properties.
+		if err != nil || !ok || out[key] != nil || key == "__proto__" {
 			return nil, false
 		}
 		var raw json.RawMessage

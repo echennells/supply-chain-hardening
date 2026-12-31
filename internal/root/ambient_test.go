@@ -213,8 +213,8 @@ var (
 // object, <prefix>.<Type>.<Name> for a field or method (<prefix>.(*T).<Name>
 // for a pointer method), <prefix>.<Type>.* for every data field of a struct.
 var ambientAllow = map[string]allow{
-	// Explicit project checks and launches. None are privileged commands.
-	"os.Getuid":                     {why: "reject a change of identity before scanning or launching", in: []string{"internal/projectscan.UserAllowed"}},
+	// Explicit project checks. None are privileged commands.
+	"os.Getuid":                     {why: "reject a change of identity before scanning", in: []string{"internal/projectscan.UserAllowed"}},
 	"flag.(*FlagSet).Args":          {why: "the explicit scan argument list and its help", in: []string{"cmd/sch.cmdScan"}},
 	"flag.(*FlagSet).PrintDefaults": {why: "the explicit scan argument list and its help", in: []string{"cmd/sch.cmdScan"}},
 	"os.Interrupt":                  {why: "cancel scans and clean up Git subprocesses and temporary data", in: []string{"cmd/sch.cmdScan"}},

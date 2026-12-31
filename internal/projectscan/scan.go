@@ -76,7 +76,7 @@ func (r Report) Print(w io.Writer) {
 	}
 	fmt.Fprintf(w, "Project scan examined %d file(s) and %d branch tip(s).\n", r.Files, r.Branches)
 	if r.SkippedLinks > 0 {
-		fmt.Fprintf(w, "Skipped %d link(s) or submodule(s). Review coverage before launch.\n", r.SkippedLinks)
+		fmt.Fprintf(w, "Skipped %d link(s) or submodule(s). Review coverage before running the project.\n", r.SkippedLinks)
 	}
 	if r.Remote && len(r.Tips) == 1 {
 		fmt.Fprintf(w, "Scanned remote tip %s@%s.\n", strconv.QuoteToASCII(r.Tips[0].Ref), r.Tips[0].Commit)
