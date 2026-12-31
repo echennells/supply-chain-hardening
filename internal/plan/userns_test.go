@@ -580,3 +580,60 @@ func TestUnprivilegedCallerMergeHandsBackNoGroupFromOutsideTheIDMap(t *testing.T
 		}
 	}
 }
+
+// Composer's config.json of root as the caller, in a home whose group is
+// outside the id map, with the modes a tool leaves there. One such file must
+// not stop the whole apply where its group makes no difference to who reads it.
+func TestRootComposerWithGroupOutsideTheIDMap(t *testing.T) {
+	testfs.RequireRoot(t)
+	const old = "{\"config\":{\"lock\":true}}\n"
+	files := map[string]struct {
+		mode    uint32
+		refused bool
+	}{"open": {0o644, false}, "private": {0o600, false}, "group": {0o640, true}, "others": {0o604, true}}
+	root := os.Getenv("SCH_USERNS_TREE")
+	if root == "" {
+		tr := testfs.New(t)
+		if err := os.Lchown(tr.Root, testfs.NSRoot, testfs.NSRoot); err != nil {
+			t.Fatal(err)
+		}
+		tr.Dir("/home", testfs.NSRoot, testfs.NSRoot, 0o755)
+		for name, f := range files {
+			tr.Dir("/home/"+name, testfs.NSRoot, testfs.NSOutside, 0o2770)
+			tr.File("/home/"+name+"/config.json", old, testfs.NSRoot, testfs.NSOutside, f.mode)
+		}
+		out, err := testfs.RunInUserNamespace(t, "TestRootComposerWithGroupOutsideTheIDMap", "SCH_USERNS_TREE="+tr.Root)
+		if err != nil || !strings.Contains(out, "--- PASS: TestRootComposerWithGroupOutsideTheIDMap") {
+			t.Fatalf("as root of a user namespace: %v\n%s", err, out)
+		}
+		return
+	}
+	r, err := trust.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	want := "{\"config\":{\"secure-http\":true}}\n"
+	for name, f := range files {
+		p := "/home/" + name + "/config.json"
+		ex := &Executor{Resolver: r, Policy: trust.RootCaller(), UID: 0, GID: 0, Home: "/home/" + name, AcceptForeign: true}
+		got := ex.Apply(&Plan{Schema: Schema, Steps: []Step{{Op: WriteFile, Dest: p, Content: &want, Owner: &Owner{UID: 0, GID: 0}, Mode: "0644", SelfCheck: "composer", Reason: "Composer"}}})[0]
+		var st syscall.Stat_t
+		if err := syscall.Stat(root+p, &st); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(root + p)
+		if f.refused {
+			if got.Outcome != report.Refused || !strings.Contains(got.Detail, "original mode or group") || string(data) != old {
+				t.Errorf("%s %04o: %s %q", name, f.mode, got.Outcome, got.Detail)
+			}
+			continue
+		}
+		if got.Outcome == report.Refused || string(data) != want {
+			t.Errorf("%s %04o: %s %q", name, f.mode, got.Outcome, got.Detail)
+		}
+		if st.Uid != 0 || st.Mode&0o777 != f.mode {
+			t.Errorf("%s: now uid %d mode %04o, want 0 and %04o", name, st.Uid, st.Mode&0o777, f.mode)
+		}
+	}
+}

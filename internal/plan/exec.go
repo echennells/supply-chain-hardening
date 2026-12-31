@@ -591,7 +591,11 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		return "", "", StepRecord{}, errors.New(safefs.NotRegular(ent.Kind))
 	}
 	if e.rootComposer(s) {
-		if ent.Info.Perm() == 0 || ent.Info.Perm()&^0644 != 0 || trust.GroupMayBeOutsideIDMap(ent.Info.GID) {
+		// A group from outside the id map cannot be given back. That changes
+		// who may read the file only where the group and others differ.
+		perm := ent.Info.Perm()
+		groupCounts := perm>>3&7 != perm&7
+		if perm == 0 || perm&^0644 != 0 || groupCounts && trust.GroupMayBeOutsideIDMap(ent.Info.GID) {
 			return "", "", StepRecord{}, errors.New("cannot safely restore the original mode or group")
 		}
 	}
