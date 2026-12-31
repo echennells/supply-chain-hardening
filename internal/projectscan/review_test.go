@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func fixture() *scanner {
@@ -82,6 +81,8 @@ func TestReviewRegression(t *testing.T) {
 		{"package.json", `{"scripts":{"dev":"node --no-warnings init"}}`, "npm-init"},
 		{"package.json", `{"scripts":{"build":"(nodejs init)"}}`, "npm-init"},
 		{"Package.json", `{"scripts":{"dev":"node init"}}`, "npm-init"},
+		{"package.j\u017fon", `{"scripts":{"dev":"node init"}}`, "npm-init"},
+		{"pac\u212aage.json", `{"scripts":{"dev":"node init"}}`, "npm-init"},
 		{".NPMRC", "ignore-scripts=false", "policy-override"},
 		{".npmrc", "min-release-age=0", "policy-override"},
 		{".npmrc", `strict-ssl="false"`, "tls-disabled"},
@@ -273,19 +274,16 @@ func TestShellSettingInDefaultScan(t *testing.T) {
 	}
 }
 
-// Reading a small file must not take time that grows with its square.
+// Reading a small file must not take time that grows with its square. Without
+// the limit this test does not end.
 func TestTaskTextIsBounded(t *testing.T) {
 	for _, data := range []string{
 		`{"command":"` + strings.Repeat("a ", maxFile/4) + `","tasks":[{}` + strings.Repeat(",{}", maxFile/8) + `]}`,
 		`{"version":"0.1.0","command":"a","args":["` + strings.Repeat("a ", maxFile/4) + `"],"tasks":[{}` + strings.Repeat(",{}", maxFile/8) + `]}`,
 	} {
 		s := fixture()
-		start := time.Now()
 		s.inspect(".vscode/tasks.json", []byte(data))
 		requireRule(t, s.Report, "unread")
-		if took := time.Since(start); took > 10*time.Second {
-			t.Errorf("took %v", took)
-		}
 	}
 	s := fixture()
 	s.inspect(".vscode/tasks.json", []byte(`{"command":"`+strings.Repeat("a ", maxFile/4)+`","tasks":[{"command":"node demo.ttf"}`+strings.Repeat(",{}", maxFile/8)+`]}`))

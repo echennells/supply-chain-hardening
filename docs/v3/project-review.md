@@ -267,7 +267,7 @@ reports `unread` for tasks in `.vscode/settings.json` or below `settings` in a
 workspace file. VS Code also uses what it can read of a damaged file. The scan
 reports `unread` for such a settings or workspace file, including one that has a
 key twice. It does the same for `taskSelector`, dotted task keys, a `__proto__`
-key, a line comment with a Unicode line separator and more than 4 MiB of
+key, a line comment with a Unicode line separator and more than 1 MiB of
 combined command text.
 
 pnpm 10, pnpm 11 and Yarn 1 also run a script that `package.json` gives as a

@@ -26,7 +26,8 @@ var (
 
 // Match the selection rules portably, including in Git trees. Keep exact
 // path identities for reporting and for grouping packages and branches.
-func matchBase(name string) string { return strings.ToLower(path.Base(name)) }
+// Upper case first, since a few letters such as U+017F only fold that way.
+func matchBase(name string) string { return strings.ToLower(strings.ToUpper(path.Base(name))) }
 
 func initEntry(name string) bool {
 	if matchBase(path.Dir(name)) != "init" {
@@ -433,7 +434,7 @@ func (s *scanner) ownShell(section fields) (bool, bool) {
 }
 
 // Every task repeats a shared command. Bound the text built from one file.
-const maxTaskText = 4 << 20
+const maxTaskText = 1 << 20
 
 // tasks reads one set of definitions. It returns false when VS Code could read
 // them in another way than this does.
@@ -453,6 +454,7 @@ func (s *scanner) tasks(name string, doc fields) bool {
 		}
 	}
 	text := 0
+	seen := make(map[string]bool)
 	var auto, hidden, asset, pipe, shell, near bool
 	for _, raw := range tasks {
 		if text > maxTaskText {
@@ -496,6 +498,10 @@ func (s *scanner) tasks(name string, doc fields) bool {
 				if text += len(line); text > maxTaskText {
 					break
 				}
+				if seen[line] {
+					continue
+				}
+				seen[line] = true
 				asset = asset || assetCommand.MatchString(line)
 				if s.Extended {
 					pipe = pipe || pipeInterpreter.MatchString(line)
