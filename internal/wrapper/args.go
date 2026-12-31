@@ -55,14 +55,12 @@ func (p Policy) arguments(name string, args []string, at place) ([]string, bool,
 		case "x":
 			return insert(args, i+1, "--no-install"), false, nil
 		}
-		// "bun run" reads the bunfig.toml of the folder after the flags, and auto under
-		// [install] there switched --no-install off again. With -c, which without a
-		// value stands for the same file, it reads it first, and the flag holds
-		// (MEASURED, Bun 1.0.0 to 1.5.0). Keep equal to the wrapper in action/harden.sh.
-		if slices.Contains(args, "run") {
-			return slices.Concat([]string{"--no-install", "-c"}, args), false, nil
-		}
-		return insert(args, 0, "--no-install"), false, nil
+		// Bun reads the bunfig.toml of the folder after the flags, and auto under
+		// [install] there switched --no-install off again. With -c=, which stands for
+		// the same file, it reads it first, and the flag holds (MEASURED, Bun 1.0.0 to
+		// 1.5.0). A plain -c made 1.5.0 print its help for "bun --cwd DIR run dev".
+		// Keep equal to the wrapper in action/harden.sh.
+		return slices.Concat([]string{"--no-install", "-c="}, args), false, nil
 	case "bunx":
 		if len(args) == 1 && (args[0] == "--version" || args[0] == "-v") {
 			return args, false, nil

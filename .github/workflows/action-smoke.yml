@@ -522,9 +522,12 @@ jobs:
           printf '[install]\nauto = "force"\n' > bunfig.toml
           # CONTROL: the flag alone does not hold here.
           real=$(sed -n "s/^REAL_BUN='\(.*\)'$/\1/p" "$(command -v bun)")
-          "$real" --no-install run script.ts | grep "fetched and ran" || echo "::notice::this bun keeps to --no-install without -c"
+          "$real" --no-install run script.ts | grep "fetched and ran" || echo "::notice::this bun keeps to --no-install without -c="
           export BUN_INSTALL_CACHE_DIR=$(mktemp -d)
-          if bun run script.ts; then echo "::error::bun ran the script"; exit 1; fi
+          cp script.ts index.ts; echo '{"name":"bun-auto","main":"index.ts"}' > package.json
+          for form in "run script.ts" script.ts . "--cwd /tmp/bun-auto run script.ts"; do
+            if bun $form; then echo "::error::bun $form ran the script"; exit 1; fi
+          done
           bash "$GITHUB_WORKSPACE/action/verify.sh" | tee /tmp/v
           grep -E '^OK +FUNCTIONAL +bun runtime auto-install blocked' /tmp/v
 

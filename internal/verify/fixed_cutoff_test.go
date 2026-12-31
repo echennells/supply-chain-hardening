@@ -7,7 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/root"
+	"github.com/echennells/supply-chain-hardening/internal/testfs"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
 // A record of --fixed-cutoff is part of every command that verify names for
@@ -107,5 +110,51 @@ func TestAdviceForOwnFilesAndForTheMachine(t *testing.T) {
 	c.setAdvice()
 	if got := c.againWithWrappers(); got != "sch apply --release-age-hours=168 --agent-host" {
 		t.Errorf("the wrappers of an agent's machine: %q", got)
+	}
+}
+
+func TestSettingsAsTheToolsReadThem(t *testing.T) {
+	if v := parseYAMLKeyVal("---\nBUNDLE_COOLDOWN: \"2\"\nBUNDLE_COOLDOWN: \"0\"\n", "BUNDLE_COOLDOWN"); v != "0" {
+		t.Errorf("Bundler takes the last line, sch %q", v)
+	}
+	for body, want := range map[string]string{
+		"[global]\nuploaded-prior-to: P2D\n":                                "P2D",
+		"[global]\nuploaded-prior-to = 2026-12-01T00:00:00Z\n":              "2026-12-01T00:00:00Z",
+		"[global]\nindex-url: https://a.invalid/x=y\nuploaded-prior-to=P3D": "P3D",
+	} {
+		if v := parseIniSectionVal(body, "global", "uploaded-prior-to"); v != want {
+			t.Errorf("%q: %q", body, v)
+		}
+	}
+}
+
+// With [run] bun in a project's bunfig.toml its scripts start the real Bun.
+func TestBunItself(t *testing.T) {
+	for text, want := range map[string]string{
+		"": "", "[run]\nbun = false\n": "", "[run]\n# bun = true\n": "", "[test]\nbun = true\n": "", "[install]\nauto = \"force\"\n": "",
+		"[run]\nbun = true\n[install]\nauto = \"disable\"\n":                  "",
+		"[run]\nbun = true\n":                                                 "WEAK where there is no node_modules",
+		"run.bun = true\n":                                                    "WEAK where there is no node_modules",
+		"run = { bun = true }\n[install]\nauto = \"auto\"\n":                  "WEAK where there is no node_modules",
+		"[install]\nauto = \"force\"\n[run]\nsilent = true\nbun = true # x\n": "GAP and with auto = force",
+		"[run]\nbun = true\n[install]\nauto = true\n":                         "GAP and with auto = true",
+		"[run]\nbun\n": "WEAK sch does not follow",
+	} {
+		tr := testfs.New(t)
+		tr.Dirs("/home/u", "/work/ws/src")
+		tr.File("/work/ws/bunfig.toml", text, 0, 0, 0o644)
+		r, err := trust.Open(tr.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, dir := range []string{"/work/ws", "/work/ws/src"} {
+			c := &runCtx{opts: Options{Resolver: r}, projects: probe.NewProjectPaths(r, "/home/u", dir)}
+			why, always := c.bunItself()
+			grade, says, _ := strings.Cut(want, " ")
+			if (why == "") != (want == "") || !strings.Contains(why, says) || always != (grade == "GAP") || want != "" && !strings.Contains(why, "/work/ws/bunfig.toml") {
+				t.Errorf("%q in %s: %q %v, want %q", text, dir, why, always, want)
+			}
+		}
+		r.Close()
 	}
 }

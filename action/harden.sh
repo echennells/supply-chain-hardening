@@ -3534,76 +3534,126 @@ harden_npm() {
 # two are read as far as people write them, and anything else there that has to do with
 # packageManager is an error. Keep equal to the one in files/verify-probes.sh (tests/ci/18-release.bats).
 PNPM_MANIFEST_PY='import json, re, sys
-QUOTED = r"\x22(?:\\.|[^\x22\\])*\x22"
-def braces(t):  # JSON5, or {..} in YAML, made into JSON
-    def part(m):
-        s = m.group(0)
-        if s[0] in "#/":
-            return " "
-        if s[0] == "\x22" or s in ("true", "false", "null"):
-            return s
-        return json.dumps(s[1:-1] if s[0] == "\x27" else s)
-    word = r"[\w@^~<>=.*+$-](?:[\w@^~<>=.*+$| -]*[\w@^~<>=.*+$-])?"
-    t = re.sub(QUOTED + r"|\x27[^\x27\\\n]*\x27|//.*|/\*(?s:.*?)\*/|(?<!\S)#.*|" + word, part, t)
-    return json.loads(re.sub(QUOTED + r"|,\s*[}\]]", lambda m: m.group(0).lstrip(","), t))
+STR = r"\x22(?:[^\x22\\\x00-\x1f]|\\[\x22\\/bfnrt]|\\u[0-9a-fA-F]{4})*\x22"
+JSON5 = re.compile(r"[ \t\n\r]+|//[^\n\r\u2028\u2029]*|/\*(?s:.*?)\*/|" + STR + r"|\x27(?:[^\x27\\\x00-\x1f]|\\\x27)*\x27|[{}\[\]:,]|[A-Za-z_$][\w$]*|[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?")
+FLOW = re.compile(r"[ \n\r]+|\x22[^\x22\\\n\r]*\x22|\x27[^\x27\n\r]*\x27(?!\x27)|[{}\[\]:,]|[\w@^~<=.*+$/][^{}\[\],:\x22\x27#&\n\r]*")
+KEY = re.compile(r"(?:\x22([^\x22\\]*)\x22|\x27([^\x27]*)\x27|([\w$./~^+(][^\s\x22\x27:#]*(?::[^\s\x22\x27:#]+)*)) *:(?: +(.*))?$")
+def tokens(t, kind):  # JSON5, or {..} and [..] of YAML, as Python data
+    out, at = [], 0
+    while at < len(t):
+        m = kind.match(t, at)
+        if not m:
+            raise ValueError
+        s, at = m.group(0), m.end()
+        if s[0] in " \t\n\r" or s[:2] in ("//", "/*"):
+            continue
+        if s in "}]" and out and out[-1] == ",":
+            out.pop()
+        if s[0] == "\x27" or kind is FLOW and s[0] == "\x22":
+            s = json.dumps(s[1:-1] if kind is FLOW else s[1:-1].replace("\\\x27", "\x27"))
+        elif s[0] == "\x22" or s in "{}[]:," or kind is JSON5 and s in ("true", "false", "null"):
+            pass
+        elif kind is JSON5 and (s[0].isdigit() or s[0] in "+-."):
+            s = "0"
+        else:
+            s = json.dumps(s.strip())
+        out.append(s)
+    return json.loads(" ".join(out))
+def scalar(v):  # what stands behind a key or a dash, on this line alone
+    if v[:1] in ("\x22", "\x27"):
+        m = re.match(r"(?:\x22([^\x22\\]*)\x22|\x27([^\x27]*)\x27)(?: *| +#.*)$", v)
+        if not m:
+            raise ValueError
+        return m.group(1) or m.group(2) or ""
+    v = re.split(r"(?:^|(?<= ))#", v, maxsplit=1)[0].rstrip(" ")
+    if v[:1] in ("{", "["):
+        return tokens(v, FLOW)
+    if v and v[0] in "&*!|>%@`,]}#" or re.search(r":(?: |$)", v) or re.match(r"[-?:](?: |$)", v):
+        raise ValueError
+    return v
+def yaml(t):
+    if "\t" in t:
+        raise ValueError
+    if t.lstrip(" \r\n")[:1] in ("{", "["):
+        return tokens(t, FLOW)
+    d = {}
+    at = [[-1, d, None, ""]]  # the open mappings: column of the key, content, column of its keys, name
+    text = flat = dash = None  # deeper lines: of a text; not allowed; part of a list
+    first = True
+    for line in re.split(r"\r\n|\n|\r", t):
+        s = line.strip(" ")
+        n = len(line) - len(line.lstrip(" "))
+        if not s or text is not None and n > text:
+            continue
+        text = None
+        if s[0] == "#" or first and s == "---":
+            continue
+        first = False
+        if flat is not None and n > flat or s in ("---", "..."):
+            raise ValueError
+        flat = None
+        start = n
+        while s == "-" or s[:2] == "- ":
+            if dash is None or n < dash:
+                while at[-1][0] > n:
+                    at.pop()
+                if at[-1][2] is not None or at[-1][3] in ("", "packageManager"):
+                    raise ValueError
+                dash = n
+            n += len(s) - len(s[1:].lstrip(" "))
+            s = s[1:].lstrip(" ")
+        if dash is not None and n <= dash:
+            dash = None
+        if not s:
+            continue
+        m = KEY.match(s)
+        if m and "<<" not in m.groups():
+            key, v = next(k for k in m.groups()[:3] if k is not None), m.group(4) or ""
+        elif start < n:
+            key, v = None, s
+        else:
+            raise ValueError
+        if re.match(r"[|>](?:[-+]?[1-9]?|[1-9][-+])(?: *| +#.*)$", v):
+            text, v = n if key is not None else start, "?"
+        else:
+            v = scalar(v)
+            if v != "" or key is None:
+                flat = n
+        if dash is not None:
+            continue
+        while at[-1][0] >= n:
+            at.pop()
+        if at[-1][2] not in (None, n):
+            raise ValueError
+        at[-1][2] = n
+        at[-1][1][key] = v if v != "" else {}
+        if v == "":
+            at.append([n, at[-1][1][key], None, key])
+    return d
 def manifest(name):  # a package.json, .json5 or .yaml. ValueError: not read exactly
     with open(name, encoding="utf-8-sig", errors="replace") as f:
         t = f.read()
-    if name.endswith(".json"):
-        d = json.loads(t)
-        return d if isinstance(d, dict) else {}
-    if name.endswith("5") or t.lstrip()[:1] == "{":
-        try:
-            return dict(braces(t))
-        except (TypeError, ValueError):
-            if "packageManager" in t:
-                raise ValueError
-            return {}
-    d = {}
-    at, below = [(-1, d)], None  # below: deeper lines belong to a value
-    for line in t.split("\n"):
-        s = line.strip()
-        n = len(line) - len(line.lstrip(" "))
-        if not s or s[0] == "#":
-            continue
-        m = None
-        if below is None or n <= below:
-            below = None
-            m = re.match(r"([\x22\x27]?)([\w$][^\s\x22\x27:#]*)\1:(?:\s+(.*))?$", s)
-        v = "?"
-        if m:
-            v = re.sub(r"^#.*|\s+#[^\x22\x27]*$", "", m.group(3) or "")
-            if v[:1] in ("{", "["):
-                try:
-                    v = braces(v)
-                except ValueError:
-                    v = "?"
-            elif v[:1] in ("\x22", "\x27"):
-                v = v[1:-1] if len(v) > 1 and v[-1] == v[0] and "\\" not in v and v[0] not in v[1:-1] else "?"
-            elif v[:1] in tuple("&*!|>%@`"):
-                v = "?"
-        if v == "?" and "packageManager" in s:
+    try:
+        if name.endswith(".json"):
+            d = json.loads(t, parse_int=float)
+        else:
+            d = yaml(t) if name.endswith(".yaml") else tokens(t, JSON5)
+    except (ValueError, RecursionError):
+        if re.search(r"packageManager|neverBuilt|\\", t):
             raise ValueError
-        if m:
-            while at[-1][0] >= n:
-                at.pop()
-            at[-1][1][m.group(2)] = v or {}
-            if v:
-                below = n
-            else:
-                at.append((n, at[-1][1][m.group(2)]))
-        elif s[0] == "-" and below is None:
-            below = n
-    return d
+        d = {}
+    return d if isinstance(d, dict) else {}
 def pnpms(d):  # what packageManager and devEngines say about pnpm, each a version or None
     v, e = d.get("packageManager"), d.get("devEngines")
     e = e.get("packageManager") if isinstance(e, dict) else None
-    if v == {} or e == {}:
-        raise ValueError
-    own = re.match(r"pnpm@(\d+\.\d+\.\d+)", v) if isinstance(v, str) else None
+    own = re.match(r"pnpm@[\s=v]*(\d+\.\d+\.\d+)", v) if isinstance(v, str) else None
     dev = None
+    if v == "?":
+        raise ValueError
     for p in e if isinstance(e, list) else [e]:
-        if dev is None and isinstance(p, dict) and p.get("name") == "pnpm" and p.get("onFail") not in ("warn", "ignore"):
+        if dev is None and isinstance(p, dict) and p.get("name") in ("pnpm", "?") and p.get("onFail") not in ("warn", "ignore"):
+            if "?" in (p["name"], p.get("version")):
+                raise ValueError
             dev = re.search(r"\d+(\.\d+)?(\.\d+)?", str(p.get("version")))
     return own and own.group(1), dev and dev.group(0) + ".0" * (2 - dev.group(0).count("."))
 '
@@ -3622,19 +3672,18 @@ pnpm_named() (
   cd "$root" 2>/dev/null || exit 0
   list=$(find . -maxdepth "$deep" \( -name node_modules -o -name .git \) -prune -o \( -name package.json -o -name package.json5 -o -name package.yaml \) -type f -print 2>/dev/null | head -n 500) || true
   [ -n "$list" ] || exit 0
-  if command -v python3 >/dev/null 2>&1; then
-    printf '%s\n' "$list" | python3 -I -S -c "$PNPM_MANIFEST_PY"'
+  if command -v python3 >/dev/null 2>&1 && printf '%s\n' "$list" | python3 -I -S -c "$PNPM_MANIFEST_PY"'
 for name in sys.stdin.read().split("\n"):
     try:
         for v in pnpms(manifest(name)) if name else ():
             if v:
                 print(v)
     except (ValueError, RecursionError):
-        if not name.endswith(".json"):
-            print("?")
+        print("?")
     except OSError:
         pass
-' 2>/dev/null || true
+' 2>/dev/null; then
+    :
   else
     printf '%s\n' "$list" | while IFS= read -r f; do
       case "$f" in
@@ -4826,13 +4875,12 @@ case "\${1:-}" in
     fi
     ;;
 esac
-# \`bun run\` reads the bunfig.toml of the folder after the flags, and auto under [install]
-# there switched --no-install off again. With -c, which without a value stands for the
-# same file, it reads it first, and the flag holds. MEASURED on bun 1.0.0 to 1.5.0.
-for arg in "\$@"; do
-  if [ "\$arg" = run ]; then exec "\$REAL_BUN" --no-install -c "\$@"; fi
-done
-exec "\$REAL_BUN" --no-install "\$@"
+# bun reads the bunfig.toml of the folder after the flags, and auto under [install] there
+# switched --no-install off again. With -c=, which stands for the same file, it reads it
+# first, and the flag holds. MEASURED on bun 1.0.0 to 1.5.0, for files, folders, scripts
+# and a program on standard input. A plain -c made 1.5.0 print its help in place of running
+# \`bun --cwd DIR run dev\`.
+exec "\$REAL_BUN" --no-install -c= "\$@"
 EOF
   log "bun: wrapper deployed at $wrapper_target (injects --no-install for runtime paths)"
   record_wrapper bun

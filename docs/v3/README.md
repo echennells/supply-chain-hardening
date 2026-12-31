@@ -480,7 +480,7 @@ More about single tools:
   `node_modules` folder. That package does not wait, and `auto = "disable"` in
   `~/.bunfig.toml` does not stop it (Bun 1.2.23 and 1.4.5). Put `auto = "disable"`
   under `[install]` into the `bunfig.toml` of the project, or use
-  `bun --no-install -c run FILE`. Without `-c` a project whose `bunfig.toml` sets
+  `bun --no-install -c= run FILE`. Without `-c=` a project whose `bunfig.toml` sets
   `auto` to something else gets the downloads back (MEASURED, Bun 1.0.36 to 1.5.0).
 
 Two tools have more protections, which sch does not switch on:

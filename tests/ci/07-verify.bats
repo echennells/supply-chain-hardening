@@ -231,7 +231,7 @@ EOF
   harden ECOSYSTEMS=bun -- --emit=plain >/dev/null
   run verify_sourced --emit=plain
   grep -qE '^OK +FUNCTIONAL +bun runtime auto-install blocked' <<<"$output" || { grep 'bun runtime' <<<"$output"; false; }
-  sed -i.old 's/--no-install -c /--no-install /' "$TEST_BIN/bun"
+  sed -i.old 's/--no-install -c= /--no-install /' "$TEST_BIN/bun"
   run verify_sourced --emit=plain
   grep -qE '^GAP +FUNCTIONAL +bun runtime auto-install blocked .*does not put -c' <<<"$output" || { grep 'bun runtime' <<<"$output"; false; }
 }
@@ -3211,4 +3211,27 @@ ${tab}add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" protoc
 "
   run verify_in "$d/sub" --emit=plain
   [[ "$(grep 'nuget source allowlist' <<<"$output")" == OK*"1 enabled source(s) in $d/sub, all official nuget.org"* ]] || { grep nuget <<<"$output"; return 1; }
+}
+
+@test "bun: a project whose scripts start bun itself lowers the row, though the wrapper is right" {
+  local text want n=0 w="$BATS_TEST_TMPDIR/checkout"
+  stub_bin bun 'case "${1:-}" in --version|-v) echo "1.5.0";; --help) echo "Usage: bun <command> [...flags]"; echo "  --no-install";; *) echo STUB;; esac'
+  harden ECOSYSTEMS=bun -- --emit=plain >/dev/null
+  mkdir -p "$w/sub"; cd "$w/sub"
+  while IFS='|' read -r text want; do
+    n=$((n + 1)); printf '%b' "$text" > "$w/bunfig.toml"
+    run verify_sourced --emit=plain
+    grep -qE "^$want .*bun runtime auto-install blocked" <<<"$output" || { echo "$text: expected $want"; grep 'bun ' <<<"$output"; return 1; }
+  done <<'EOF'
+|OK
+[install]\nauto = "force"\n|OK
+[run]\nbun = false\n|OK
+[run]\n# bun = true\n|OK
+[run]\nbun = true\n[install]\nauto = "disable"\n|OK
+[run]\nbun = true\n|WEAK
+run = { bun = true }\n|WEAK
+[run]\n  bun=true # x\n[install]\nauto = 'force'\n|GAP
+[install]\nauto = true\n[run]\nbun = true\n|GAP
+EOF
+  [ "$n" -eq 9 ]
 }
