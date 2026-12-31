@@ -147,7 +147,17 @@ func (p Policy) composerArgs(args []string, i int, cmd string, at place) ([]stri
 	_, exact := composerBuiltins[cmd]
 	defined := ""
 	if i >= 0 {
-		defined = at.composerScript(args, cmd)
+		project := at.composerProject(args)
+		defined = composerScript(project, cmd)
+		// Composer itself ends well here and does not say who left them out.
+		switch {
+		case defined == "alias", defined != "" && !exact, slices.Contains(args, "--help"), slices.Contains(args, "-h"):
+			// A script of the project, a name that is refused below, or help.
+		case builtin == "create-project":
+			at.say("this wrapper leaves out plugins and automatic scripts. A new project that is built by them stays unfinished, such as one of Symfony or Laravel. What to do then is in docs/v3/wrappers.md of sch")
+		case slices.Contains([]string{"install", "update", "require"}, builtin) && !slices.Contains(args, "--no-plugins") && composerWantsPlugins(project):
+			at.say("this project allows plugins of Composer, and this wrapper leaves them out. Files that they write can be missing, such as vendor/autoload_runtime.php of Symfony. See docs/v3/wrappers.md of sch")
+		}
 	}
 	switch {
 	case defined == "alias" && exact, defined != "" && !exact && (builtin != "" || several):
