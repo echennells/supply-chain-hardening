@@ -59,8 +59,8 @@ nothing matched the selected filenames.
 Candidate filename matching ignores case on every platform, including in
 Git trees. Paths in the report and package directories keep their original
 spelling. Structured settings use exact JSON key names. An uppercase alias
-cannot replace a recognized field. Duplicate keys in a parsed object can
-make the check incomplete.
+cannot replace a recognized field. Duplicate keys or a `__proto__` key in
+a parsed object can make the check incomplete.
 
 A link, junction or submodule at a selected path or recognized automation
 directory makes the scan incomplete. Other skipped links and submodules
