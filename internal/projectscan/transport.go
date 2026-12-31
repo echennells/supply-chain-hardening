@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Git drives discovery and negotiation. Only its two read-only smart HTTP
@@ -33,7 +35,33 @@ const (
 
 type credentials struct{ user, token string }
 
-func readCredentials(input io.Reader) (credentials, bool) {
+// Standard input inherited from a shell may be a blocking pipe on which
+// SetReadDeadline is unsupported. Poll before each read (including after
+// partial input) so cancellation never waits for the writer to close.
+// The scanner is the sole reader of this pipe.
+type credentialReader struct {
+	ctx  context.Context
+	file *os.File
+}
+
+func (r credentialReader) Read(p []byte) (int, error) {
+	poll := []unix.PollFd{{Fd: int32(r.file.Fd()), Events: unix.POLLIN}}
+	for r.ctx.Err() == nil {
+		n, err := unix.Poll(poll, 100)
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if n != 0 {
+			return r.file.Read(p)
+		}
+	}
+	return 0, r.ctx.Err()
+}
+
+func readCredentials(ctx context.Context, input io.Reader) (credentials, bool) {
 	if input == nil {
 		return credentials{}, true
 	}
@@ -42,12 +70,15 @@ func readCredentials(input io.Reader) (credentials, bool) {
 		if err != nil || st.Mode()&os.ModeCharDevice != 0 {
 			return credentials{}, false
 		}
+		if !st.Mode().IsRegular() {
+			input = credentialReader{ctx, f}
+		}
 	}
 	b, err := io.ReadAll(io.LimitReader(input, 8193))
+	defer clear(b)
 	if err != nil || len(b) > 8192 {
 		return credentials{}, false
 	}
-	defer clear(b)
 	line := strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r")
 	for _, r := range line {
 		if r < 33 || r > 126 {
@@ -188,17 +219,7 @@ func (h *gitHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func fetchTips(ctx context.Context, bin, tmp string, opt Options) bool {
-	// A stalled credentials pipe must not hold an interrupted scan open.
-	if f, ok := opt.RemoteAuth.(*os.File); ok {
-		if deadline, ok := ctx.Deadline(); ok {
-			if err := f.SetReadDeadline(deadline); err == nil {
-				defer f.SetReadDeadline(time.Time{})
-				stop := context.AfterFunc(ctx, func() { interruptInput(f) })
-				defer stop()
-			}
-		}
-	}
-	auth, ok := readCredentials(opt.RemoteAuth)
+	auth, ok := readCredentials(ctx, opt.RemoteAuth)
 	if !ok {
 		return false
 	}
@@ -235,7 +256,6 @@ func cloneViaHTTP(ctx context.Context, bin, tmp, endpoint string, all bool, auth
 	return ok && !h.failed && h.requests > 0
 }
 
-func interruptInput(f *os.File) { _ = f.SetReadDeadline(time.Now().UTC()) }
 func serveLoopback(server *http.Server, listener net.Listener, done chan struct{}) {
 	defer close(done)
 	_ = server.Serve(listener)

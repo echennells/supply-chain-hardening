@@ -4,7 +4,9 @@ All markers are inert. Only self-created test directories are scanned here.
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
+import time
 import sys
 import tempfile
 
@@ -306,6 +308,31 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
     git('commit','-qm','unavailable settings')
     check('workspace submodule incomplete', any(f['rule']=='unread' and f['path']=='.cursor'
           for f in scan(2,'--all-branches','--extended')['findings']))
+    # A writer can leave stdin open before any bytes or after a partial
+    # record. Wait for the private scratch directory to avoid racing startup.
+    for partial in (b'', b'user:partial'):
+        before=set(Path('/tmp').glob('sch-tips-*'))
+        with subprocess.Popen([sch,'scan','--remote','https://git.example.invalid/fixture',
+                               '--auth-stdin','--json'],cwd=project,env=env,
+                              stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
+            try:
+                p.stdin.write(partial)
+                p.stdin.flush()
+                for _ in range(300):
+                    scratch=set(Path('/tmp').glob('sch-tips-*'))-before
+                    if scratch or p.poll() is not None:
+                        break
+                    time.sleep(.01)
+                assert scratch and p.poll() is None
+                p.send_signal(signal.SIGINT)
+                rc=p.wait(timeout=4)
+                report=json.load(p.stdout)
+                check('cancel credential pipe with %d bytes'%len(partial),
+                      rc==2 and not report['complete'] and
+                      all(not item.exists() for item in scratch))
+            finally:
+                if p.poll() is None:
+                    p.kill()
     observations['git']=git('--version')
 
 print(json.dumps(dict(passed=checks,observations=observations),indent=2))

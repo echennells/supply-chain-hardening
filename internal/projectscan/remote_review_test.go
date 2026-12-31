@@ -4,6 +4,7 @@ package projectscan
 
 import (
 	"bytes"
+	"context"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -76,7 +77,7 @@ func FuzzRemoteInputs(f *testing.F) {
 		if remoteURL(endpoint) && !strings.HasPrefix(endpoint, "https://") {
 			t.Error("accepted non-HTTPS URL")
 		}
-		if _, ok := readCredentials(bytes.NewReader(raw)); ok && len(raw) > 8192 {
+		if _, ok := readCredentials(context.Background(), bytes.NewReader(raw)); ok && len(raw) > 8192 {
 			t.Error("accepted oversized input")
 		}
 		if ip, err := netip.ParseAddr(endpoint); err == nil {

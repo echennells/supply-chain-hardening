@@ -22,14 +22,14 @@ import (
 
 func TestAuthFromExplicitInput(t *testing.T) {
 	for _, input := range []string{"", "user", ":empty", "user:", "u:p\nother:secret\n", "u:tab\t", "u:" + strings.Repeat("A", 8192)} {
-		if _, ok := readCredentials(strings.NewReader(input)); ok {
+		if _, ok := readCredentials(context.Background(), strings.NewReader(input)); ok {
 			t.Fatal("accepted malformed credentials")
 		}
 	}
-	if a, ok := readCredentials(strings.NewReader("user:dummy:token\r\n")); !ok || a.user != "user" || a.token != "dummy:token" {
+	if a, ok := readCredentials(context.Background(), strings.NewReader("user:dummy:token\r\n")); !ok || a.user != "user" || a.token != "dummy:token" {
 		t.Fatal("cannot read credentials")
 	}
-	if a, ok := readCredentials(nil); !ok || a.user != "" {
+	if a, ok := readCredentials(context.Background(), nil); !ok || a.user != "" {
 		t.Fatal("anonymous request requires no credentials")
 	}
 }
@@ -262,4 +262,30 @@ func FuzzGitRelay(f *testing.F) {
 			t.Fatal("relay exceeded response budget")
 		}
 	})
+}
+
+func TestCredentialInputCancellation(t *testing.T) {
+	for _, partial := range []string{"", "user:partial"} {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		defer w.Close()
+		if _, err := w.WriteString(partial); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		finished := make(chan bool, 1)
+		go func() { _, ok := readCredentials(ctx, r); finished <- ok }()
+		select {
+		case ok := <-finished:
+			if ok || ctx.Err() == nil {
+				t.Fatal("incomplete credential accepted before EOF")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("waiting for credential input after cancellation")
+		}
+	}
 }
