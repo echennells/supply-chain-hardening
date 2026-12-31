@@ -227,9 +227,22 @@ sch exec --project --extended --strict -- npm run build
   refused here. The launcher refuses relative and project-local tools and filters untrusted
   and project directories out of the child PATH. It does not install
   wrappers, evaluate a shell command or rewrite a user's files.
+* After resolving the tool, the launcher walks the checkout a second time.
+  It compares the set of selected paths, file identities, modes, sizes and
+  digests of the bytes scanned. It also compares the presence of recognized
+  init entry points. The same exclusions, prefix lengths and limits apply to
+  both passes. The extra pass costs time on large checkouts. Plain `scan`
+  and `verify --project` still make one local pass.
+* Immediately before starting the command, the launcher repeats the trust
+  and PATH checks for the executable and its interpreter chain. It compares
+  the requested and resolved names, file identities, metadata and headers.
+  If a check fails or detects a change, the launcher refuses with exit 126.
+  Review the change and retry from a stable checkout.
 * Linux launches native commands through the checked file descriptor.
-  Scripts and macOS launches use the resolved path. Concurrent changes to
-  that path, interpreters or project files remain possible.
+  Scripts and macOS launches use the resolved path. Each check observes
+  files at a point in time. A file can still change after its final check,
+  including while the launcher checks other files. The launcher neither
+  freezes the checkout nor checks every file a tool may load.
 * Direct package manager calls are unchanged. A child can read files outside
   the scanned tree or after they change. It inherits the rest of your
   environment, including secrets. Use process isolation when an

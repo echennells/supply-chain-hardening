@@ -3,11 +3,13 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/projectscan"
 )
@@ -34,7 +36,7 @@ func TestProjectLaunchReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, which := range []string{"unchanged", "script", "in-place", "direct", "env", "missing", "new-path-winner", "symlink", "manifest"} {
+	for _, which := range []string{"unchanged", "script", "in-place", "script-tail", "review-output", "direct", "env", "missing", "new-path-winner", "symlink", "manifest"} {
 		t.Run(which, func(t *testing.T) {
 			root, err := os.MkdirTemp(home, ".sch-launch-")
 			if err != nil {
@@ -60,6 +62,21 @@ func TestProjectLaunchReplacement(t *testing.T) {
 	}
 }
 
+// Let a harmless review item synchronize a real cmdProjectExec call with
+// an edit. The original report alone would permit this non-strict launch.
+type editOnReview struct {
+	bytes.Buffer
+	edit func()
+}
+
+func (w *editOnReview) Write(b []byte) (int, error) {
+	if w.edit != nil {
+		w.edit()
+		w.edit = nil
+	}
+	return w.Buffer.Write(b)
+}
+
 func runReplacement(t *testing.T, which string) {
 	wd, err := os.Getwd()
 	if err != nil {
@@ -76,9 +93,24 @@ func runReplacement(t *testing.T, which string) {
 	interpreter := filepath.Join(dir, "tools", "demo-interpreter")
 	write := func(name, text string) { check(os.WriteFile(name, []byte(text), 0700)) }
 	const inert = "#!/bin/sh\nexit 73\n"
+	longHeader := "#!/bin/sh\n#" + strings.Repeat("x", 300) + "\n"
 	write("package.json", "{}")
 	write(interpreter, inert)
 	switch which {
+	case "review-output":
+		write(tool, inert)
+		write("package.json", `{"scripts":{"dev":"node init"}}`)
+		out := &editOnReview{edit: func() {
+			write("new", `{"scripts":{"dev":"echo changed"}}`)
+			check(os.Rename("new", "package.json"))
+		}}
+		code := cmdProjectExec([]string{"--project", "--", "example"}, os.Stdout, out)
+		if code != 126 || out.edit != nil || !strings.Contains(out.String(), "project files changed") {
+			t.Fatalf("changed checkout was not refused: %d %s", code, out)
+		}
+		return
+	case "script-tail":
+		write(tool, longHeader+"exit 73\n")
 	case "direct", "missing":
 		write(tool, "#!"+interpreter+"\n")
 	case "env", "new-path-winner":
@@ -102,6 +134,11 @@ func runReplacement(t *testing.T, which string) {
 			check(os.Rename(next, tool))
 		case "in-place":
 			write(tool, "#!/bin/sh\nexit 74\n")
+		case "script-tail":
+			write(tool, longHeader+"exit 74\n")
+			// Force a distinct timestamp even on coarse filesystems.
+			past := time.Unix(1600000000, 0)
+			check(os.Chtimes(tool, past, past))
 		case "missing":
 			check(os.Remove(interpreter))
 		case "direct", "env":

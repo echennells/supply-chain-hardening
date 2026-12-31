@@ -108,6 +108,8 @@ with tempfile.TemporaryDirectory() as tmp:
         (demo / 'package.json').write_text(json.dumps(manifest))
         if 'packageManager' in manifest:
             # Yarn 4 needs local project state even for a zero-dependency demo.
-            state = launch('path', exe, ['install', '--mode=skip-build'], demo, env)
+            # Allow first lockfile creation only for this offline setup.
+            state = launch('path', exe, ['install', '--mode=skip-build'], demo,
+                           dict(env, YARN_ENABLE_IMMUTABLE_INSTALLS='false'))
             assert state.returncode == 0, state.stdout[-300:]
         compare(tool + '@' + version, exe, ['run', 'demo'], demo, env)
