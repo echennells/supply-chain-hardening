@@ -61,7 +61,12 @@ jobs:
           set -euo pipefail
           go test -race -v -count=1 ./internal/projectscan | tee "$RUNNER_TEMP/scanner.log"
           grep -q -- '--- PASS: TestPrivateGitTips/all ' "$RUNNER_TEMP/scanner.log"
-          go test -race -v -count=1 -run '^TestProject' ./cmd/sch ./internal/verify
+          go test -race -v -count=1 -run '^TestProject' ./cmd/sch ./internal/verify | tee "$RUNNER_TEMP/launch.log"
+          grep -q -- '--- PASS: TestProjectLaunchReplacement/manifest ' "$RUNNER_TEMP/launch.log"
+          grep -q -- '--- PASS: TestProjectRecheck/identical-copy ' "$RUNNER_TEMP/scanner.log"
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: '24'
       - name: Case-insensitive files, Homebrew and live npm
         if: success() || failure()
         run: python3 -I -B tests/projectscan/macos.py "$RUNNER_TEMP/sch"
@@ -71,3 +76,18 @@ jobs:
       - name: Extended patterns and controls
         if: success() || failure()
         run: python3 -I -B tests/projectscan/extended.py "$RUNNER_TEMP/sch"
+
+  descriptor-experiment:
+    # Only the isolated QA ref opts into fetching the pinned Linux tools.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/qa/project-scan-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: '24'
+      - name: Compare path and descriptor launches on Linux
+        run: python3 -I -B tests/projectscan/fd_compat.py

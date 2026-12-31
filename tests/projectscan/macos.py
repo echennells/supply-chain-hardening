@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
         assert p.returncode == 0 and version in p.stdout, (p.returncode, p.stderr[:200])
         print(version, 'launch allowed', flush=True)
 
-    # Use the image's real Node and npm in a private installation. Never
+    # Copy the self-contained Node distribution from setup-node. Never
     # chmod the runner's shared directories or change the trust policy.
     tools = root / 'tools'
     tools.mkdir(mode=0o700)
