@@ -281,7 +281,7 @@ var ambientAllow = map[string]allow{
 	"http.(*Request).Context":                {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
 	"http.Header.Values":                     {why: "reject ambiguous Git content encodings", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
 	"mime.ParseMediaType":                    {why: "parse only a Git response media type with optional parameters", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
-	"os.SameFile":                            {why: "compare the scanned root descriptor with the local Git path", in: []string{"internal/projectscan.scanner.gitScan"}},
+	"os.SameFile":                            {why: "compare the opened Git root or the selected files in two local launch checks", in: []string{"internal/projectscan.scanner.gitScan", "internal/projectscan.launchView.observe"}},
 	"http.Header.Get":                        {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
 	"http.Header.Set":                        {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
 	"http.MaxBytesReader":                    {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
@@ -512,6 +512,7 @@ var ambientAllow = map[string]allow{
 	"unix.Statfs_t.*": {why: whyStat},
 	"unix.Rlimit.*":   {why: whyStat},
 
+	"unix.Timespec":      {why: "record descriptor change and modification times for non-root launch checks", in: []string{"cmd/sch.(package)"}},
 	"unix.Timespec.Sec":  {why: whyStat + " (cache invalidation on ctime change; decision 21)", in: []string{"internal/trust.statCtime"}},
 	"unix.Timespec.Nsec": {why: whyStat + " (cache invalidation on ctime change; decision 21)", in: []string{"internal/trust.statCtime"}},
 

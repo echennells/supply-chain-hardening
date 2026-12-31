@@ -113,6 +113,9 @@ func TestPartialBaselineEvidence(t *testing.T) {
 }
 
 func TestPortableLocalNames(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("local traversal is tested on the unprivileged pass")
+	}
 	dir := t.TempDir()
 	for _, p := range []string{"app/Init/index.js", "app/Package.json", "other/package.json"} {
 		name := filepath.Join(dir, p)

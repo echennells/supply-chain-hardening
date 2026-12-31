@@ -28,6 +28,9 @@ func TestNonPublicNetworks(t *testing.T) {
 	}
 }
 func TestNoLinkedRootOrSettings(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("local traversal is tested on the unprivileged pass")
+	}
 	d := t.TempDir()
 	dest := t.TempDir()
 	for _, p := range []string{"root", ".VSCODE", "scripts"} {

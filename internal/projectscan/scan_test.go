@@ -123,6 +123,9 @@ func TestIncompleteTreeCannotHideLaterChange(t *testing.T) {
 }
 
 func TestWorkingFiles(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("local traversal is tested on the unprivileged pass")
+	}
 	dir := t.TempDir()
 	sub := filepath.Join(dir, "nested")
 	if err := os.Mkdir(sub, 0700); err != nil {

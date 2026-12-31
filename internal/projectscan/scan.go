@@ -115,13 +115,17 @@ func Inspect(dir string, opt Options) Report {
 
 // InspectContext cancels Git and remote requests when the caller stops.
 func InspectContext(parent context.Context, dir string, opt Options) Report {
+	return inspect(parent, dir, opt, nil)
+}
+
+func inspect(parent context.Context, dir string, opt Options, launch *launchView) Report {
 	budget := 15 * time.Second
 	if opt.Remote != "" {
 		budget = 60 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
-	s := scanner{Report: Report{Complete: true, Findings: []Finding{}}, ctx: ctx, left: maxTotal, ref: "worktree"}
+	s := scanner{Report: Report{Complete: true, Findings: []Finding{}}, ctx: ctx, left: maxTotal, ref: "worktree", launch: launch}
 	if !UserAllowed() {
 		s.unread(".", "Project scans require an ordinary account.")
 		return s.Report
@@ -147,6 +151,9 @@ func InspectContext(parent context.Context, dir string, opt Options) Report {
 	}
 	defer root.Close()
 	s.walk(root, "", 0)
+	if launch != nil {
+		launch.initFiles = s.initFiles
+	}
 	s.correlate()
 	if (opt.Branches || opt.Baseline != "") && !s.done() {
 		s.gitScan(root, dir, opt.Branches, opt.Baseline)
@@ -180,6 +187,7 @@ func (s *scanner) finish() Report {
 }
 
 type scanner struct {
+	launch                          *launchView
 	priorScripts, newTails, changes map[scriptKey][32]byte
 	Report
 	ctx                                     context.Context
@@ -372,6 +380,16 @@ func (s *scanner) read(name string, file *os.File) {
 	if err != nil || int64(len(data)) != size || s.left < 0 {
 		s.unread(name, "Read failed, file changed, or size limit reached.")
 		return
+	}
+	if s.launch != nil {
+		if !s.launch.observe(name, info, data) {
+			s.unread(name, "Selected file changed before launch.")
+			s.stopped = true
+			return
+		}
+		if s.launch.checking {
+			return // The first pass already interpreted these exact bytes.
+		}
 	}
 	s.inspect(name, data)
 }
