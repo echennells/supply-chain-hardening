@@ -63,14 +63,6 @@ func (s *scanner) readSource(name string, file *os.File) {
 		return
 	}
 	size, ext := info.Size(), path.Ext(matchBase(name))
-	s.sourceBytes += size
-	if s.sourceBytes > maxSourceTotal {
-		if !s.sourceOver {
-			s.sourceOver = true
-			s.unread(name, "Too much source code for one scan. Scan the folders of this project one by one.")
-		}
-		return
-	}
 	head := make([]byte, min(size, 512))
 	if _, err = io.ReadFull(file, head); err != nil {
 		s.unread(name, "Read failed, or the file changed.")
@@ -79,10 +71,23 @@ func (s *scanner) readSource(name string, file *os.File) {
 	// Node, Python and some shells run a text that holds a zero byte, so only the
 	// place of a file can tell that it is a program or a model.
 	if bytes.IndexByte(head, 0) >= 0 && (ext == "" && !bytes.HasPrefix(head, []byte("#!")) || ext == ".pth" && size > maxPth) {
+		// A model is a ZIP archive or a pickle.
+		if ext == ".pth" && !bytes.HasPrefix(head, []byte("PK\x03\x04")) && head[0] != 0x80 {
+			s.unread(name, "This large .pth file is no model that the scan knows. Python can run lines of such a file.")
+			return
+		}
+		s.Programs++
 		return
 	}
 	if size > maxSource {
 		s.unread(name, "Source file exceeds the scan limit.")
+		return
+	}
+	if s.sourceBytes += size; s.sourceBytes > maxSourceTotal {
+		if !s.sourceOver {
+			s.sourceOver = true // of the whole scan, so nobody can accept it for one file
+			s.add(Incomplete, "limit", ".", 0, "Too much source code for one scan. Scan the folders of this project one by one.")
+		}
 		return
 	}
 	rest, err := io.ReadAll(io.LimitReader(file, size-int64(len(head))+1))
@@ -91,7 +96,11 @@ func (s *scanner) readSource(name string, file *os.File) {
 		return
 	}
 	s.SourceFiles++
-	s.sourceRules(name, plainText(append(head, rest...)))
+	data := append(head, rest...)
+	s.sourceRules(name, plainText(data))
+	if bytes.HasPrefix(data, []byte{0xff, 0xfe}) || bytes.HasPrefix(data, []byte{0xfe, 0xff}) {
+		s.sourceRules(name, data[2:]) // a shell ignores the mark and runs the rest
+	}
 }
 
 // plainText removes a byte order mark and turns UTF-16, which pip and
@@ -113,6 +122,9 @@ func plainText(data []byte) []byte {
 	return []byte(string(utf16.Decode(units)))
 }
 
+// decoding is a command that turns a harmless looking text into something else.
+const decoding = `(?:\bbase(?:64|32)\s+(?:-{1,2}[\w=-]+(?:\s+\d+)?\s+)*(?:-\w*d\w*|--decode)\b|\bopenssl\s[^\n|;&]*\s-d\b|\bxxd\s+(?:-\w+\s+)*-\w*r)`
+
 var (
 	loaderName = regexp.MustCompile(`\bglobal(?:This)?\s*(?:\[\s*['"\x60][^'"\x60]{1,12}['"\x60]\s*\]|\.[A-Za-z_$][\w$]?)\s*=\s*\(?\s*(?:require|module)\b\s*\)?\s*(?:[;,}&|\r\n]|$)|(?:^|[^\w$])_\$_[0-9a-f]{4}\b`)
 	mangled    = regexp.MustCompile(`\b_0x[a-f0-9]{4,6}\b`)
@@ -128,33 +140,33 @@ var (
 	// The same in languages where it is one function call.
 	decodedOther = map[string]*regexp.Regexp{
 		".php": regexp.MustCompile(`(?i)(?:^|[^\w>:$])(?:eval|assert)\s*\(\s*(?:["'][^"'\n]*["']\s*\.\s*)*(?:@?\w+\s*\(\s*){0,4}(?:base64_decode|gzinflate|gzuncompress|gzdecode|str_rot13|hex2bin|convert_uudecode)\s*\(`),
-		".rb":  regexp.MustCompile(`\beval\s*\(?\s*(?:Zlib\S*\(\s*)?(?:Base64\.\w*decode64\b|\[[^\]\n]*\]\.pack\b)`),
+		".rb":  regexp.MustCompile(`\beval\s*\(?\s*(?:Zlib\S*\(\s*)?(?:Base64\.\w*decode64\b|\[[^\]]*\]\.pack\b)`),
 		".pl":  regexp.MustCompile(`\beval\s*\(?\s*(?:MIME::Base64::)?decode_base64\b`),
-		".ps1": regexp.MustCompile(`(?i)(?:\biex|\bInvoke-Expression)\b[^\n]*FromBase64String|FromBase64String[^\n]*\|\s*(?:iex|Invoke-Expression)\b`),
+		".ps1": regexp.MustCompile(`(?i)(?:\biex|\bInvoke-Expression)\b[^\n]*FromBase64String|\[scriptblock\]::Create\([^\n]*FromBase64String|FromBase64String[^\n]*\|\s*(?:iex|Invoke-Expression)\b`),
 	}
 	// env | curl, and curl -d "$(env)".
-	sentEnv    = regexp.MustCompile(`(?:^|[\s;&|("'\x60])(?:env|printenv|export -p)\s*\|(?:[^\n;&|]*\|)*\s*(?:(?:sudo|xargs|timeout|nohup)\s(?:[^\n;&|]*\s)?)?(?:/\S*/)?(?:curl|wget|nc)\b|\b(?:curl|wget)\b[^\n]*(?:\$\(|\x60)\s*(?:env|printenv)\s*[)|\x60]`)
-	decodePipe = regexp.MustCompile(`(?i)\bbase64\s+(?:-d|--decode)\b[^\n]*` + toShell + `|(?:\beval|\b(?:ba|z|da)?sh\s+-c)\s+["']?(?:\$\(|\x60)[^\n]*\bbase64\s+(?:-d|--decode)\b|\b(?:powershell|pwsh)(?:\.exe)?["']?\s[^\n]*-e(?:nc|ncodedcommand)?\s+['"]?[A-Za-z0-9+/=]{40,}`)
-	// Handing them to a program that one starts is usual, as in env: {...process.env}.
-	allValues = regexp.MustCompile(`\bos\.Environ\(\)|JSON\.stringify\(\s*process\.env\s*[,)]|Object\.entries\(\s*process\.env\s*\)|[(,]\s*\{\s*\.\.\.\s*process\.env\s*[,}]|` +
-		`\b(?:body|data|json|payload|params)["']?\s*:\s*(?:\{\s*\.\.\.\s*)?process\.env\s*[,})]|\b(?:post|put|fetch|request|send)\w*\s*\([^()\n]{0,200},\s*process\.env\s*[,)]|` +
-		`json\.dumps\(\s*(?:dict\(\s*)?os\.environ|(?:dict|str)\(\s*os\.environ\s*\)|\b(?:data|json|params)\s*=\s*(?:\{\s*\*\*\s*)?os\.environ\b|\benv::vars\(\)`)
-	sending    = regexp.MustCompile(`(?i)http\.post|\bfetch\s*\(|requests\.post|urlopen\s*\(|https?\.request|axios\.post|reqwest|\bcurl\b`)
-	yamlObject = regexp.MustCompile(`(?:!!|tag:yaml\.org,2002:)python/(?:object|module)\b|^%TAG\b[^\n]*python/|\n%TAG\b[^\n]*python/`)
-	allSecrets = regexp.MustCompile(`(?i)\btoJSON\(\s*secrets\s*\)`)
-	sentSecret = regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^\n]*(?:\s-d|\s-F|\s-T|--data[a-z-]*|--form|--upload-file|--post-data)[ =][ ]*(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s"'\n])*(?:"(?:[^"\\\n]|\\.)*|'[^'\n]*)?\$\{\{\s*secrets\.`)
-	bareIP     = regexp.MustCompile(`https?://([0-9]{1,3}(?:\.[0-9]{1,3}){3})\b`)
-	privateIP  = regexp.MustCompile(`^(?:127|0|10|169\.254|192\.168|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])|172\.(?:1[6-9]|2[0-9]|3[01]))\.`)
-	envValue   = regexp.MustCompile(`(?m)=[ \t]*["']?([A-Za-z0-9+/_-]{12,}={0,2})["']?[ \t]*(?:#[^\r\n]*)?\r?$`)
-	pthImport  = regexp.MustCompile(`(?:^|[\r\n\x0b\x0c\x1c-\x1e\x{85}\x{2028}\x{2029}])import[ \t]`) // the line ends of Python
-	wrapperURL = regexp.MustCompile(`(?m)^[ \t]*(?:distributionUrl|wrapperUrl)[ \t]*[=:][ \t]*(\S+)`)
-	wrapperOK  = regexp.MustCompile(`^https\\?://(?:services\.gradle\.org|downloads\.gradle\.org|repo\.maven\.apache\.org|repo1\.maven\.org)/`)
-	trustOff   = regexp.MustCompile(`\bGO(?:NO)?SUMDB=["']?(?:off|\*)|\bGOINSECURE=["']?[^\s"']|\bNODE_TLS_REJECT_UNAUTHORIZED=["']?0`)
-	pipTrust   = regexp.MustCompile(`(?m)^[ \t]*(?:--trusted-host\b|(?:-i|--index-url|--extra-index-url|-f|--find-links)[ =]+http://)`)
-	uvTrust    = regexp.MustCompile(`(?m)^[ \t]*(?:index-strategy[ \t]*=[ \t]*["']unsafe-|allow-insecure-host[ \t]*=[ \t]*\[[ \t\r\n]*["'])`)
-	rewrites   = regexp.MustCompile(`(?i)commit\b[^\n]*--amend`)
-	pushes     = regexp.MustCompile(`(?i)push\b[^\n]*(?:\s-[a-z]*f|--force)`)
-	setsDate   = regexp.MustCompile(`(?im)^[ \t@]*(?:date|time)[ \t]+[%0-9]|GIT_COMMITTER_DATE|Set-Date`)
+	sentEnv    = regexp.MustCompile(`(?:^|[\s;&|("'\x60])(?:env|printenv|export -p)\s*\|(?:[^\n;&|]*\|)*\s*(?:(?:sudo|xargs|timeout|nohup)\s(?:[^\n;&|]*\s)?)?(?:/\S*/)?(?:curl|wget|nc)\b|\b(?:curl|wget)\b[^\n]*(?:\$\(|\x60|<\()\s*(?:env|printenv)\s*[)|\x60]`)
+	decodePipe = regexp.MustCompile(`(?i)` + decoding + `[^\n]*(?:` + toShell + `|\|\s*xargs\s[^\n]*\b(?:ba|z|da|k)?sh\b)|(?:^|[;&|]\s*)\$\((?:[^()\n]|\([^()\n]*\))*` + decoding + `|(?:\beval|\b(?:ba|z|da|k)?sh\s+(?:-\w*c|<<<)|(?:^|[\s;&|({"'])(?:source|\.|(?:ba|z|da|k)?sh))\s+["']?(?:\$\(|<\(|\x60)[^\n]*` + decoding +
+		`|\b(?:powershell|pwsh)(?:\.exe)?["']?\s[^\n]*[-/]e(?:c|nc?|nco[a-z]*)?\s+['"]?[A-Za-z0-9+/=]{16,}`)
+	// The program of node -e, python -c, php -r and the like.
+	inlineProgram = regexp.MustCompile(`(?i)\b(?:node|nodejs|deno|bun|tsx|python[\d.]*|pypy[\d.]*|py|php|ruby|perl|powershell|pwsh)(?:\.exe)?["']?\s(?:[^\n]*\s)?(?:-{1,2}\w*(?:[ecpr]|eval|print|command)|eval)["'= \t]`)
+	inlineDecoder = regexp.MustCompile(`(?i)\batob\s*\(|\bBuffer\b[^\n]*\b(?:base64|hex)\b|b(?:16|32|64|85)decode|a85decode|\ba2b_|\bcodecs\.decode|base64_decode|decode_?base64|decode64|FromBase64String|hex2bin|fromhex|unhexlify|\bunpack1?\b|\.pack\(|fromCharCode|str_rot13`)
+	inlineRunner  = regexp.MustCompile(`(?i)\b(?:eval|exec\w*|spawn\w*|fork|system|popen\w*|subprocess|passthru|shell_exec|proc_open|assert|iex|invoke-expression|runIn\w+|scriptblock|start-process)\b|\bFunction\s*\(`)
+	yamlObject    = regexp.MustCompile(`(?:!!|tag:yaml\.org,2002:)python/(?:object|module)\b|^%TAG\b[^\n]*python/|\n%TAG\b[^\n]*python/`)
+	allSecrets    = regexp.MustCompile(`(?i)\btoJSON\(\s*secrets\s*\)`)
+	sentSecret    = regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^\n]*(?:\s-d|\s-F|\s-T|--data[a-z-]*|--form|--upload-file|--post-data)[ =][ ]*(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s"'\n])*(?:"(?:[^"\\\n]|\\.)*|'[^'\n]*)?\$\{\{\s*secrets\.`)
+	bareIP        = regexp.MustCompile(`https?://([0-9]{1,3}(?:\.[0-9]{1,3}){3})\b`)
+	privateIP     = regexp.MustCompile(`^(?:127|0|10|169\.254|192\.168|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])|172\.(?:1[6-9]|2[0-9]|3[01]))\.`)
+	envValue      = regexp.MustCompile(`(?m)=[ \t]*["']?([A-Za-z0-9+/_-]{12,}={0,2})["']?[ \t]*(?:#[^\r\n]*)?\r?$`)
+	pthImport     = regexp.MustCompile(`(?:^|[\r\n\x0b\x0c\x1c-\x1e\x{85}\x{2028}\x{2029}])import[ \t]`) // the line ends of Python
+	wrapperURL    = regexp.MustCompile(`(?m)^[ \t]*(?:distributionUrl|wrapperUrl)[ \t]*[=:][ \t]*(\S+)`)
+	wrapperOK     = regexp.MustCompile(`^https\\?://(?:services\.gradle\.org|downloads\.gradle\.org|repo\.maven\.apache\.org|repo1\.maven\.org)/`)
+	trustOff      = regexp.MustCompile(`\bGO(?:NO)?SUMDB=["']?(?:off|\*)|\bGOINSECURE=["']?[^\s"']|\bNODE_TLS_REJECT_UNAUTHORIZED=["']?0`)
+	pipTrust      = regexp.MustCompile(`(?m)^[ \t]*(?:--trusted-host\b|(?:-i|--index-url|--extra-index-url|-f|--find-links)[ =]+http://)`)
+	uvTrust       = regexp.MustCompile(`(?m)^[ \t]*(?:index-strategy[ \t]*=[ \t]*["']unsafe-|allow-insecure-host[ \t]*=[ \t]*\[[ \t\r\n]*["'])`)
+	rewrites      = regexp.MustCompile(`(?i)commit\b[^\n]*--amend`)
+	pushes        = regexp.MustCompile(`(?i)push\b[^\n]*(?:\s-[a-z]*f|--force)`)
+	setsDate      = regexp.MustCompile(`(?im)^[ \t@]*(?:date|time)[ \t]+[%0-9]|GIT_COMMITTER_DATE|Set-Date`)
 )
 
 // around yields where the pattern matches near one of the words. Trying it on
@@ -182,10 +194,40 @@ func (s *scanner) around(data []byte, re *regexp.Regexp, words ...string) iter.S
 	}
 }
 
+// each finds the matches one by one. Their number is not limited, and the list
+// of them would take more memory than the file.
+func each(re *regexp.Regexp, data []byte) iter.Seq[[]int] {
+	return func(yield func([]int) bool) {
+		for from := 0; from < len(data); {
+			at := re.FindSubmatchIndex(data[from:])
+			if at == nil {
+				return
+			}
+			for i := range at {
+				at[i] += from
+			}
+			if !yield(at) {
+				return
+			}
+			from = max(at[1], from+1)
+		}
+	}
+}
+
+// lowered keeps the place of every byte.
+func lowered(data []byte) []byte {
+	out := bytes.Clone(data)
+	for i, c := range out {
+		if 'A' <= c && c <= 'Z' {
+			out[i] = c + 'a' - 'A'
+		}
+	}
+	return out
+}
+
 // onLine is for a pattern that can begin far before the word, such as behind a
-// long encoded text. It looks at each byte once.
+// long encoded text. It looks at each byte about once.
 func (s *scanner) onLine(name, rule string, data, text []byte, re *regexp.Regexp, detail string, words ...string) {
-	const most = 1 << 20
 	next := 0
 	for line := range bytes.Lines(data) {
 		start := next
@@ -193,15 +235,13 @@ func (s *scanner) onLine(name, rule string, data, text []byte, re *regexp.Regexp
 		if !slices.ContainsFunc(words, func(word string) bool { return bytes.Contains(line, []byte(word)) }) {
 			continue
 		}
-		for part := range slices.Chunk(line, most) {
-			if s.done() {
-				return
-			}
-			if at := re.FindIndex(part); at != nil {
-				s.add(Review, rule, name, lineOf(text, start+at[0]), detail)
-				return
-			}
-			start += len(part)
+		// The whole line, however long: the end of a command tells what it does.
+		if s.done() {
+			return
+		}
+		if at := re.FindIndex(line); at != nil {
+			s.add(Review, rule, name, lineOf(text, start+at[0]), detail)
+			return
 		}
 	}
 }
@@ -262,7 +302,7 @@ func (s *scanner) sourceRules(name string, data []byte) {
 			}
 		}
 	}
-	if ext == ".pth" && !installed(path.Dir(name)) && !strings.HasPrefix(base, "__editable__") {
+	if ext == ".pth" && !installed(path.Dir(name)) {
 		whole(Review, "python-startup", pthImport, "Python runs this line at every start if the file is in the folder of its packages. Read it before you install this project.")
 	}
 	github := strings.Contains("/"+fold(name), "/.github/")
@@ -270,28 +310,27 @@ func (s *scanner) sourceRules(name string, data []byte) {
 	if github || ext == ".ps1" || ext == ".sh" || ext == ".bat" || ext == ".cmd" || ext == "" || bytes.Contains(data, []byte("base64 ")) || bytes.Contains(data, []byte("curl")) || bytes.Contains(data, []byte("wget")) {
 		commands = continued(data, commentMark(name), lineEnd(name))
 	}
-	s.onLine(name, "download-pipeline", commands, data, decodePipe, "An encoded text is decoded and started as a command. Decode it and read it first.", "base64 ", "owershell", "OWERSHELL", "owerShell", "pwsh")
+	plain := commands
+	if ext == ".ps1" || ext == ".bat" || ext == ".cmd" {
+		plain = lowered(commands) // capitals make no difference there
+	}
+	s.onLine(name, "download-pipeline", plain, data, decodePipe, "An encoded text is decoded and started as a command. Decode it and read it first.", "base64 ", "base32 ", "openssl ", "xxd ", "owershell", "OWERSHELL", "owerShell", "pwsh")
 	if re := decodedOther[ext]; re != nil {
-		for at := range s.around(commands, re, "eval", "assert", "romBase64String") {
-			s.add(Review, "decoded-code", name, lineOf(data, at), "This code decodes a text and runs the result. Find out what it runs.")
+		const detail = "This code decodes a text and runs the result. Find out what it runs."
+		found := len(s.Findings)
+		for at := range s.around(plain, re, "eval", "assert", "frombase64string") { // over several lines
+			s.add(Review, "decoded-code", name, lineOf(data, at), detail)
 			break
+		}
+		if len(s.Findings) == found {
+			s.onLine(name, "decoded-code", plain, data, re, detail, "eval", "assert", "frombase64string")
 		}
 	}
 	switch ext {
 	case ".sh", ".bash", ".zsh", ".yml", ".yaml", ".json", "":
 		s.onLine(name, "environment-upload", commands, data, sentEnv, "This command sends all environment variables to another machine. They often hold keys and passwords. Check where they go.", "env", "export -p")
 	}
-	seen := 0 // no call before this place, so look at each byte about once
-	for at := range s.around(data, allValues, "os.Environ", "process.env", "os.environ", "env::vars") {
-		if at < seen-600 {
-			seen = 0 // the next word starts at the top again
-		}
-		from, to := max(0, at-500, seen-40), min(len(data), at+600)
-		if seen = to; sending.Match(data[from:to]) {
-			s.add(Review, "environment-upload", name, lineOf(data, at), "This code reads all environment variables near a network call. They often hold keys and passwords. Check what it sends.")
-			break
-		}
-	}
+	s.environment(name, data)
 	switch {
 	case ext == ".yml" || ext == ".yaml":
 		find(Review, "unsafe-yaml", yamlObject, "This YAML file asks Python to build an object, which can run code. Check the value and what loads the file.", "!!python/", "yaml.org,2002:python/", "%TAG")
@@ -299,7 +338,7 @@ func (s *scanner) sourceRules(name string, data []byte) {
 			s.workflow(name, commands, data)
 		}
 	case strings.HasPrefix(base, ".env"):
-		for _, at := range envValue.FindAllSubmatchIndex(data, 200) {
+		for at := range each(envValue, data) {
 			value := strings.NewReplacer("-", "+", "_", "/").Replace(strings.TrimRight(string(data[at[2]:at[3]]), "="))
 			if plain, err := base64.RawStdEncoding.DecodeString(value); err == nil && (bytes.HasPrefix(plain, []byte("http://")) || bytes.HasPrefix(plain, []byte("https://"))) {
 				s.add(Review, "encoded-address", name, lineOf(data, at[2]), "This value is an encoded web address. Ordinary projects do not encode one. Find the code that uses it.")
@@ -312,7 +351,7 @@ func (s *scanner) sourceRules(name string, data []byte) {
 	case base == "makefile" || base == "gnumakefile":
 		whole(Review, "policy-override", trustOff, "The project switches off a check of downloaded code.")
 	case base == "gradle-wrapper.properties" || base == "maven-wrapper.properties":
-		for _, at := range wrapperURL.FindAllSubmatchIndex(data, 8) {
+		for at := range each(wrapperURL, data) {
 			if !wrapperOK.Match(data[at[2]:at[3]]) {
 				s.add(Review, "tool-override", name, lineOf(data, at[2]), "The project downloads its build tool from another place than its makers use. Check the address before you start the wrapper.")
 				break
@@ -339,7 +378,7 @@ func (s *scanner) workflow(name string, data, text []byte) {
 			return
 		}
 	}
-	for _, at := range bareIP.FindAllSubmatchIndex(data, 50) {
+	for at := range each(bareIP, data) {
 		if !privateIP.Match(data[at[2]:at[3]]) {
 			s.add(Review, "workflow-secrets", name, lineOf(text, at[0]), "A workflow contacts a bare network address instead of a name. Check what it sends there.")
 			return
@@ -387,14 +426,23 @@ func (s *scanner) longLines(name string, data []byte, config bool) {
 		return // the first three have their own rule
 	}
 	comment, last, note := -1, -1, false
+	steps := stairs{data: data, gradual: true}
+	calls := false // in the other files each word can be a command
+	switch path.Ext(matchBase(name)) {
+	case ".go", ".rs", ".py", ".js", ".cjs", ".mjs", ".jsx", ".ts", ".cts", ".mts", ".tsx", ".php":
+		calls = true
+	}
 	for start, at := range farText(data) {
 		if start != last {
 			line, _, _ := bytes.Cut(data[start:], []byte("\n"))
-			line = bytes.TrimSpace(line)
 			end := bytes.Index(line, []byte("*/"))
-			last, note = start, bytes.HasPrefix(line, []byte("*")) && (end < 0 || end == len(line)-2)
+			last, note = start, bytes.HasPrefix(bytes.TrimSpace(line), []byte("*")) && (end < 0 || end == len(bytes.TrimSpace(line))-2)
+			// A table in a test or a picture in a comment holds no command, and
+			// deeply nested code has such a gap before every line.
+			_, n := utf8.DecodeLastRune(data[:at])
+			note = note || calls && harmless(line[max(0, at-n-start):]) || steps.reach(start)
 		}
-		if note { // nearly always the text of a comment, so look further
+		if note { // look further
 			if comment < 0 {
 				comment = at
 			}
@@ -406,6 +454,42 @@ func (s *scanner) longLines(name string, data []byte, config bool) {
 	if comment >= 0 {
 		s.add(Review, "padded-source", name, lineOf(data, comment), farDetail)
 	}
+}
+
+// harmless tells a text that does nothing in a language with calls, such as the
+// head of a table or a sentence: it has no sign and no word that could start something.
+func harmless(text []byte) bool {
+	text = bytes.ReplaceAll(text, []byte(`(the "License");`), nil)
+	return plainSigns.Match(text) && !startingWords.Match(text)
+}
+
+var (
+	plainSigns    = regexp.MustCompile(`^[\pL\pN\s.,:%^~|/+*<>#'"_-]*$`)
+	startingWords = regexp.MustCompile(`(?i)\b(?:curl|wget|node|python3?|ruby|perl|php|deno|bun|npx|sh|bash|zsh|powershell|pwsh|cmd|import|export|from|require|require_once|include|include_once|load|system|spawn|source|eval|exec|new|await|delete|throw|yield|raise|print|echo|debugger)\b`)
+)
+
+// stairs follows the space at the start of each line. Nested code goes in by a
+// few columns at a time, from a place that everybody sees.
+type stairs struct {
+	data      []byte
+	at, width int
+	gradual   bool
+}
+
+// reach tells whether the line that starts there is such a step. The places
+// must come in their order.
+func (s *stairs) reach(start int) bool {
+	for s.at <= start && s.at < len(s.data) {
+		line, _, _ := bytes.Cut(s.data[s.at:], []byte("\n"))
+		s.at += len(line) + 1
+		text := bytes.TrimLeft(line, " \t")
+		space := line[:len(line)-len(text)]
+		if width := len(space) + (blank('\t')-1)*bytes.Count(space, []byte("\t")); bytes.IndexFunc(text, func(r rune) bool { return r > ' ' && blank(r) == 0 }) >= 0 { // else an editor shows an empty line
+			s.gradual = width <= 80 || s.gradual && width <= s.width+16
+			s.width = width
+		}
+	}
+	return s.gradual && s.width >= wideRun
 }
 
 const farDetail = "Text follows an unusually wide gap, where an editor does not show it. Inspect the full line."
@@ -497,4 +581,18 @@ func continued(data []byte, comment string, mark byte) []byte {
 		}
 	}
 	return out
+}
+
+// decodesInline tells a command that decodes a program and runs it at once.
+func decodesInline(line string) bool {
+	if decodePipe.MatchString(line) || decodedJS.MatchString(line) || decodedPy.MatchString(line) ||
+		inlineProgram.MatchString(line) && inlineDecoder.MatchString(line) && inlineRunner.MatchString(line) {
+		return true
+	}
+	for _, re := range decodedOther {
+		if re.MatchString(line) {
+			return true
+		}
+	}
+	return false
 }

@@ -31,7 +31,7 @@ func extraCandidate(name string) bool {
 	case "makefile", "gnumakefile", "dockerfile", "setup.py", "sitecustomize.py", "usercustomize.py", "conftest.py",
 		"gemfile", "rakefile", "extconf.rb", "composer.json", "build.rs", "generate.go", "main.go", ".envrc",
 		".gitmodules", ".mcp.json", ".devcontainer.json", "pnpmfile.cjs", ".pnpmfile.cjs",
-		"pnpmfile.mjs", ".pnpmfile.mjs", ".corepack.env", ".tool-versions":
+		"pnpmfile.mjs", ".pnpmfile.mjs", ".corepack.env", ".tool-versions", ".npm-extension.cjs":
 		return true
 	case "pre-commit", "pre-push", "post-checkout", "post-merge", "post-commit", "commit-msg", "prepare-commit-msg", "post-rewrite", "pre-rebase", "post-applypatch":
 		return true
@@ -120,6 +120,10 @@ func (s *scanner) extraRules(name string, data []byte) {
 			s.add(Review, "tool-override", name, 0, settingDetails["tool-override"])
 		}
 		return
+	case ".npm-extension.cjs":
+		if len(bytes.TrimSpace(data)) > 0 {
+			s.add(Review, "project-plugin", name, 0, "npm 12 runs this file during installation, also with install scripts disabled. Review it first.")
+		}
 	case ".pnpmfile.cjs", ".pnpmfile.mjs":
 		if len(bytes.TrimSpace(data)) > 0 {
 			s.add(Review, "project-plugin", name, 0, "pnpm runs this file during installation, also with install scripts disabled. Review it first.")
@@ -387,7 +391,7 @@ func (s *scanner) scriptPipelines(name string, doc manifest) {
 			lines = nil
 		}
 		for _, line := range append(lines, scriptCommand(entry)) {
-			if pipeInterpreter.MatchString(line) {
+			if pipeInterpreter.MatchString(line) || decodesInline(line) {
 				s.pipe(name, 0)
 				return
 			}

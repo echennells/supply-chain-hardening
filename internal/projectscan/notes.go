@@ -10,7 +10,10 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/echennells/supply-chain-hardening/internal/sources"
 )
 
 // Note tells the person what sch itself can stop in this project, so that they
@@ -25,21 +28,39 @@ type Note struct {
 }
 
 const (
-	maxNotes     = 12
-	maxLock      = 16 << 20
-	maxNoteBytes = 48 << 20
-	maxNames     = 6
-	maxRenamed   = 100000 // packages under another name in one lock file
+	maxNotes       = 12
+	maxLock        = 16 << 20
+	maxNoteBytes   = 48 << 20
+	maxMemberBytes = 32 << 20
+	maxNames       = 6
+	maxMembers     = 2000
+	maxRenamed     = 100000 // packages under another name in one lock file
 )
+
+// scriptsOff tells whether an .npmrc switches install scripts off. The last line
+// wins, and one below a [section] does not count.
+func scriptsOff(data []byte) (off bool) {
+	if section := regexp.MustCompile(`(?m)(?:^|\r)\s*\[`).FindIndex(data); section != nil {
+		data = data[:section[0]]
+	}
+	err := sources.Settings(".npmrc", data, func(v sources.Setting) {
+		if v.Keys[0] == "ignore-scripts" {
+			off = v.Value == "true"
+		}
+	})
+	return off && err == nil
+}
 
 // Names are shown only in the form that the registries give out.
 var packageName = regexp.MustCompile(`^(?:@[a-z0-9][a-z0-9._-]{0,40}/|[a-z0-9][a-z0-9._-]{0,40}/)?[a-z0-9][a-z0-9._-]{0,60}$`)
 
 func (s *scanner) note(rule, name, detail string, packages []string, total int) {
-	if len(s.Notes) == maxNotes {
-		s.Notes = append(s.Notes, Note{Rule: "limit", Path: ".", Detail: "There are more of these notes. Scan a smaller folder to see them."})
-	}
-	if len(s.Notes) > maxNotes {
+	// There is one of each of these two, and other notes must not hide it.
+	if len(s.Notes) >= maxNotes && rule != "own-scripts" && rule != "workspace-scripts" {
+		if !s.notesOver {
+			s.notesOver = true
+			s.Notes = append(s.Notes, Note{Rule: "limit", Path: ".", Detail: "There are more of these notes. Scan a smaller folder to see them."})
+		}
 		return
 	}
 	slices.Sort(packages)
@@ -54,9 +75,6 @@ func (s *scanner) notes(dirfd int, base, name string) {
 	limit := int64(maxFile)
 	switch base {
 	case "package.json":
-		if strings.Contains(name, "/") {
-			return // packages of a workspace: npm runs their scripts only with the top one's install
-		}
 	case "package-lock.json", "npm-shrinkwrap.json":
 		limit = maxLock
 	case "composer.json", ".npmrc":
@@ -72,13 +90,23 @@ func (s *scanner) notes(dirfd int, base, name string) {
 	if err != nil || !info.Mode().IsRegular() {
 		return
 	}
-	if info.Size() > limit || info.Size() > int64(maxNoteBytes-s.noteBytes) {
+	// The project's own package.json needs no budget, so that other files cannot use it up.
+	used, budget := &s.noteBytes, maxNoteBytes
+	if base == "package.json" && name != base {
+		used, budget = &s.memberBytes, maxMemberBytes
+	} else if base == "package.json" {
+		used, budget = new(int), maxFile
+	}
+	if info.Size() > limit || info.Size() > int64(budget-*used) {
+		if used == &s.memberBytes {
+			s.membersOver = true
+		}
 		if limit == maxLock && s.Extended {
 			s.unread(name, "Lock file exceeds the scan limit.")
 		}
 		return
 	}
-	s.noteBytes += int(info.Size())
+	*used += int(info.Size())
 	in := io.LimitReader(file, info.Size())
 	switch base {
 	case "package.json":
@@ -86,8 +114,7 @@ func (s *scanner) notes(dirfd int, base, name string) {
 	case "composer.json":
 		s.composerNotes(name, in)
 	case ".npmrc":
-		// The project decides itself then, so what sch sets is no help to explain.
-		if data, err := io.ReadAll(in); err == nil && bytes.Contains(bytes.ToLower(data), []byte("ignore-scripts")) {
+		if data, err := io.ReadAll(in); err == nil && scriptsOff(data) {
 			if s.keep(name) {
 				s.ownNpmrc[path.Dir(name)] = true
 			}
@@ -171,7 +198,7 @@ func readLock(file io.Reader) (l lockFile) {
 	}
 	report := func(odd, name string) {
 		if l.odd == "" && odd != "" {
-			l.odd = odd + label(name[:min(len(name), 200)]) + ". Compare it with the registry before you install."
+			l.odd = odd + strconv.Quote(label(name[:min(len(name), 200)])) + ". Compare it with the registry before you install."
 		}
 	}
 	found := false
@@ -258,7 +285,7 @@ func readLock(file io.Reader) (l lockFile) {
 	}
 	for _, r := range renamed {
 		if !asked[r] {
-			report("The lock file installs another package ("+label(r.real[:min(len(r.real), 200)])+") under a name that nothing in this file explains. An override in package.json can be the reason: ", r.name)
+			report("The lock file installs another package ("+strconv.Quote(label(r.real[:min(len(r.real), 200)]))+") under a name that nothing in this file explains. An override in package.json can be the reason: ", r.name)
 		}
 	}
 	l.clear = true
@@ -314,15 +341,45 @@ func (s *scanner) ownScripts(name string, in io.Reader) {
 		return
 	}
 	var own []string
-	for _, event := range []string{"preinstall", "install", "postinstall", "prepare"} {
+	for _, event := range installEvents {
 		if strings.TrimSpace(scriptCommand(pkg.Scripts[event])) != "" {
 			own = append(own, event)
 		}
 	}
-	if len(own) > 0 {
-		s.note("own-scripts", name, "The project has scripts of its own that start with an install ("+strings.Join(own, ", ")+"). With the settings of sch, npm 11 and older leave them out. "+
-			"If something is missing after an install, read the script and start it by its name: npm run "+own[0], nil, 0)
+	if name != "package.json" {
+		if len(own) > 0 && len(s.members) >= maxMembers {
+			s.membersOver = true
+		} else if len(own) > 0 && s.keep(name) {
+			s.members = append(s.members, path.Dir(name))
+		}
+		return
 	}
+	if len(own) > 0 {
+		s.note("own-scripts", name, "The project has scripts of its own that an install starts ("+strings.Join(own, ", ")+"). "+scriptsRun+
+			" If something is missing after an install, start the script by its name: npm run "+own[0], nil, 0)
+	}
+}
+
+// installEvents are the names that an install without arguments starts.
+// MEASURED: npm 11 and 12 start all of them, the other tools some.
+var installEvents = []string{"preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare", "dependencies"}
+
+// MEASURED, see "What a setting can stop" in docs/v3/project-review.md.
+const scriptsRun = "With the settings of sch, npm 11 and older leave them out. npm 12 and pnpm 11 and newer run them all the same. So do Yarn with preinstall, install and postinstall, and Bun and pnpm 10 if npm 12 is on the machine. " +
+	"Read them first, or install with --ignore-scripts (Yarn 4: --mode=skip-build)."
+
+// noteMembers names the other packages of the project that have such scripts. Which
+// of them belong to a workspace is for the tools to say: each reads the patterns in
+// its own way, and a package that is left out here would be one that nobody reads.
+func (s *scanner) noteMembers() {
+	if len(s.members) == 0 && !s.membersOver {
+		return
+	}
+	detail := "These folders hold packages with scripts that an install starts. An install at the top of the project does so for each package of its workspace, and one in the folder always does. " + scriptsRun
+	if s.membersOver {
+		detail += " There are too many package.json files to look at each of them."
+	}
+	s.note("workspace-scripts", "package.json", detail, s.members, len(s.members))
 }
 
 // Composer starts these by itself.

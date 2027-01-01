@@ -208,7 +208,7 @@ when you request `--strict`.
 | Signals | What to review |
 |---|---|
 | `policy-override` | A setting in `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `pnpm-workspace.yaml` or `bunfig.toml` may enable install scripts, shorten a release-age delay to less than one day, or leave all or nearly all packages out of it. Check the actual tool version and setting precedence. These findings do not change host scores. |
-| `project-plugin`, `agent-command` | Yarn plugins, pnpm config dependencies, a pnpmfile or project-selected agent commands. Review the sources before using the tool. |
+| `project-plugin`, `agent-command` | Yarn plugins, pnpm config dependencies, a pnpmfile, `.npm-extension.cjs` or project-selected agent commands. Review the sources before using the tool. |
 | `agent-hooks`, `workspace-server` | Project Claude settings and local MCP commands in selected VS Code, Cursor or project files. Inspect the triggers and arguments before enabling them. |
 | `container-host-init` | A [development container initialization command](https://containers.dev/implementors/json_reference/) can run on the host. |
 | `download-pipeline`, `network-and-process` | Selected build or startup files contain a download piped to an interpreter or network and process markers within four lines. A command that goes on in the next line is read as one. A file that is saved first and started by a later command is not found. These matches can include legitimate tooling and strings. They do not establish data flow. |
@@ -239,12 +239,12 @@ such as [GuardDog](https://github.com/DataDog/guarddog).
 | Rule | Evidence | Severity |
 |---|---|---|
 | `hidden-text` | 32 or more characters in a row that no editor shows | High |
-| `padded-source` | Code after a gap of 200 columns or more, also at the start of a line. Looked for in source files, hooks, a `Makefile` or `Dockerfile`, GitHub workflows, files without an ending that start with `#!`, and the commands in `package.json` and VS Code tasks. In a line that starts with `*`, as in a long comment: review | High |
+| `padded-source` | Code after a gap of 200 columns or more, also at the start of a line. Looked for in source files, hooks, a `Makefile` or `Dockerfile`, GitHub workflows, files without an ending that start with `#!`, and the commands in `package.json` and VS Code tasks. Review if the text behind the gap is only words and simple signs, as in a table or a picture, if the line starts with `*` as in a long comment, or if the lines before it go in step by step, as in deeply nested code | High |
 | `hidden-loader` | `require` stored under a short global name, or names as a code mangler writes them | High in a build configuration, an `init` file or a helper in `.vscode`, otherwise review |
-| `download-pipeline` | A VS Code task that starts when the folder is opened, or that such a task names in `dependsOn`, and gets something with `curl`, `wget`, `Invoke-WebRequest`, `Invoke-RestMethod`, `Start-BitsTransfer`, `DownloadFile`, `bitsadmin`, `certutil`, `msiexec`, `mshta` or `regsvr32`. What it does with it is not looked at. Your own machine and your own network do not count. An address in a variable does, because the scan cannot tell where it leads. An encoded text that such a task decodes and runs counts too | High |
+| `download-pipeline` | A VS Code task that starts when the folder is opened, or that such a task names in `dependsOn`, and gets something with `curl`, `wget`, `Invoke-WebRequest`, `Invoke-RestMethod`, `Start-BitsTransfer`, `DownloadFile`, `bitsadmin`, `certutil`, `msiexec`, `mshta` or `regsvr32`. What it does with it is not looked at. Your own machine and your own network do not count. An address in a variable does, because the scan cannot tell where it leads. An encoded text that such a task decodes and runs in one command counts too, with a shell or with `node -e`, `python -c` and the like | High |
 | `long-line` | A line of more than 3,000 characters in a build configuration | Review |
 | `decoded-code` | Code that decodes a text and runs it at once, or runs a text with `require` at hand. In a build configuration, any text that is run as code | Review |
-| `environment-upload` | All environment variables are read near a network call, or piped into `curl`. Handing them to a program that the project starts does not count | Review |
+| `environment-upload` | All environment variables are turned into a text, gone through one by one or given to a call near a network call, or sent with `curl` in one command. Handing them to a program that the project starts does not count. Code that goes through a file or a function of its own is missed | Review |
 | `encoded-address` | A web address in base64 in a `.env` file | Review |
 | `unsafe-yaml` | A YAML file that asks Python to build an object | Review |
 | `python-startup` | A `.pth` file with an `import` line, outside of a Python environment | Review |
@@ -255,7 +255,7 @@ such as [GuardDog](https://github.com/DataDog/guarddog).
 | `editor-trust` | Project settings that ask the editor to start tasks or trust every folder | Review |
 
 On 284 public projects, one had high findings: it carries known malware. Six of
-these rules also marked ordinary code, in eight projects, all as review.
+these rules also marked ordinary code, in nine projects, all as review.
 
 Limits:
 
@@ -270,9 +270,11 @@ Limits:
   `environment-upload` knows JavaScript, TypeScript, Python, Go, Rust and shell commands.
 - It does not read `node_modules`. It does read a Python environment that lies in the
   project.
+- The report counts the programs and the `node_modules` folders that it did not read.
+- The notes do not look at `package.yaml`, which pnpm also reads.
 - A file without an ending counts as a program, and is not read, if it has a zero byte
-  near its start and does not begin with `#!`. So does a large `.pth` file, such as a
-  model.
+  near its start and does not begin with `#!`. So does a large `.pth` file that begins
+  like a model. Any other large `.pth` file with a zero byte makes the scan incomplete.
 - A file of more than 16 MB, or more than 1 GB of source code, makes the scan
   incomplete.
 - Code without one of these forms gets no finding. No finding does not mean that a
@@ -301,6 +303,21 @@ MEASURED with harmless projects, each in a container without network:
 | `setup.py`, a Python build backend, `build.rs`, `Gemfile` | It runs | It runs |
 | A build configuration, a test, an npm script that you start | It runs | It runs |
 
+"Install script" stands for these names. MEASURED with an install without arguments
+that also installs a package, in the project itself:
+
+| Tool | Scripts that it starts |
+|---|---|
+| npm 11 and 12 | `preinstall`, `install`, `postinstall`, `prepublish`, `preprepare`, `prepare`, `postprepare`, `dependencies` |
+| pnpm 10 to 12, Bun | `preinstall`, `install`, `postinstall`, `preprepare`, `prepare`, `postprepare` |
+| Yarn 1 | `preinstall`, `install`, `postinstall`, `prepublish`, `prepare` |
+| Yarn 4 | `preinstall`, `install`, `postinstall` |
+
+An install at the top of a workspace also starts `preinstall`, `install` and
+`postinstall` of its packages, such as those in `packages/*`, and all but Yarn start
+their `prepare`, pnpm also `preprepare` and `postprepare`. MEASURED with one package manager on the machine at a time: what
+`sch apply` stops at the top, it stops there too.
+
 Opening a folder is no package manager at all. VS Code starts no task by itself
 since version 1.109, unless you allowed it in your own settings. Set
 `task.allowAutomaticTasks` to `off` there, also in editors built from VS Code.
@@ -320,7 +337,7 @@ sch verify --project --json
   `--fail-on=never` suppresses status 1. An incomplete check still returns 2.
 * For a new project, run `sch scan` once and read the result before you start
   anything. In a script you can join two commands, for example
-  `sch scan && npm run dev`. The shell then starts the second one only after
+  `sch scan --extended && npm run dev`. The shell then starts the second one only after
   status 0, which needs a complete scan without high findings. Scan the folder that
   holds the project's `package.json`.
 * A clean result is no permission to run a project. The scan knows a set of
@@ -341,7 +358,8 @@ status nor `complete`, also not with `--strict`.
 | Note | Meaning | What to do |
 |---|---|---|
 | `install-scripts` | The `package-lock.json` marks packages that have an install script. npm 11 and older run none of them with the settings of `sch`. Optional packages are left out. | Nothing, unless one of the named packages does not work. Then [let that one run](README.md#install-scripts). |
-| `own-scripts` | The project's own `preinstall`, `install`, `postinstall` or `prepare` is left out by npm 11 and older. | Read the script and start it by its name with `npm run`. |
+| `own-scripts` | The project has install scripts of its own. npm 11 and older leave them out with the settings of `sch`. npm 12, pnpm 11 and newer and Yarn run them all the same. | Read the script before the first install, or install without scripts as in the table above. If something is missing later, start the script by its name with `npm run`. A line `ignore-scripts=true` in the project's `.npmrc` stops npm, Bun and pnpm 10, MEASURED. pnpm 11 and 12 and Yarn do not read it there. |
+| `workspace-scripts` | Other folders of the project hold packages with install scripts. An install at the top starts those of its workspace. The scan does not tell which ones belong to it, since each tool reads the patterns in its own way. | The same. |
 | `composer-plugins` | The project allows plugins of Composer. With `--agent-host` the [wrapper](wrappers.md) leaves plugins out. | See the wrapper's guide for what is missing then. |
 | `composer-scripts` | Scripts that Composer starts by itself are left out after a full `sch apply`. | `COMPOSER_SKIP_SCRIPTS= composer install` for that command. |
 

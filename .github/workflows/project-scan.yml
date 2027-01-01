@@ -9,6 +9,7 @@ on:
       - 'cmd/sch/verify.go'
       - 'internal/verify/**'
       - 'internal/projectscan/**'
+      - 'internal/sources/**'
       - 'tests/projectscan/**'
       - '.github/workflows/project-scan.yml'
   pull_request:
@@ -17,6 +18,7 @@ on:
       - 'cmd/sch/verify.go'
       - 'internal/verify/**'
       - 'internal/projectscan/**'
+      - 'internal/sources/**'
       - 'tests/projectscan/**'
       - '.github/workflows/project-scan.yml'
   workflow_dispatch:

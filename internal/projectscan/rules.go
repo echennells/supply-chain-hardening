@@ -657,7 +657,7 @@ func (s *scanner) tasks(name string, doc fields) bool {
 			return false, false
 		}
 		t := startsHidden(line)
-		feeds := s.Extended && (pipeInterpreter.MatchString(line) || decodePipe.MatchString(line))
+		feeds := s.Extended && (pipeInterpreter.MatchString(line) || decodesInline(line))
 		pipe = pipe || feeds
 		f := facts{t.opens, feeds || s.Extended && downloads(line)}
 		seen[line] = f

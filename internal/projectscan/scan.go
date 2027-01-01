@@ -62,6 +62,8 @@ type Report struct {
 	Findings     []Finding `json:"findings"`
 	Excluded     []string  `json:"excluded,omitempty"`
 	BranchesLeft int       `json:"branch_tips_left_out,omitempty"`
+	Programs     int       `json:"programs_not_read,omitempty"`
+	Modules      int       `json:"module_folders_not_read,omitempty"`
 	Notes        []Note    `json:"notes,omitempty"`
 }
 
@@ -87,6 +89,12 @@ func (r Report) Print(w io.Writer) {
 	}
 	if r.SourceFiles > 0 {
 		fmt.Fprintf(w, "Looked for hidden code in %d source file(s).\n", r.SourceFiles)
+	}
+	if r.Programs > 0 {
+		fmt.Fprintf(w, "Did not read %d file(s) that look like a program or a model.\n", r.Programs)
+	}
+	if r.Modules > 0 {
+		fmt.Fprintf(w, "Did not read %d folder(s) with installed packages (node_modules).\n", r.Modules)
 	}
 	for _, name := range r.Excluded {
 		fmt.Fprintf(w, "Left out as you asked: %s\n", strconv.QuoteToASCII(name))
@@ -162,7 +170,15 @@ func InspectContext(parent context.Context, dir string, opt Options) Report {
 
 func within(ctx context.Context, scan func() Report, grace time.Duration) Report {
 	done := make(chan Report, 1)
-	go func() { done <- scan() }()
+	go func() {
+		defer func() {
+			// A mistake in a rule must not look like a scan that found nothing.
+			if recover() != nil {
+				done <- Report{Findings: []Finding{{Severity: Incomplete, Rule: "limit", Path: ".", Ref: "worktree", Detail: "The scan failed on a file of this project, and what it had found is lost. Scan its folders one by one, and report this fault of sch."}}}
+			}
+		}()
+		done <- scan()
+	}()
 	select {
 	case r := <-done:
 		return r
@@ -217,14 +233,20 @@ func inspectProject(ctx context.Context, dir string, opt Options) Report {
 
 func (s *scanner) finish() Report {
 	s.done()
-	s.Notes = slices.DeleteFunc(s.Notes, func(n Note) bool {
-		return (n.Rule == "install-scripts" || n.Rule == "own-scripts") && s.ownNpmrc[path.Dir(n.Path)]
-	})
+	s.noteMembers()
+	s.Notes = slices.DeleteFunc(s.Notes, func(n Note) bool { return n.Rule == "install-scripts" && s.ownNpmrc[path.Dir(n.Path)] })
+	for i, n := range s.Notes {
+		if (n.Rule == "own-scripts" || n.Rule == "workspace-scripts") && s.ownNpmrc["."] {
+			// MEASURED: pnpm 11 and 12, Yarn 1 and Yarn 4 do not read it there.
+			s.Notes[i].Detail += " The project's .npmrc switches them off, but only for npm, Bun and pnpm 10."
+		}
+	}
 	for name, met := range s.exclude {
 		if met {
 			s.Excluded = append(s.Excluded, label(name))
 		} else {
-			s.note("exclude", name, "The scan met no file or folder of this name to leave out.", nil, 0)
+			// Also if there are too many other notes.
+			s.Notes = append(s.Notes, Note{Rule: "exclude", Path: label(name), Detail: "The scan met no file or folder of this name to leave out."})
 		}
 	}
 	sort.Strings(s.Excluded)
@@ -261,9 +283,10 @@ type scanner struct {
 	ctx                                     context.Context
 	ref, commit                             string
 	left, entries, start, gitBytes          int
-	noteBytes, kept                         int
+	noteBytes, memberBytes, kept            int
+	members                                 []string
 	sourceBytes                             int64
-	sourceOver                              bool
+	sourceOver, membersOver, notesOver      bool
 	initFiles, exclude, ownNpmrc            map[string]bool
 	python                                  shadows
 	accepted                                []string
@@ -441,6 +464,8 @@ func (s *scanner) walk(d *os.File, prefix string, depth int) {
 			if skipDir(base) {
 				if entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 					s.skipLink(name)
+				} else if base == "node_modules" {
+					s.Modules++
 				}
 				if s.Extended && base == "node_modules" && strings.Contains("/"+fold(prefix)+"/", "/skills/") {
 					s.add(Review, "skill-modules", name, 0, "A skill for an AI agent brings its own packages, which this scan does not read. Inspect them before an agent uses the skill.")

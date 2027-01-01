@@ -4,6 +4,7 @@ package projectscan
 
 import (
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -204,7 +205,7 @@ func TestNotes(t *testing.T) {
 	dir := write(t, map[string]string{
 		"package-lock.json":       lock,
 		"package.json":            `{"scripts":{"prepare":"husky","postinstall":"x","test":"y"}}`,
-		"packages/a/package.json": `{"scripts":{"postinstall":"x"}}`,
+		"packages/a/package.json": `{"scripts":{"test":"x"}}`,
 		"web/composer.json":       `{"config":{"allow-plugins":{"symfony/flex":true,"a/b":false}},"scripts":{"post-autoload-dump":"x","lint":"y"}}`,
 		"api/composer.json":       `{"config":{"allow-plugins":{"a/b":false}},"scripts":{"lint":"y"}}`,
 		"old/package-lock.json":   `{"lockfileVersion":1,"dependencies":{"bcrypt":{"version":"5"}}}`,
@@ -241,5 +242,256 @@ func TestNotes(t *testing.T) {
 	}
 	if len(s.Notes) != maxNotes+1 || s.Notes[maxNotes].Rule != "limit" {
 		t.Errorf("%d notes", len(s.Notes))
+	}
+	if s.note("own-scripts", "package.json", "z", nil, 0); s.Notes[len(s.Notes)-1].Rule != "own-scripts" {
+		t.Error("other notes hide the one about install scripts")
+	}
+}
+
+// An install at the top also starts the scripts of a workspace. No pattern and no
+// other file may hide one.
+func TestWorkspaceScripts(t *testing.T) {
+	own, none := `{"scripts":{"postinstall":"x"}}`, `{"scripts":{"test":"x"}}`
+	both := []string{"packages/a", "packages/b"}
+	for _, c := range []struct {
+		top, a string
+		want   []string
+	}{
+		{`{"workspaces":["packages/*"]}`, own, both}, {`{"workspaces":["{packages/*,apps/*}"]}`, own, both}, {`{"workspaces":["!!packages/*"]}`, own, both},
+		{`{}`, own, both}, {"\ufeff" + `{"workspaces":["packages/*"]}`, "\ufeff" + own, both}, {`{}`, none, both[1:]},
+		{`{}`, `{"scripts":{"prepublish":"x"}}`, both}, {`{}`, `{"scripts":{"postprepare":"x"}}`, both}, {`{}`, `{"scripts":{"dependencies":"x"}}`, both},
+	} {
+		dir := write(t, map[string]string{"package.json": c.top, "packages/a/package.json": c.a, "packages/b/package.json": own, "node_modules/c/package.json": own})
+		notes := Inspect(dir, Options{}).Notes
+		if len(notes) != 1 || notes[0].Rule != "workspace-scripts" || !slices.Equal(notes[0].Packages, c.want) {
+			t.Errorf("%+v: %+v", c, notes)
+		}
+	}
+	if notes := Inspect(write(t, map[string]string{"package.json": `{"workspaces":["a"]}`, "a/package.json": none}), Options{}).Notes; notes != nil {
+		t.Errorf("%+v", notes)
+	}
+}
+
+func TestNotesOfTheTopOnly(t *testing.T) {
+	own, lock := `{"scripts":{"postinstall":"x"}}`, `{"packages":{"node_modules/bcrypt":{"hasInstallScript":true}}}`
+	rules := func(files map[string]string) (rules []string) {
+		for _, n := range Inspect(write(t, files), Options{}).Notes {
+			rules = append(rules, n.Rule)
+		}
+		return rules
+	}
+	// npm reads the .npmrc beside this file, and runs none of these then.
+	if got := rules(map[string]string{"package-lock.json": lock, ".npmrc": "ignore-scripts=true"}); got != nil {
+		t.Error(got)
+	}
+	if got := rules(map[string]string{"package-lock.json": lock, "a/.npmrc": "ignore-scripts=true"}); !slices.Equal(got, []string{"install-scripts"}) {
+		t.Error(got)
+	}
+	dir := write(t, map[string]string{"package.json": `{"scripts":{"prepare":"x"}}`, "a/package.json": own})
+	s := fixture()
+	s.memberBytes, s.noteBytes = maxMemberBytes, maxNoteBytes
+	d, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	a, err := os.Open(filepath.Join(dir, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	s.notes(int(d.Fd()), "package.json", "package.json")
+	s.notes(int(a.Fd()), "package.json", "a/package.json")
+	if s.noteMembers(); len(s.Notes) != 2 || s.Notes[0].Rule != "own-scripts" || !strings.Contains(s.Notes[1].Detail, "too many") {
+		t.Errorf("%+v", s.Notes)
+	}
+	s = fixture()
+	s.members = make([]string, maxMembers)
+	s.notes(int(a.Fd()), "package.json", "a/package.json")
+	if s.noteMembers(); len(s.members) != maxMembers || !strings.Contains(s.Notes[0].Detail, "too many") {
+		t.Errorf("%d %+v", len(s.members), s.Notes)
+	}
+}
+
+// Text behind a wide gap is no attack if it does nothing.
+func TestGapsWithoutCommands(t *testing.T) {
+	gap := strings.Repeat(" ", 214)
+	stairs := ""
+	unseen := "" // an editor shows empty lines
+	for i := 80; i < 216; i += 15 {
+		unseen += strings.Repeat(" ", i) + "\u200b\n"
+	}
+	for i := range 130 {
+		stairs += strings.Repeat("  ", i) + "foo(1) do\n"
+	}
+	for _, c := range []struct{ name, text, want string }{
+		{"a.go", "package a\n// endpoints." + gap + "//\n", "review"},
+		{"a.rs", "let want = \"\n" + gap + "^\n\";", "review"},
+		{"a_test.py", "x = \"\"\"\nName" + gap + "12 kB/s\n\"\"\"", "review"},
+		{"a.rb", stairs, "review"}, {"o.js", "a()" + gap + "é b", "review"},
+		{"g.js", "a()" + gap + ";global.i ('5-1')", "high"}, {"h.js", "a()" + gap + ";global.i?.('5-1')", "high"}, {"i.js", "a()" + gap + "export*from'./x.js'", "high"},
+		{"j.js", "a()" + gap + "new global.X", "high"}, {"k.js", "a()" + gap + "global.i/**/('5-1')", "high"}, {"b.rs", "let a;" + gap + "run!(\"x\")", "high"},
+		{"b.py", "a = 1" + gap + "f (1)", "high"}, {"c.rb", "a = 1" + gap + "IO.popen './x'", "high"}, {"l.js", unseen + strings.Repeat(" ", 216) + "global.i('5-1');", "high"},
+		{"m.js", "/*\n" + gap + "* text (1)\n*/", "review"}, {"n.js", "a\n" + gap + "* 2 */ x()", "high"},
+		{"f.js", "/*\n" + gap + "Licensed under a License (the \"License\");\n*/", "review"},
+		{"e.sh", "true" + gap + "; payload", "high"},
+		{"b.rb", strings.ReplaceAll(stairs, "  ", "\t"), "review"},
+		{"a.js", "x()" + gap + "require('./x')", "high"},
+		{"b.js", gap + "x = y", "high"},
+		{"c.js", "a\n" + gap + "//\n" + gap + "x()", "high"},
+		{"d.js", strings.Repeat(gap+"//\n", 9) + gap + "x()", "high"},
+		{"e.js", strings.Repeat("\t", 60) + "x()", "high"},
+		{"a.sh", "ls" + gap + "; ./x", "high"},
+		{"b.sh", "true" + gap + "\\\n" + gap + "/tmp/x", "high"},
+		{"c.sh", gap + "$X", "high"},
+		{"d.sh", gap + "node a", "high"},
+	} {
+		s := fixture()
+		s.Extended = true
+		s.sourceRules(c.name, []byte(c.text))
+		if len(s.Findings) != 1 || s.Findings[0].Rule != "padded-source" || s.Findings[0].Severity != c.want {
+			t.Errorf("%s: %+v, want %s", c.name, s.Findings, c.want)
+		}
+	}
+}
+
+func TestNothingIsPassedOverInSilence(t *testing.T) {
+	scan := func(name, text string) *scanner {
+		s := fixture()
+		s.Extended = true
+		dir := write(t, map[string]string{path.Base(name): text})
+		file, err := os.Open(filepath.Join(dir, path.Base(name)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		s.readSource(name, file)
+		return s
+	}
+	hidden, encoded := strings.Repeat("\u200b", 40), strings.Repeat("QUJD", 5000)
+	pipe := "echo " + encoded + " | base64 -d | sh\n"
+	for _, c := range []struct{ name, text, want string }{
+		{"a.ps1", `[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("` + encoded + `")) | iex`, "decoded-code"},
+		{"a.ps1", `IEX ([Text.Encoding]::UTF8.GetString([convert]::frombase64string("` + encoded + `")))`, "decoded-code"},
+		{"a.rb", "eval([" + strings.Repeat("101,", 9000) + `1].pack("c*"))`, "decoded-code"},
+		{"a.php", "<?php eval(\n  base64_decode(\n'" + encoded + "'));", "decoded-code"},
+		{"a.bat", "pOwErShElL -NoP -eNc " + encoded, "download-pipeline"},
+		{"a.sh", strings.Repeat("x", 1<<20-10) + "; base64 -d a | sh\n", "download-pipeline"}, // over the end of a part
+		{"a.py", strings.Repeat("e = os.environ.copy()\n", 1100), "environment-upload"},
+		{"a.sh", "\xff\xfe\n" + pipe, "download-pipeline"},
+		{"b.sh", "\xfe\xff\n" + pipe, "download-pipeline"},
+		{"tools/build", "#!/bin/sh\n# \x00\n" + pipe, "download-pipeline"},
+		{"__editable__.x.pth", "import os\n", "python-startup"},
+		{"a.sh", `eval "$(echo ` + strings.Repeat("QUJD", 300000) + ` | base64 -d)"`, "download-pipeline"},
+		{"a.ps1", `[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("` + strings.Repeat("QUJD", 300000) + `")) | iex`, "decoded-code"},
+		{"a.pth", "# \x00\n" + strings.Repeat("#\n", maxPth) + "import os\n", "unread"},
+		{"gradle/wrapper/gradle-wrapper.properties", strings.Repeat("distributionUrl=https\\://services.gradle.org/a.zip\n", 300) + "distributionUrl=https\\://gradle.example.test/a.zip\n", "tool-override"},
+		{".env", strings.Repeat("A=abcdefghijklmnop\n", 500) + "B=aHR0cHM6Ly94LmV4YW1wbGUudGVzdC9h\n", "encoded-address"},
+		{".github/workflows/a.yml", strings.Repeat("# http://127.0.0.1/\n", 500) + "run: curl http://203.0.113.5/a", "workflow-secrets"},
+	} {
+		if s := scan(c.name, c.text); !slices.ContainsFunc(s.Findings, func(f Finding) bool { return f.Rule == c.want }) || s.Programs != 0 {
+			t.Errorf("%s: %+v, want %s", c.name, s.Findings, c.want)
+		}
+	}
+	for name, text := range map[string]string{"tools/build": "//\x00\n" + hidden, "a.pth": "PK\x03\x04\x00" + strings.Repeat("a", maxPth), "b.pth": "\x80\x02\x00" + strings.Repeat("a", maxPth)} {
+		if s := scan(name, text); s.Programs != 1 || len(s.Findings) != 0 {
+			t.Errorf("%s: %d, %+v", name, s.Programs, s.Findings)
+		}
+	}
+
+	// The limit for all files is no property of the file that meets it.
+	s := fixture()
+	s.Extended, s.accepted, s.sourceBytes = true, []string{"a.js"}, maxSourceTotal
+	dir := write(t, map[string]string{"a.js": "x"})
+	file, err := os.Open(filepath.Join(dir, "a.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	s.readSource("a.js", file)
+	if s.Complete || len(s.Findings) != 1 || s.Findings[0].Rule != "limit" {
+		t.Errorf("%+v", s.Report)
+	}
+
+	dir = write(t, map[string]string{"node_modules/a/package.json": "{}", "b/node_modules/c.js": "x", "tools/run": "//\x00", "a.js": "x"})
+	var out strings.Builder
+	Inspect(dir, Options{Extended: true}).Print(&out)
+	if !strings.Contains(out.String(), "1 file(s) that look like a program") || !strings.Contains(out.String(), "2 folder(s) with installed packages") {
+		t.Error(out.String())
+	}
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(filepath.Join(dir, "a.js"), 0); err != nil {
+			t.Fatal(err)
+		}
+		if r := Inspect(dir, Options{Extended: true}); r.Complete {
+			t.Error("a source file that nobody can read is not reported")
+		}
+	}
+}
+
+// A limit that nobody hears about would be a way to hide a file.
+func TestLimitsAreReported(t *testing.T) {
+	deep := strings.Repeat("d/", maxDepth+2) + "package.json"
+	dir := write(t, map[string]string{"a.txt": "", "b/package.json": "{}", deep: "{}"})
+	big := func(name string, size int64) {
+		file, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		if err := file.Truncate(size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	big("big.js", maxSource+1)
+	big("package-lock.json", maxLock+1)
+	for _, name := range []string{"node_modules", "x.pth"} {
+		if err := os.Symlink("a.txt", filepath.Join(dir, name)); err != nil {
+			t.Skip(err)
+		}
+	}
+	r := Inspect(dir, Options{Extended: true})
+	met := map[string]bool{}
+	for _, f := range r.Findings {
+		met[f.Path] = met[f.Path] || f.Severity == Incomplete
+	}
+	folder := strings.TrimSuffix(strings.Repeat("d/", maxDepth+1), "/")
+	if r.Complete || r.SkippedLinks != 2 || !met["big.js"] || !met["package-lock.json"] || !met["x.pth"] || !met[folder] {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestSourceVariants(t *testing.T) {
+	wide := func(order int, text string) string {
+		out := []byte{0xff, 0xfe}
+		if order == 1 {
+			out = []byte{0xfe, 0xff}
+		}
+		for _, c := range []byte(text) {
+			pair := []byte{c, 0}
+			if order == 1 {
+				pair = []byte{0, c}
+			}
+			out = append(out, pair...)
+		}
+		return string(out)
+	}
+	pipe, past := "echo QUJD | base64 -d | sh\n", "date 01-01-20\ngit commit --amend -m x\ngit push --force\n"
+	gap := strings.Repeat(" ", wideRun)
+	for _, c := range []struct{ name, text, want string }{
+		{"a.sh", wide(0, pipe), "download-pipeline"}, {"a.sh", wide(1, pipe), "download-pipeline"},
+		{"a.sh", "echo QUJD |\n  base64 -d |\n  sh\n", "download-pipeline"},
+		{"a.ps1", past, "history-rewrite"}, {"a.cmd", past, "history-rewrite"}, {"a.sh", past, "history-rewrite"},
+		{"hooks/run", "true" + gap + "x", "padded-source"}, {".githooks/run", "true" + gap + "x", "padded-source"}, {"a.js", "x()" + gap + "x()", "padded-source"},
+		{".npm-extension.cjs", "module.exports = {}", "project-plugin"}, {"composer.json", `{"config":{"disable-tls":true}}`, "tls-disabled"},
+	} {
+		dir := write(t, map[string]string{c.name: c.text})
+		if r := Inspect(dir, Options{Extended: true}); !slices.ContainsFunc(r.Findings, func(f Finding) bool { return f.Rule == c.want }) {
+			t.Errorf("%s %.40q: %+v, want %s", c.name, c.text, r.Findings, c.want)
+		}
+	}
+	dir := write(t, map[string]string{"requirements.txt": "", "select.cp312-win_amd64.pyd": "MZ"})
+	if r := Inspect(dir, Options{Extended: true}); len(r.Findings) != 1 || r.Findings[0].Path != "select.cp312-win_amd64.pyd" {
+		t.Errorf("%+v", r.Findings)
 	}
 }

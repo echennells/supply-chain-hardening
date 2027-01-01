@@ -355,6 +355,14 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
     check('one physical scan per distinct commit',aliases['branch_tips_examined']==49 and
           aliases['files_examined']==tracked['files_examined'] and
           sum(f['ref'].startswith('refs/heads/same-') for f in aliases['findings'])==46)
+    for i in range(90):
+        git('update-ref','refs/heads/more-'+str(i),'HEAD')
+    many = scan(2,'--all-branches')
+    check('branches beyond the limit are counted',not many['complete'] and many['branch_tips_left_out']==139-many['branch_tips_examined']==11)
+    for i in range(90):
+        git('update-ref','-d','refs/heads/more-'+str(i))
+    for name in ('../x','.','..','/x',''):
+        check('no exclusion of '+repr(name),call(sch,'scan','--exclude',name,expected=(2,)).returncode==2)
     git('update-index','--add','--cacheinfo','160000,'+baseline+',.cursor')
     git('commit','-qm','unavailable settings')
     check('workspace submodule incomplete', any(f['rule']=='unread' and f['path']=='.cursor'
