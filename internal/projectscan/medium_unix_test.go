@@ -4,10 +4,13 @@ package projectscan
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func put(t *testing.T, root string, files map[string]string) {
@@ -167,6 +170,65 @@ func TestWorkingTreeEncoding(t *testing.T) {
 		}
 		if c.rule == "" && got != "" || c.rule != "" && got != c.rule+"vite.config.js" {
 			t.Errorf("%s: %+v", c.name, r.Findings)
+		}
+	}
+}
+
+func TestAttributePatterns(t *testing.T) {
+	root := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for _, c := range []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"*.js", "a/b.js", true},
+		{"/b.js", "a/b.js", false},
+		{"a/*.js", "a/b.js", true},
+		{"a/*.js", "a/c/b.js", false},
+		{"**/b.js", "b.js", true},
+		{"**/b.js", "a/c/b.js", true},
+		{"a/**", "a/c/b.js", true},
+		{"a/**", "a", false},
+		{"a/**/b.js", "a/b.js", true},
+		{"a/**/b.js", "a/c/d/b.js", true},
+		{"a/**/b.js", "c/a/b.js", false},
+		{"*.[rR][cC]", "a/x.rc", true},
+		{"*.[rR][cC]", "a/b.js", false},
+		{"a**/b.js", "abc/d/b.js", true},
+		{"/a**", "a/b/c.js", true},
+		{"[!a].js", "b.js", true},
+		{"\"a b.js\"", "a b.js", true},
+	} {
+		match := attributePattern(c.pattern)
+		if got := match == nil || match(c.name); got != c.want {
+			t.Errorf("%s %s: %v", c.pattern, c.name, got)
+		}
+		put(t, root, map[string]string{".gitattributes": c.pattern + " text=found\n"})
+		out, err := exec.Command("git", "-C", root, "check-attr", "text", "--", c.name).Output()
+		if got := strings.HasSuffix(strings.TrimSpace(string(out)), ": found"); err != nil || got != c.want {
+			t.Errorf("git says %v for %s %s: %v", got, c.pattern, c.name, err)
+		}
+	}
+}
+
+func TestAttributesAreBounded(t *testing.T) {
+	deep := strings.Repeat("a/", 2000) + "package.json"
+	files := []blob{{name: deep}}
+	for i := range 20000 {
+		files = append(files, blob{name: fmt.Sprintf("%d/package.json", i)})
+	}
+	var data strings.Builder
+	for i := range 99 {
+		fmt.Fprintf(&data, "**/a/**/a/**/b%d/package.json working-tree-encoding=UTF-16\na/**/%sb%d working-tree-encoding=UTF-16\n", i, strings.Repeat("a/", 900), i)
+	}
+	for _, text := range []string{data.String(), strings.Repeat("x", maxFile-99) + " working-tree-encoding=UTF-16\n"} {
+		s := fixture()
+		start := time.Now()
+		s.attributes(".gitattributes", []byte(text), files)
+		if spent := time.Since(start); spent > 10*time.Second {
+			t.Error(spent)
 		}
 	}
 }

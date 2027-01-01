@@ -183,12 +183,12 @@ func (s *scanner) inspect(name string, data []byte) {
 		if s.Extended {
 			s.scriptPipelines(name, pkg)
 		}
-		init, asset := false, false
+		init, asset, folder := false, false, false
 		for _, raw := range pkg.Scripts {
 			t := startsHidden(scriptCommand(raw))
-			init = init || t.init
-			asset = asset || t.asset || t.folder && mainAsset(data)
+			init, asset, folder = init || t.init, asset || t.asset || t.opens, folder || t.folder
 		}
+		asset = asset || folder && mainAsset(data)
 		if init {
 			s.add(Review, "npm-init", name, 0, "A package script invokes node init. Inspect the local entry point before running scripts.")
 		}
@@ -647,7 +647,7 @@ func (s *scanner) tasks(name string, doc fields) bool {
 					break
 				}
 				seen[line] = true
-				asset = asset || startsAsset(line)
+				asset = asset || startsAsset(line, true)
 				if s.Extended {
 					pipe = pipe || pipeInterpreter.MatchString(line)
 					near = near || nearbyCalls([]byte(line)) != 0

@@ -17,9 +17,18 @@ func (s *scanner) attributes(name string, data []byte, files []blob) {
 	if dir := path.Dir(name); dir != "." {
 		folder = dir + "/"
 	}
-	const many = 100 // patterns to compare, beyond which any file could be meant
+	const (
+		many = 100  // patterns to compare, beyond which any file could be meant
+		long = 2048 // bytes in a line, of which Git reads no more
+	)
 	patterns := make(map[string]bool)
 	converted := make(map[string]bool)
+	names := make([]string, len(files)) // folded, and empty for a file elsewhere
+	for i, f := range files {
+		if rest, ok := strings.CutPrefix(f.name, folder); ok && !attributesFile(f.name) {
+			names[i] = foldName(rest)
+		}
+	}
 	for raw := range bytes.Lines(data) {
 		// Git separates the words with these characters only.
 		words := strings.FieldsFunc(string(raw), func(r rune) bool { return strings.ContainsRune(" \t\r\n", r) })
@@ -27,10 +36,12 @@ func (s *scanner) attributes(name string, data []byte, files []blob) {
 			continue
 		}
 		patterns[words[0]] = true
-		every := strings.ContainsAny(words[0], `"\[`) || len(patterns) > many
-		for _, f := range files {
-			rest, inside := strings.CutPrefix(f.name, folder)
-			if inside && !attributesFile(f.name) && !converted[f.name] && (every || attributeMatch(words[0], rest)) {
+		match, every := attributePattern(words[0]), len(patterns) > many || len(raw) > long
+		for i, f := range files {
+			if s.done() {
+				return
+			}
+			if names[i] != "" && !converted[f.name] && (every || match == nil || match(names[i])) {
 				converted[f.name] = true
 				s.unread(f.name, "Git writes this file in another encoding than the one stored here. Scan the checked out files.")
 			}
@@ -50,36 +61,52 @@ func encodes(words []string) bool {
 	return false
 }
 
-// attributeMatch compares a pattern with a path below its folder. A pattern with
-// a slash means the whole path, and another one the last part.
-func attributeMatch(pattern, name string) bool {
-	pattern, name = foldName(pattern), foldName(name)
+// attributePattern prepares the comparison with a path below the folder of the
+// file. A pattern with a slash means the whole path, and another one the last
+// part. The result is nil for a form that is not followed here, such as a macro.
+func attributePattern(pattern string) func(name string) bool {
+	if strings.HasPrefix(pattern, "[attr]") || strings.ContainsAny(pattern, "\"\\") || strings.Contains(pattern, "[!") || strings.Contains(pattern, "[:") {
+		return nil
+	}
+	pattern = foldName(pattern)
 	if !strings.Contains(pattern, "/") {
-		return partMatch(pattern, path.Base(name))
+		return func(name string) bool { return partMatch(pattern, path.Base(name)) }
 	}
-	parts := strings.Split(strings.TrimPrefix(pattern, "/"), "/")
-	if strings.Count(pattern, "**") > 3 {
-		return partMatch(parts[len(parts)-1], path.Base(name))
-	}
-	return partsMatch(parts, strings.Split(name, "/"))
-}
-
-func partsMatch(pattern, name []string) bool {
-	if len(pattern) == 0 {
-		return len(name) == 0
-	}
-	if pattern[0] == "**" {
-		if len(pattern) == 1 {
-			return len(name) > 0
+	start := strings.Split(strings.TrimPrefix(pattern, "/"), "/")
+	var end []string
+	folders := 0
+	for i, part := range start {
+		if part == "**" {
+			folders++
+			end = start[i+1:]
+		} else if strings.Contains(part, "**") {
+			return nil
 		}
-		for i := range name {
-			if partsMatch(pattern[1:], name[i:]) {
-				return true
+	}
+	if folders > 1 {
+		return nil
+	}
+	if folders == 1 {
+		start = start[:len(start)-len(end)-1]
+	}
+	return func(name string) bool {
+		parts := strings.Split(name, "/")
+		middle := len(parts) - len(start) - len(end)
+		if middle < 0 || folders == 0 && middle > 0 || folders == 1 && len(end) == 0 && middle == 0 {
+			return false
+		}
+		for i, part := range start {
+			if !partMatch(part, parts[i]) {
+				return false
 			}
 		}
-		return false
+		for i, part := range end {
+			if !partMatch(part, parts[len(start)+middle+i]) {
+				return false
+			}
+		}
+		return true
 	}
-	return len(name) > 0 && partMatch(pattern[0], name[0]) && partsMatch(pattern[1:], name[1:])
 }
 
 func partMatch(pattern, name string) bool {

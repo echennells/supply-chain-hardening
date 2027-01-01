@@ -4,6 +4,7 @@ package projectscan
 
 import (
 	"encoding/json"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -70,25 +71,39 @@ func (s *scanner) terminal(name string, settings fields) {
 			t.programs[group] = nil // the shell of the user gets these
 		}
 	}
-	for group, programs := range t.programs {
-		args := t.args[group]
+	size := func(group string) (n int) {
+		for _, text := range slices.Concat(t.programs[group], t.args[group]) {
+			n += len(text) + 1
+		}
+		return n
+	}
+	// A long profile must not keep the others from being checked.
+	groups := slices.SortedFunc(maps.Keys(t.programs), func(a, b string) int {
+		if n := size(a) - size(b); n != 0 {
+			return n
+		}
+		return strings.Compare(a, b)
+	})
+	complete := true
+	for _, group := range groups {
+		programs, args := t.programs[group], t.args[group]
 		local = local || slices.ContainsFunc(args, func(a string) bool { return !plainFlag.MatchString(a) })
 		shells := []taskCommand{{args: args}}
 		for _, program := range programs {
 			shells = append(shells, taskCommand{command: program})
 			local = local || strings.Contains(program, "${workspace") || strings.ContainsAny(program, `/\`) && !systemFolder.MatchString(program)
 		}
-		more, complete := shellLines(shells, []string{""}, room)
+		more, all := shellLines(shells, []string{""}, room)
 		for _, line := range more {
 			room -= len(line)
 		}
 		lines = append(lines, more...)
-		if !complete || room < 0 {
-			s.unread(name, "The terminal settings are too long to check.")
-			break
-		}
+		complete = complete && all
 	}
-	if slices.ContainsFunc(lines, startsAsset) {
+	if !complete {
+		s.unread(name, "The terminal settings are too long to check.")
+	}
+	if slices.ContainsFunc(lines, func(line string) bool { return startsAsset(line, false) }) {
 		s.add(High, "runtime-asset", name, 0, "A terminal setting invokes a runtime with a font or image path. Inspect the target.")
 	}
 	if local && s.Extended {
@@ -96,4 +111,8 @@ func (s *scanner) terminal(name string, settings fields) {
 	}
 }
 
-func startsAsset(line string) bool { return startsHidden(line).asset }
+// startsAsset leaves out a task that only names a file: that opens it on Windows.
+func startsAsset(line string, task bool) bool {
+	t := startsHidden(line)
+	return t.asset || t.opens && !task
+}

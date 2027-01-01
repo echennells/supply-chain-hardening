@@ -271,8 +271,11 @@ The scan reads commands as `sh` and `cmd` split them, with quotes, redirections,
 substitutions and common wrappers such as `env`, `npx` and `sh -c`. It
 knows the options of Node, Deno, Bun and TypeScript runners that take a value or load
 a module. It expands no variable other than the project folder and the running
-Node, so it misses a command that takes a file name from another variable, from
-`xargs` or from a file, and a program that loads the file itself.
+Node. This is no complete list of ways to start a file. The scan misses a
+command that takes a file name or a program text from another variable, a
+substitution or `xargs`, one that changes the folder first, a folder with its own
+manifest, a wrapper that it does not know, and a program that loads the file itself.
+It does not report a task that has only the path of such a file as its command.
 
 The [rule list](../../internal/projectscan/rules.go) includes PostCSS, Tailwind,
 Vite, Next, Nuxt, Svelte, ESLint, webpack, Rollup, Astro, Babel, Prisma, Prettier,

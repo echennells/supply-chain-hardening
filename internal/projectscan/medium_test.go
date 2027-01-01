@@ -78,15 +78,24 @@ tail -n +2 a.png | node
 cat a.png ok.js | node
 cat < a.png | node
 cat a.png | tr -d x | sh
+grep -v x a.png | node
+{ cat a.png; } | node
+(cat a.png) |& node
+bash -login s.png
+bash -posix s.png
+bash s.png <(true)
 cat a.png | bash -s -- x
-./x.png
-exec ./x.png
 node -e "require('./a.png')"
 node -p "1" -r ./a.png
 deno eval "import './a.png'"
 f(){ node a.png; };f
 nodemon --watch src --exec "node -r ./a.png" ok.js`, "\n") {
 		if !startsHidden(line).asset {
+			t.Errorf("not found: %s", line)
+		}
+	}
+	for _, line := range []string{"./x.png", "exec ./x.png", "timeout -k 1 9s ./x.png"} {
+		if !startsHidden(line).opens {
 			t.Errorf("not found: %s", line)
 		}
 	}
@@ -140,11 +149,21 @@ python3 -c 1 a.png
 perl -pe 1 a.png
 node -e "require('./ok')('a.png')"
 cat a.svg | node ok.js
+npx -y svgo ./public/logo.svg
+npm exec --yes -- svgo ./logo.svg
+yarn -s svgo ./logo.svg
+bunx --bun svgo ./logo.svg
+dotenv -e .env -- convert ./a.svg ./a.png
+sudo -E optipng ./a.png
+xvfb-run -a inkscape ./a.svg ./b.png
+start-server-and-test start http://localhost:3000/favicon.ico test
+sed -i s/a/b/ logo.svg && node
+tail -c 10 a.mp4; echo ok | sh
 start ./logo.png
 .\logo.png
 open ./logo.png
 timeout 5 ffmpeg -i a.mp4 b.webm`, "\n") {
-		if got := startsHidden(line); got.init || got.asset {
+		if got := startsHidden(line); got.init || got.asset || got.opens {
 			t.Errorf("wrongly found: %s", line)
 		}
 	}
@@ -203,10 +222,12 @@ func TestOtherManifests(t *testing.T) {
 
 func TestFolderEntry(t *testing.T) {
 	for data, want := range map[string]int{
-		`{"main":"a.png","scripts":{"dev":"node ."}}`:           1,
-		`{"main":"./x/../a.png","scripts":{"dev":"node $PWD"}}`: 1,
-		`{"main":"a.js","scripts":{"dev":"node ."}}`:            0,
-		`{"main":"a.png","scripts":{"dev":"node a.js"}}`:        0,
+		`{"main":"a.png","scripts":{"dev":"node ."}}`:               1,
+		`{"main":"./x/../a.png","scripts":{"dev":"node $PWD"}}`:     1,
+		`{"main":"a.js","scripts":{"dev":"node ."}}`:                0,
+		`{"main":"a.png","Main":"a.js","scripts":{"dev":"node ."}}`: 1,
+		`{"Main":"a.png","scripts":{"dev":"node ."}}`:               0,
+		`{"main":"a.png","scripts":{"dev":"node a.js"}}`:            0,
 	} {
 		s := fixture()
 		s.inspect("package.json", []byte(data))
@@ -332,6 +353,8 @@ func TestOrdinaryShells(t *testing.T) {
 		`{"tasks":[{"command":"inkscape -f logo.svg -e logo.png","options":{"shell":{"executable":"bash","args":["-l","-c"]}}}]}`,
 		`{"tasks":[{"command":"magick","args":["-font","Inter.ttf","a.png"],"options":{"shell":{"args":["-l"]}}}]}`,
 		`{"options":{"shell":{"executable":"/bin/bash","args":["-l","-c"]}},"tasks":[{"command":"a"}` + many.String() + `]}`,
+		`{"tasks":[{"command":"./build/main.pdf"},{"command":"docs/manual.pdf"}]}`,
+		`{"tasks":[{"command":"optipng ./a.png","options":{"shell":{"args":["-NoProfile"]}}}]}`,
 	} {
 		s := fixture()
 		s.Extended = false
@@ -357,6 +380,36 @@ func TestTerminalTextIsBounded(t *testing.T) {
 		if spent := time.Since(start); spent > 10*time.Second {
 			t.Errorf("%.60s: %v", data, spent)
 		}
+	}
+}
+
+// The order of a JSON object is not fixed here. A long profile must not decide
+// whether another one is checked.
+func TestTerminalResultIsStable(t *testing.T) {
+	var many strings.Builder
+	for i := range 25 {
+		fmt.Fprintf(&many, `,"y%d"`, i)
+	}
+	for range 50 {
+		s := fixture()
+		s.accepted = []string{".vscode/settings.json"}
+		s.inspect(".vscode/settings.json", []byte(`{"terminal.integrated.profiles.linux":{"a":{"path":"node","args":["./a.woff2"]},"b":{"path":["y"`+many.String()+`],"args":["`+strings.Repeat("b ", 40000)+`"]}}}`))
+		if got := rulesOf(s.Report); got["runtime-asset"] != 1 || got["unread"] != 1 {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestManyFolderEntries(t *testing.T) {
+	var scripts strings.Builder
+	for i := range 20000 {
+		fmt.Fprintf(&scripts, `"a%d":"node .",`, i)
+	}
+	s := fixture()
+	start := time.Now()
+	s.inspect("package.json", []byte(`{"main":"a.js","scripts":{`+scripts.String()+`"b":"x"}}`))
+	if spent := time.Since(start); spent > 5*time.Second || len(s.Findings) != 0 {
+		t.Error(spent, s.Findings)
 	}
 }
 

@@ -12,7 +12,8 @@ import (
 var (
 	parentManifests = []string{"package.json", "package.json5", "package.yaml"}
 	parentSettings  = []string{"package.json", "package.json5", "package.yaml", "deno.json", "deno.jsonc", "pnpm-workspace.yaml", ".npmrc",
-		".yarnrc.yml", ".yarnrc", ".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain", "mise.toml", ".mise.toml", ".tool-versions"}
+		".yarnrc.yml", ".yarnrc", ".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain", "mise.toml", ".mise.toml",
+		"mise.local.toml", ".mise.local.toml", ".config/mise.toml", ".config/mise/config.toml", ".tool-versions"}
 )
 
 // parents looks for a project around the scanned folder. Without a package.json here

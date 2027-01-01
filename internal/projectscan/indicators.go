@@ -202,12 +202,12 @@ func packageManifest(name string, data []byte) (manifest, bool) {
 
 // mainAsset says whether a package.json names a font or an image as its program.
 func mainAsset(data []byte) bool {
-	var doc struct{ Main json.RawMessage }
+	var doc map[string]json.RawMessage
 	if json.Unmarshal(data, &doc) != nil && json.Unmarshal(jsonc(data), &doc) != nil {
 		return false
 	}
 	var name string
-	return json.Unmarshal(doc.Main, &name) == nil && assetName.MatchString(path.Clean(name))
+	return json.Unmarshal(doc["main"], &name) == nil && assetName.MatchString(path.Clean(name))
 }
 
 // manifestText replaces invalid UTF-8 in a package.json, as its readers do.

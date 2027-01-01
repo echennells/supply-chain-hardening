@@ -17,16 +17,23 @@ type word struct {
 	redirect byte
 }
 
+// simpleCommand has the words of one command. piped: it reads what the one before
+// it prints.
+type simpleCommand struct {
+	words []word
+	piped bool
+}
+
 type shellFrame struct {
 	command        []word
 	text           []byte
-	open           bool
+	open, piped    bool
 	quote, by, arg byte
 }
 
 // simpleCommands splits a line at the operators of sh, or of cmd on Windows. It
 // expands nothing. What a substitution in a word prints is unknown and left out.
-func simpleCommands(line string, windows bool) (out [][]word) {
+func simpleCommands(line string, windows bool) (out []simpleCommand) {
 	var f shellFrame
 	var outer []shellFrame
 	endWord := func() {
@@ -39,18 +46,18 @@ func simpleCommands(line string, windows bool) (out [][]word) {
 	endCommand := func() {
 		endWord()
 		if f.arg = 0; len(f.command) > 0 {
-			out = append(out, f.command)
-			f.command = nil
+			out = append(out, simpleCommand{f.command, f.piped})
+			f.command, f.piped = nil, false
 		}
 	}
 	leave := func() {
 		endCommand()
 		by := f.by
 		f, outer = outer[len(outer)-1], outer[:len(outer)-1]
-		if by == '(' {
-			f.command = nil // the name of a function, whose body follows
-		} else {
+		if by != '(' {
 			f.open = true
+		} else if len(f.command) == 1 {
+			f.command = nil // the name of a function, whose body follows
 		}
 	}
 	put := func(c byte) { f.text, f.open = append(f.text, c), true }
@@ -79,10 +86,11 @@ func simpleCommands(line string, windows bool) (out [][]word) {
 			put(next)
 		case !windows && c == '`' && f.by == '`':
 			leave()
-		case !windows && (c == '`' || c == '$' && next == '('):
+		case !windows && (c == '`' || next == '(' && (c == '$' || f.quote == 0 && (c == '<' || c == '>'))):
 			outer = append(outer, f)
-			f = shellFrame{by: c}
-			if c == '$' {
+			if f = (shellFrame{by: '$'}); c == '`' {
+				f.by = c
+			} else {
 				i++
 			}
 		case c == '"' && f.quote != 0:
@@ -94,11 +102,20 @@ func simpleCommands(line string, windows bool) (out [][]word) {
 		case c == ' ' || c == '\t' || c == '\r':
 			endWord()
 		case strings.IndexByte(";&|\n", c) >= 0:
+			empty := len(f.command) == 0 && !f.open
 			endCommand()
+			if c == '|' {
+				f.piped = next != '|'
+			} else if c != '\n' || !empty {
+				f.piped = false
+			}
+			if c == next || c == '|' && next == '&' {
+				i++
+			}
 		case c == '(':
 			endWord()
 			outer = append(outer, f)
-			f = shellFrame{by: c}
+			f = shellFrame{by: c, piped: f.piped}
 		case c == ')' && (f.by == '(' || f.by == '$'):
 			leave()
 		case c == ')':
@@ -129,8 +146,9 @@ func simpleCommands(line string, windows bool) (out [][]word) {
 type startScan struct {
 	windows bool
 	// Node starts "init", a runtime starts a font or an image, or Node starts the
-	// folder of the project, for which package.json names the file.
-	init, asset, folder bool
+	// folder of the project, for which package.json names the file. opens: the
+	// command is the path of such a file.
+	init, asset, folder, opens bool
 }
 
 // startsHidden looks for these in a command line. It finds direct commands and
@@ -154,8 +172,18 @@ func (t *startScan) read(line string, nested int) {
 	var printed []string
 	for _, command := range simpleCommands(line, t.windows) {
 		var args []string
+		words := command.words
+		for len(words) > 0 && slices.Contains(shellWords, words[0].text) {
+			words = words[1:]
+		}
+		if len(words) == 0 {
+			continue
+		}
+		if !command.piped {
+			printed = nil
+		}
 		input := printed
-		for _, w := range command {
+		for _, w := range words {
 			switch w.redirect {
 			case '<':
 				input = []string{w.text}
@@ -163,7 +191,7 @@ func (t *startScan) read(line string, nested int) {
 				args = append(args, w.text)
 			}
 		}
-		if len(args) > 0 && printers[program(args[0])] {
+		if len(args) > 0 && printers[program(args[0])] && !(program(args[0]) == "sed" && slices.ContainsFunc(args, inPlace)) {
 			printed = t.hidden(append(args[1:], input...))
 			continue
 		}
@@ -218,9 +246,13 @@ func (t *startScan) hidden(names []string) (out []string) {
 }
 
 var (
-	printers = map[string]bool{"cat": true, "type": true, "tail": true, "head": true, "tac": true, "sed": true, "more": true}
-	setters  = map[string]bool{"export": true, "declare": true, "typeset": true, "readonly": true, "set": true}
+	printers = map[string]bool{"cat": true, "type": true, "tail": true, "head": true, "tac": true, "sed": true, "more": true,
+		"grep": true, "awk": true, "cut": true, "sort": true, "base64": true}
+	setters = map[string]bool{"export": true, "declare": true, "typeset": true, "readonly": true, "set": true}
 )
+
+// inPlace is the option with which sed prints nothing.
+func inPlace(a string) bool { return strings.HasPrefix(a, "-i") || strings.HasPrefix(a, "--in-place") }
 
 func (t *startScan) command(args []string, input []string, nested int) {
 	if nested < 0 {
@@ -236,14 +268,16 @@ func (t *startScan) command(args []string, input []string, nested int) {
 		if !ok {
 			break
 		}
-		at := 1
+		at, unsure := 1, false
 		for ; at < len(args); at++ {
 			a, before := args[at], args[at-1]
 			if starter(a) {
 				break
 			}
 			t.variable(a, nested)
-			value := at > 1 && strings.HasPrefix(before, "-") && !strings.Contains(before, "=")
+			value := at > 1 && strings.HasPrefix(before, "-") && !strings.Contains(before, "=") && !strings.HasPrefix(a, "-")
+			// The word after an option is its value or already the program.
+			unsure = unsure || value && !amount.MatchString(a)
 			if at > 1 && slices.Contains([]string{"-S", "--split-string", "-c", "--call"}, before) {
 				t.read(a, nested-1)
 			}
@@ -251,7 +285,7 @@ func (t *startScan) command(args []string, input []string, nested int) {
 				!windowsFlag.MatchString(a) && !slices.Contains(words, a) {
 				if strings.ContainsAny(a, " \t") {
 					t.read(a, nested-1)
-				} else if program(args[0]) != "start" { // start opens an image in its viewer
+				} else if !unsure && program(args[0]) != "start" { // start opens an image in its viewer
 					t.direct(a)
 				}
 				return
@@ -301,8 +335,8 @@ func (t *startScan) command(args []string, input []string, nested int) {
 // direct is a program that a command names by its path. On Windows that opens an
 // image in its viewer.
 func (t *startScan) direct(name string) {
-	if !t.windows && strings.Contains(name, "/") {
-		t.file(name)
+	if !t.windows && strings.Contains(name, "/") && !strings.Contains(name, "://") {
+		t.opens = t.opens || assetName.MatchString(t.clean(name))
 	}
 }
 
@@ -418,10 +452,19 @@ func starter(s string) bool {
 		slices.Contains([]string{"eval", "cross-env-shell", "concurrently", "conc", "start-server-and-test", "cmd", "powershell", "pwsh"}, name)
 }
 
+var (
+	shellLetters = regexp.MustCompile(`^[-+][abcefhiklmnoprstuvxBCDEHOPT]+$`)
+	// Bash takes its long options with one dash too.
+	bashWord = regexp.MustCompile(`^--?(?:login|posix|noprofile|norc|noediting|restricted|verbose|debugger)$`)
+)
+
 func (t *startScan) shell(rest, input []string, nested int) {
 	for i := 0; i < len(rest); i++ {
 		a := rest[i]
-		if len(a) > 1 && (a[0] == '-' || a[0] == '+') && a[1] != '-' && strings.ContainsAny(a, "oO") {
+		if bashWord.MatchString(a) {
+			continue
+		}
+		if shellLetters.MatchString(a) && strings.ContainsAny(a, "oO") {
 			i++ // the name of a setting
 		}
 		switch {
@@ -438,7 +481,7 @@ func (t *startScan) shell(rest, input []string, nested int) {
 				t.read(strings.Join(rest[i+1:], " "), nested-1)
 			}
 			return
-		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "s"):
+		case shellLetters.MatchString(a) && a[0] == '-' && strings.Contains(a, "s"):
 			t.files(input)
 			return
 		case len(a) > 1 && (a[0] == '-' || a[0] == '+'):
