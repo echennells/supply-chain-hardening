@@ -265,6 +265,7 @@ apply and preflight take:
 verify takes:
   --project                     include a local project scan, independently of host counts
   --extended                    check additional files with --project
+  --accept-unread FILE          with --project, accept that this file stays unread (repeatable)
   --home-only                   root only, compare home files with the personal record (no tools)
   --strict                      also exit 1 on any WEAK row or project review item
   --verbose, -v                 print full rationale for every row

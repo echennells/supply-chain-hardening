@@ -40,7 +40,14 @@ Review other branches, builds and published artifacts before reuse.
 
 Use an ordinary account, a trusted build of sch and a quiet copy of the project.
 Choose the directory that contains the whole project, including its workspace
-settings. The scanner descends from there. It does not look in parent directories.
+settings. The scanner descends from there. It does not read parent directories,
+but it looks for the names of a few project files in them, up to your home folder:
+
+* Without a `package.json` in the scanned folder, npm, Yarn and Bun run the scripts
+  of the next one above. The scan then reports `unread` and is incomplete.
+* With its own `package.json`, the scan reports `parent-project` for review when a
+  folder above holds a manifest or settings of a package manager, Cargo, rustup, mise
+  or asdf, since these can apply here too.
 
 ```sh
 sch scan /path/to/project
@@ -52,7 +59,11 @@ untracked and ignored files. It skips `.git` and `node_modules`, does not
 descend through symbolic links and reports unreadable candidates. It returns
 0 for a completed check without high findings, 1 for high findings and 2
 for an incomplete check or usage error. With `--strict`, review items also
-return 1. Incomplete takes priority. Look for `complete`, `files_examined`,
+return 1. Incomplete takes priority. When you have looked at an unread file
+yourself, name it with `--accept-unread FILE`, with the path as in the report. It
+stays in the report as `accepted` and no longer makes the scan incomplete. You can
+repeat the option. It accepts that file on every branch of the scan, also after a
+later change, but no folder, no limit and no other kind of finding. Look for `complete`, `files_examined`,
 `branch_tips_examined` and `findings` in JSON. A zero file count means
 nothing matched the selected filenames.
 
@@ -184,12 +195,13 @@ when you request `--strict`.
 
 | Signals | What to review |
 |---|---|
-| `policy-override` | A literal setting in `.npmrc`, `.yarnrc.yml`, `pnpm-workspace.yaml` or `bunfig.toml` may enable install scripts or disable a release-age delay. Check the actual tool version and setting precedence. These findings do not change host scores. |
-| `project-plugin`, `agent-command` | Yarn plugin declarations or project-selected agent commands. Review the sources before using the tool. |
+| `policy-override` | A setting in `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `pnpm-workspace.yaml` or `bunfig.toml` may enable install scripts, disable a release-age delay or exempt every package from one. Check the actual tool version and setting precedence. These findings do not change host scores. |
+| `project-plugin`, `agent-command` | Yarn plugins, pnpm config dependencies, a pnpmfile or project-selected agent commands. Review the sources before using the tool. |
 | `agent-hooks`, `workspace-server` | Project Claude settings and local MCP commands in selected VS Code, Cursor or project files. Inspect the triggers and arguments before enabling them. |
 | `container-host-init` | A [development container initialization command](https://containers.dev/implementors/json_reference/) can run on the host. |
 | `download-pipeline`, `network-and-process` | Selected build or startup files contain a download piped to an interpreter or network and process markers within four lines. These matches can include legitimate tooling and strings. They do not establish data flow. |
-| `tool-override`, `tls-disabled`, `source-transport` | Inspect executable overrides, certificate settings or dependency origins in selected npm, Yarn, Cargo and submodule files. |
+| `tool-override` | A project file selects a program, a module or a variable such as `NODE_OPTIONS` for npm, pnpm, Yarn, Bun, Cargo, rustup, mise, asdf, Corepack, a VS Code task or terminal, or an agent. Inspect what it selects. |
+| `tls-disabled`, `source-transport` | Inspect certificate settings, proxies or dependency origins in selected npm, Yarn, pnpm, Bun, Cargo and submodule files. |
 | `native-helper`, `python-startup`, `external-generator` | Check a binary signature in a tool directory, a Python startup module or an external Go generation directive. A directive requires a separate generation step. |
 | `hook-change`, `source-change` | With a reviewed baseline, check newly introduced or edited npm hooks and selected dependency origin lines. Matches include additions and edits to lists, with limited syntax handling. |
 
@@ -197,7 +209,13 @@ See the [selected filenames](../../internal/projectscan/extended.go) and
 [baseline comparisons](../../internal/projectscan/changes.go). A match can be
 legitimate. The scanner does not parse arbitrary programs, resolve transitive
 imports, evaluate instructions in natural language or classify executable
-contents. Different formatting alone may change the result.
+contents.
+
+Settings are read as YAML, TOML, or the format of npm or Yarn 1, so quotes and
+different formatting do not change the result. A file that sch cannot read exactly,
+for example one with YAML anchors or an `.npmrc` name with a variable, is `unread`.
+Some settings are outside the scan: a `.env` file, which can hold secrets, a file that
+another setting names, and the settings of your own account.
 
 ## Use the same checks in the host workflow
 
@@ -215,8 +233,8 @@ sch verify --project --json
 * For a new project, run `sch scan` once and read the result before you start
   anything. In a script you can join two commands, for example
   `sch scan && npm run dev`. The shell then starts the second one only after
-  status 0, which needs a complete scan without high findings. Scan the folder that holds the project's `package.json`: npm, pnpm
-  and Yarn look for it in the folders above too, and the scan does not.
+  status 0, which needs a complete scan without high findings. Scan the folder that
+  holds the project's `package.json`.
 * A clean result is no permission to run a project. The scan knows a set of
   patterns, reads files at one point in time and starts nothing. A program can
   read other files, later changes and the rest of your environment, including
@@ -229,7 +247,7 @@ sch verify --project --json
 
 | Rule | Meaning | Next step |
 |---|---|---|
-| `npm-init` | A script in `package.json` directly invokes `node init` in a recognized command position. Review by itself, high with a sibling named `init` or a recognized entry under `init/`. | Inspect the script and its entry point, including the commit that introduced them. |
+| `npm-init` | A script in a package manifest invokes `node init`. Review by itself, high with a sibling named `init` or a recognized entry under `init/`. | Inspect the script and its entry point, including the commit that introduced them. |
 | `padded-config` | A wide horizontal gap precedes nonblank text in a selected build config. High. | View the entire line with whitespace visible and compare to a known good revision. |
 | `padded-helper` | A wide gap precedes text in an extensionless `init` or selected helper under `.vscode`. Review. | Check the full line and callers. |
 | `editor-delegate` | A helper directly under `.vscode` invokes an extensionless file there via a recognized runtime. Review. | Follow the chain from the task to the final file. |
@@ -237,8 +255,9 @@ sch verify --project --json
 | `ignore-markers` | At least two reported repository automation filenames appear as ignore entries. Review. | Inspect the change and push activity. |
 | `env-ignore-removed` | A selected ignore pattern is missing or negated compared with the baseline. Review. | Check whether secrets are still excluded. |
 | `new-script-prefix` | A new `node FILE &&` command precedes the baseline command in `dev`, `build`, `start` or `test`. Review. | Read the helper and confirm why it now runs first. |
-| `runtime-asset` | A package script or task appears to use a font or image as a runtime entry point. High. | Verify the target's type and purpose without launching it. |
+| `runtime-asset` | A package script, a task or a terminal setting starts a runtime or a shell with a font, an image or another media file. High. | Verify the target's type and purpose without launching it. |
 | `folder-open`, `hidden-startup` | A VS Code task requests automatic startup, with any trigger other than `default`, possibly with hidden output. Review. | Inspect the command, platform overrides and any delegated tasks before granting workspace trust. |
+| `parent-project` | A folder above the scanned one holds project files too. Review. | Scan that folder, or check its settings. |
 | `unread`, `limit` | A selected file, tree or branch was unreadable or a resource limit was reached. | Resolve the cause or review smaller directories separately. |
 
 [OpenSourceMalware's campaign research](https://opensourcemalware.com/blog/polinrider-redundancy-eslint-gitlab)
@@ -247,6 +266,18 @@ in legitimate projects. The scanner neither attributes a campaign nor interprets
 arbitrary shell or JavaScript. [VS Code workspace trust](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust)
 and [npm's explicit script behavior](https://docs.npmjs.com/cli/v11/commands/npm-run/#ignore-scripts)
 are independent of these checks.
+
+The scan reads commands as `sh` and `cmd` split them, with quotes, redirections,
+substitutions and common wrappers such as `env`, `npx` and `sh -c`. It
+knows the options of Node, Deno, Bun and TypeScript runners that take a value or load
+a module. It expands no variable other than the project folder and the running
+Node. This is no complete list of ways to start a file. The scan misses a
+command that takes a file name or a program text from another variable, a
+substitution or `xargs`, one that changes the folder first, a folder with its own
+manifest, a wrapper that it does not know, and a program that loads the file itself.
+A task whose whole command is the path of a PDF file is reported only if a task in the
+same file starts by itself. Windows shows such a file, but Linux and macOS run it if it
+is an executable script.
 
 The [rule list](../../internal/projectscan/rules.go) includes PostCSS, Tailwind,
 Vite, Next, Nuxt, Svelte, ESLint, webpack, Rollup, Astro, Babel, Prisma, Prettier,
@@ -271,6 +302,8 @@ key twice. It does the same for `taskSelector`, dotted task keys, a `__proto__`
 key, a line comment with a Unicode line separator and more than 1 MiB of
 combined command text.
 
+pnpm also reads `package.yaml` and `package.json5`, and the scan checks them like
+`package.json`. A script text over several lines in YAML is `unread`.
 pnpm 10, pnpm 11 and Yarn 1 also run a script that `package.json` gives as a
 list, joined with commas. The scan reads such a list in the same way.
 Like these tools, the scan replaces invalid UTF-8 in `package.json`.
@@ -281,6 +314,10 @@ and reports `unread` for the others.
 Only folders named exactly `.git` and `node_modules` are skipped.
 Reports show paths, rule descriptions and optional line numbers. File contents
 and script bodies are omitted. Review paths and ref names before sharing output.
+
+In a commit, `.gitattributes` can make Git write a file with other bytes than the
+stored ones. The scan reports `unread` for a selected file that this can concern, and for
+a selected file that Git LFS stores elsewhere, unless it is a font.
 
 Fonts and selected native binaries use a 4 KiB prefix. Git mode streams
 these objects and retains only their prefix. The aggregate limit for

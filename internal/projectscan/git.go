@@ -212,7 +212,7 @@ func (s *scanner) tree(g gitReader, oid string, baseline bool) {
 		}
 		name := string(raw)
 		// Tracked dependencies are project content. Apply normal selection limits.
-		if baseline && matchBase(name) != ".gitignore" && matchBase(name) != "package.json" && !(s.Extended && sourceFile(name)) {
+		if baseline && matchBase(name) != ".gitignore" && !manifestFile(name) && !(s.Extended && sourceFile(name)) {
 			continue
 		}
 		if fields[0] == "120000" || fields[0] == "160000" {
@@ -220,7 +220,7 @@ func (s *scanner) tree(g gitReader, oid string, baseline bool) {
 			continue
 		}
 		s.recordEntry(name)
-		if !s.selected(name) {
+		if !s.selected(name) && (baseline || !attributesFile(name)) {
 			continue
 		}
 		size, err := strconv.Atoi(fields[3])
@@ -237,7 +237,7 @@ func (s *scanner) tree(g gitReader, oid string, baseline bool) {
 			continue
 		}
 		if size > (128<<20)-s.gitBytes {
-			s.unread(name, "Git blob transport limit reached.")
+			s.add(Incomplete, "limit", ".", 0, "Git blob transport limit reached.")
 			return
 		}
 		s.gitBytes += size
@@ -252,7 +252,18 @@ func (s *scanner) tree(g gitReader, oid string, baseline bool) {
 	if len(files) == 0 {
 		return
 	}
-	consume := s.inspect
+	consume := func(name string, data []byte) {
+		switch {
+		case attributesFile(name):
+			s.attributes(name, data, files)
+		case s.Extended && binaryCandidate(name) && pointer(data):
+			s.add(Review, "native-helper", name, 0, "Git LFS keeps the content of this file in a tool directory elsewhere. Check the checked out file.")
+		case !fontFile(name) && pointer(data):
+			s.unread(name, "Git LFS keeps the content of this file elsewhere. Scan the checked out files.")
+		default:
+			s.inspect(name, data)
+		}
+	}
 	if baseline {
 		consume = s.readBase
 	}

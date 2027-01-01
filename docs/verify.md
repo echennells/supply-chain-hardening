@@ -213,6 +213,7 @@ The following describes ordinary verification. When explicitly requested,
 [`sch verify --project`](v3/project-review.md) adds an independent recursive
 file scan to the host report and exit decision. Its `project_scan` field
 is omitted by default. Add `--extended` for additional rules. Host counts remain unchanged.
+`--accept-unread FILE` lets one unread file of the project pass.
 
 Ordinary `sch verify` reports on the account's own defaults. **It does not judge the
 project in the current folder.** The files of a project change no row and no exit
