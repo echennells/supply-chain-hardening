@@ -242,11 +242,11 @@ func TestZshenvRefusals(t *testing.T) {
 // profile.d script, for every option the env layer depends on. The review's
 // x1 (one variable left) and x4 (another value) fail it.
 func TestZshenvBlockMatchesProfile(t *testing.T) {
-	tru, fls := true, false
+	tru := true
 	for _, o := range []Options{
 		{ReleaseAgeHours: 1, EnvLayer: true},
 		{ReleaseAgeHours: 48, EnvLayer: true, AgentHost: true},
-		{ReleaseAgeHours: 8760, EnvLayer: true, AgentHost: true, PythonSafePath: &fls},
+		{ReleaseAgeHours: 8760, EnvLayer: true, AgentHost: true, PythonSafePath: &tru},
 		{ReleaseAgeHours: 72, EnvLayer: true, UVExcludeNewerEnv: &tru, NpmVersions: []string{"11.5.0"}},
 		{ReleaseAgeHours: 72, EnvLayer: true, NpmVersions: []string{"10.9.0", "-"}, YarnVersion: "4.9.0", ComposerVersion: "2.8.0"},
 	} {
@@ -304,10 +304,10 @@ func TestZshenvParsesAndExportsInZsh(t *testing.T) {
 		}
 		t.Skipf("no zsh here: %v", err)
 	}
-	tru, fls := true, false
+	tru := true
 	for i, o := range []Options{
 		{ReleaseAgeHours: 1, EnvLayer: true},
-		{ReleaseAgeHours: 8760, EnvLayer: true, AgentHost: true, PythonSafePath: &fls},
+		{ReleaseAgeHours: 8760, EnvLayer: true, AgentHost: true, PythonSafePath: &tru},
 		{ReleaseAgeHours: 72, EnvLayer: true, UVExcludeNewerEnv: &tru, NpmVersions: []string{"10.9.0", "-"}, YarnVersion: "4.9.0", ComposerVersion: "2.8.0"},
 	} {
 		files, err := renderAll(o, Facts{Now: fixedTestNow})

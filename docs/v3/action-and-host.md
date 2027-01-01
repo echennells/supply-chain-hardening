@@ -36,9 +36,9 @@ In the same way `sch` refuses npm 12's extension file, which is code in the proj
 `ignore-extension=true` in the npmrc files, and the variable, which outranks the
 `.npmrc` of a project. In CI that is your own code.
 
-Two more variables are options of `sch` for a machine on which agents work
-(`--agent-host`), and the Action never sets them. `PYTHONSAFEPATH` stops a script from
-importing the file next to it. `UV_EXCLUDE_NEWER` makes `uv sync --locked` fail in a
+Two more variables are options of `sch`, and the Action never sets them.
+`PYTHONSAFEPATH` (`--python-safe-path`) stops a script from importing the file next to
+it. `UV_EXCLUDE_NEWER` (`--agent-host`, for a machine on which agents work) makes `uv sync --locked` fail in a
 project that sets its own date.
 
 One exception: npm's variables are set in CI too, although they outrank the project's

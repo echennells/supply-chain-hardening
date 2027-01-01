@@ -220,7 +220,8 @@ exit 1
 
 	// Verify SkippedProtections reports gaps and unchecked requirements.
 	s := render.Defaults()
-	s.AgentHost = true
+	on := true
+	s.AgentHost, s.PythonSafePath = true, &on
 	skips := SkippedProtections(s, r)
 	joined := strings.Join(skips, "\n")
 	for _, want := range []string{

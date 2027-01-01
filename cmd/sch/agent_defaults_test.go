@@ -16,9 +16,10 @@ func TestProfileAudience(t *testing.T) {
 		python, uv bool
 	}{
 		{nil, false, false},
-		{[]string{"--agent-host"}, true, true},
+		{[]string{"--agent-host"}, false, true},
 		{[]string{"--agent-host", "--python-safe-path=false"}, false, true},
-		{[]string{"--agent-host", "--uv-exclude-newer-env=false"}, true, false},
+		{[]string{"--agent-host", "--python-safe-path"}, true, true},
+		{[]string{"--agent-host", "--uv-exclude-newer-env=false"}, false, false},
 		{[]string{"--python-safe-path"}, true, false},
 		{[]string{"--uv-exclude-newer-env"}, false, true},
 		{[]string{"--agent-host", "--python-safe-path=false", "--uv-exclude-newer-env=false"}, false, false},

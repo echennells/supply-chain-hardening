@@ -87,8 +87,8 @@ func TestZSH2_5ZshenvNotes(t *testing.T) {
 }
 
 // ZSH2-5: root's refusal for --agent-host over a /etc/zshenv it does not
-// take names --env-layer=false --python-safe-path=false
-// --uv-exclude-newer-env=false (TestZSH2_5RefusalNamesTheWholeWayOut). Taken
+// take names --env-layer=false --uv-exclude-newer-env=false
+// (TestZSH2_5RefusalNamesTheWholeWayOut). Taken
 // together with --agent-host, those flags parse in one run, where
 // --env-layer=false alone is refused (POL1-7, exit 2). CONTROL: the
 // --env-layer=false alone case, refused.
@@ -97,7 +97,7 @@ func TestZSH2_5WayOutIsOneStep(t *testing.T) {
 		args []string
 		ok   bool
 	}{
-		{[]string{"--agent-host", "--env-layer=false", "--python-safe-path=false", "--uv-exclude-newer-env=false"}, true},
+		{[]string{"--agent-host", "--env-layer=false", "--uv-exclude-newer-env=false"}, true},
 		{[]string{"--python-safe-path", "--env-layer=false", "--python-safe-path=false"}, true},
 		{[]string{"--uv-exclude-newer-env", "--env-layer=false", "--uv-exclude-newer-env=false"}, true},
 		{[]string{"--agent-host", "--env-layer=false"}, false},
