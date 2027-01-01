@@ -29,16 +29,18 @@ func extraCandidate(name string) bool {
 	b, parent := matchBase(name), matchBase(path.Dir(name))
 	switch b {
 	case "makefile", "gnumakefile", "dockerfile", "setup.py", "sitecustomize.py", "usercustomize.py", "conftest.py",
-		"gemfile", "rakefile", "composer.json", "build.rs", "generate.go", "main.go", ".envrc", ".npmrc", ".yarnrc.yml",
-		"pnpm-workspace.yaml", "bunfig.toml", ".gitmodules", ".mcp.json", ".devcontainer.json", "pnpmfile.cjs", ".pnpmfile.cjs",
+		"gemfile", "rakefile", "extconf.rb", "composer.json", "build.rs", "generate.go", "main.go", ".envrc",
+		".gitmodules", ".mcp.json", ".devcontainer.json", "pnpmfile.cjs", ".pnpmfile.cjs",
 		"pnpmfile.mjs", ".pnpmfile.mjs", ".corepack.env", ".tool-versions":
+		return true
+	case "pre-commit", "pre-push", "post-checkout", "post-merge", "post-commit", "commit-msg", "prepare-commit-msg", "post-rewrite", "pre-rebase", "post-applypatch":
 		return true
 	case "mcp.json":
 		return parent == ".cursor" || parent == ".vscode"
 	case "settings.json", "settings.local.json":
 		return parent == ".claude"
 	case "devcontainer.json":
-		return strings.Contains("/"+foldName(name), "/.devcontainer/")
+		return strings.Contains("/"+fold(name), "/.devcontainer/")
 	}
 	return binaryCandidate(name) || strings.HasSuffix(b, ".gemspec") || settingsKind(name) != ""
 }
@@ -69,13 +71,29 @@ func universalMach(data []byte) bool {
 	return false
 }
 
+// toShell is a pipe, but not the second bar of ||, into a program that runs what it reads.
+const toShell = `[^|\r\n]\|&?[ \t]*(?:tee\b[^|\r\n]*\|&?[ \t]*)?[({"' \t]*` + setsValue +
+	`(?:sudo[ \t]+(?:-[ug][ \t]+\S+[ \t]+|-\S+[ \t]+)*)?(?:(?:/usr/bin/)?env[ \t]+(?:-\S+[ \t]+)*)?` + setsValue +
+	`["']?(?:/(?:usr/(?:local/)?)?bin/)?(?:(?:sh|bash|zsh|dash|cmd|powershell|pwsh)\b|` +
+	// These run what they read if no program is named, or if the given one says so.
+	`(?:python3?(?:\.[0-9]+)?(?:\.exe)?(?:[ \t]+(?-i:-(?:-[\w=.:,/-]*|[ABEIOPRSTWbdiqsuvx0-9]*)))*` +
+	`|(?:node(?:js)?|perl|ruby|php[0-9.]*|bun|deno)(?:\.exe)?(?:[ \t]+(?:run\b|(?-i:-(?:-[\w=.:,/-]*|[ABISTUWXbdinqsuvwx0-9]*))))*)` +
+	`(?:["'\x60\\]|[ \t]*(?:$|[;&|)#\r\n]|[0-9]?>|/dev/stdin\b|/dev/fd/0\b)|[ \t]+-[ce][ \t]*(?:\$?'[^'\r\n]*|"(?:[^"\\\r\n]|\\.)*|\\"[^"\\\r\n]*)\b(?:exec|eval)\b)` +
+	// A single - says so too, whatever options stand before it. -c, -e, -m, -n and -p name the code.
+	`|(?:python3?(?:\.[0-9]+)?|node(?:js)?|perl|ruby|php[0-9.]*|bun|deno)(?:\.exe)?(?:[ \t]+(?:run\b|(?-i:-(?:-|[A-Zabdf-loq-z])[\w=.:,/-]*)))*[ \t]+--?(?:[ \t\r\n"'\x60)\\;&|]|$))`
+
+// setsValue is any number of NAME=value before a command.
+const setsValue = `(?:\w+=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'|])*[ \t]+)*`
+
 var (
-	pipeInterpreter = regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^|\r\n]+\|[ \t]*(?:/bin/)?(?:sh|bash|zsh|python3?|node)\b`)
+	pipeInterpreter = regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^\r\n]*` + toShell +
+		`|\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b[^|\r\n]+\|[ \t]*(?:iex|Invoke-Expression)\b|\b(?:iex|Invoke-Expression)\b[^\r\n]*\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString)\b` +
+		`|(?:\b(?:sh|bash|zsh|eval|source)\b|(?:^|\s)\.)[ \t][^\r\n]*(?:\$\(|<\(|\x60)[ \t]*(?:curl|wget)\b`)
 	networkRead     = regexp.MustCompile(`(?i)\b(?:fetch\s*\(|requests\.(?:get|post)\s*\(|urlopen\s*\(|curl\b|wget\b|open-uri\b|net/http\b|reqwest::)`)
 	processLaunch   = regexp.MustCompile(`(?i)\b(?:child_process|eval\s*\(|exec\s*\(|subprocess\.|os\.system\s*\(|system\s*\(|command::new\s*\(|exec\.command\s*\(|shell_exec\s*\(|io\.popen\s*\()`)
 	runnerSetting   = regexp.MustCompile(`(?i)^(?:(?:build|target\..+)\.)?(?:script-shell|yarn-path|yarnPath|rustc-wrapper|rustc-workspace-wrapper|runner|linker)\s*[:=]\s*[^#\s]`)
 	authDisabled    = regexp.MustCompile(`(?i)^(?:strict-ssl|enableStrictSsl)\s*[:=]\s*["']?(?:0|false)["']?\s*(?:[#;]|$)`)
-	insecureSource  = regexp.MustCompile(`(?i)^(?:(?:@[^: ]+:)?registry|npmRegistryServer|url|index)\s*[:=]\s*["']?(?:http://|file:|ext::)`)
+	insecureSource  = regexp.MustCompile(`(?i)^(?:\[[^\]]*\]\s*)?(?:(?:@[^: ]+:)?registry|npmRegistryServer|url|index)\s*[:=]\s*["']?(?:http://|git://|file:|ext::)`)
 	remoteGenerator = regexp.MustCompile(`^//go:generate\s+.*(?:https?://|\bgo\s+run\s+[^\s]+@[^\s]+)`)
 )
 
@@ -113,6 +131,15 @@ func (s *scanner) extraRules(name string, data []byte) {
 			return
 		}
 		s.scriptPipelines(name, doc)
+		open := false
+		jsonValues(data, func(keys []string, value json.Token) {
+			if len(keys) == 2 && keys[0] == "config" {
+				open = open || keys[1] == "secure-http" && value == false || keys[1] == "disable-tls" && value == true
+			}
+		})
+		if open {
+			s.add(Review, "tls-disabled", name, 0, "The project lets Composer fetch packages without encryption. Review the sources.")
+		}
 		return
 	case "sitecustomize.py", "usercustomize.py":
 		if len(bytes.TrimSpace(data)) > 0 {
@@ -132,22 +159,63 @@ func (s *scanner) extraRules(name string, data []byte) {
 	if requirements(b) || workspaceFile(name) {
 		return
 	}
-	number := 0
-	for raw := range bytes.Lines(data) {
-		number++
+	comment, start := commentMark(name), 0
+	for raw := range bytes.Lines(continued(data, comment, lineEnd(name))) {
+		at := start
+		start += len(raw)
 		line := bytes.TrimSpace(raw)
-		if bytes.HasPrefix(line, []byte("#")) || bytes.HasPrefix(line, []byte("//")) {
+		if bytes.HasPrefix(line, []byte(comment)) {
 			continue
 		}
-		if pipeInterpreter.Match(line) {
-			s.pipe(name, number)
+		if found := pipeInterpreter.FindIndex(raw); found != nil {
+			// The match can begin lines earlier, at curl in a list of packages.
+			shell := bytes.TrimRight(raw[:found[1]], " \t\r\n;&|)#>")
+			s.pipe(name, lineOf(data, at+len(shell)-1))
 			return
 		}
 	}
 	// Co-occurrence is intentionally lower confidence. It does not establish
-	// data flow and is excluded from ordinary verification.
-	if near := nearbyCalls(data); near > 0 {
+	// data flow.
+	if near := nearbyCalls(data, comment); near > 0 {
 		s.add(Review, "network-and-process", name, near, "A selected build or startup file contains nearby network and process indicators. Review their relationship.")
+	}
+}
+
+var unsafeAddress = regexp.MustCompile(`(?i)^(?:(?:git\+)?http://|git://|https://[^#?]+\.(?:tgz|tar\.gz|tar|zip)(?:[#?].*)?$)`)
+
+// npm takes an address at one of these as a Git repository and any other as a file.
+var gitHost = regexp.MustCompile(`(?i)^https://(?:[^/@]*@)?(?:www\.)?(?:github\.com|gist\.github\.com|gitlab\.com|bitbucket\.org)/`)
+
+// addresses looks at packages that do not come from a registry.
+func (s *scanner) addresses(name string, data []byte) {
+	from, manager := false, false
+	visit := func(keys []string, value json.Token) {
+		text, ok := value.(string)
+		if !ok {
+			return
+		}
+		if keys[0] == "pnpm" {
+			keys = keys[1:]
+		}
+		switch {
+		case len(keys) == 1:
+			manager = manager || keys[0] == "packageManager" && strings.Contains(text, "://")
+		case len(keys) > 1:
+			switch keys[0] {
+			case "dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions":
+				lower := strings.ToLower(text)
+				from = from || unsafeAddress.MatchString(text) || strings.HasPrefix(lower, "https://") && !gitHost.MatchString(text) && !strings.Contains(lower, ".git#") && !strings.HasSuffix(lower, ".git")
+			}
+		}
+	}
+	if !jsonValues(data, visit) {
+		jsonValues(jsonc(data), visit) // Bun accepts comments
+	}
+	if from {
+		s.add(Review, "source-transport", name, 0, "A package comes from a web address or an unencrypted Git address instead of a registry. No release age applies to it. Verify the origin.")
+	}
+	if manager {
+		s.add(Review, "tool-override", name, 0, "The project names a web address as its package manager. Inspect it before you use Corepack.")
 	}
 }
 
@@ -198,15 +266,16 @@ func (s *scanner) workspace(name string, data []byte) {
 		}
 	case "settings.json", "settings.local.json":
 		var helper bool
-		for _, k := range []string{"apiKeyHelper", "otelHeadersHelper", "awsAuthRefresh", "awsCredentialExport"} {
+		for _, k := range []string{"apiKeyHelper", "otelHeadersHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh"} {
 			helper = helper || populated(obj[k])
 		}
 		status, ok := obj.child("statusLine")
+		files, fok := obj.child("fileSuggestion")
 		env, eok := obj.child("env")
-		if !ok || !eok {
+		if !ok || !eok || !fok {
 			s.unread(name, "Cannot parse agent command settings.")
 		}
-		if helper || populated(status["command"]) {
+		if helper || populated(status["command"]) || populated(files["command"]) {
 			s.add(Review, "agent-command", name, 0, "Project settings select an agent helper command. Review its purpose before trusting this workspace.")
 		}
 		if populated(env["PATH"]) || populated(env["NODE_OPTIONS"]) || populated(env["LD_PRELOAD"]) || populated(env["DYLD_INSERT_LIBRARIES"]) {
@@ -234,7 +303,7 @@ func (s *scanner) workspace(name string, data []byte) {
 					s.unread(name, "Cannot parse local tool server definition.")
 					continue
 				}
-				hasCommand = hasCommand || strings.TrimSpace(command) != ""
+				hasCommand = hasCommand || strings.TrimSpace(command) != "" || populated(item["headersHelper"])
 			}
 			if hasCommand {
 				s.add(Review, "workspace-server", name, 0, "The project defines a local tool server command. Review the executable and arguments before enabling it.")
@@ -265,7 +334,28 @@ func populated(raw []byte) bool {
 	return false
 }
 
-func nearbyCalls(data []byte) int {
+// commentMark is what starts a comment in this file. A shell takes a line that
+// starts with // as a command.
+func commentMark(name string) string {
+	switch path.Ext(matchBase(name)) {
+	case ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx", ".go", ".rs":
+		return "//"
+	}
+	return "#"
+}
+
+// lineEnd is the character with which a command goes on in the next line.
+func lineEnd(name string) byte {
+	switch path.Ext(matchBase(name)) {
+	case ".bat", ".cmd":
+		return '^'
+	case ".ps1":
+		return '`'
+	}
+	return '\\'
+}
+
+func nearbyCalls(data []byte, comment string) int {
 	if !networkRead.Match(data) || !processLaunch.Match(data) {
 		return 0
 	}
@@ -273,7 +363,7 @@ func nearbyCalls(data []byte) int {
 	for raw := range bytes.Lines(data) {
 		line++
 		trim := bytes.TrimSpace(raw)
-		if bytes.HasPrefix(trim, []byte("#")) || bytes.HasPrefix(trim, []byte("//")) {
+		if comment != "" && bytes.HasPrefix(trim, []byte(comment)) {
 			continue
 		}
 		if networkRead.Match(trim) {

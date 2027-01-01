@@ -17,33 +17,11 @@ import (
 
 var (
 	configName = regexp.MustCompile(`(?i)^(?:(?:postcss|tailwind|vite|next|nuxt|svelte|eslint|webpack|rollup|astro|babel|prisma|prettier|vitest|jest|tsup|rspack|playwright|cypress|vue)\.config|\.(?:eslint|prettier|babel|postcss)rc|gulpfile)\.[cm]?[jt]s$`)
-	// A shell command boundary keeps documentation and echo arguments out.
-	// This intentionally does not try to interpret an arbitrary shell. See
-	// startsHidden for other forms. Node drops "/" and "/." after a file name.
-	commandStart   = `(?i)(?:^|[;&|(\n])[ \t]*(?:[A-Za-z_][A-Za-z_0-9]*=(?:"[^"]*"|'[^']*'|[^ \t;&|]+)[ \t]+)*(?:(?:/usr/bin/)?env[ \t]+)?(?:sh[ \t]+-c[ \t]+["']?)?(?:/[^ \t;&|]+/)?`
-	runtimeOptions = `(?:\.exe)?[ \t]+(?:--?[a-z0-9_-]*(?:=[^ \t;&|]+)?[ \t]+)*`
-	initCommand    = regexp.MustCompile(commandStart + `node(?:js)?` + runtimeOptions + `["']?(?:\.[/\\])?init[/.]*["']?(?:$|[ \t;&|)\n\r])`)
-	assetCommand   = regexp.MustCompile(commandStart + `(?:node|nodejs|bun|deno)` + runtimeOptions + `(?:run[ \t]+)?["']?[^\s"';&|]+\.(?:woff2?|[to]tf|eot|png|jpe?g|ico|gif|webp|svg|bmp|pdf|mp[34])[/.]*(?:["' \t;&|)\n\r]|$)`)
 )
 
 // Match the selection rules portably, including in Git trees. Keep exact
 // path identities for reporting and for grouping packages and branches.
-// A Mac volume also opens a name in which one character stands for two or three
-// letters, and a few letters such as U+017F only fold by way of upper case. HFS+
-// and a case-insensitive ext4 folder ignore characters that show nothing.
-func matchBase(name string) string { return foldName(path.Base(name)) }
-
-func foldName(name string) string {
-	return joinedLetters.Replace(strings.Map(func(r rune) rune {
-		if r > unicode.MaxASCII && unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
-			return -1
-		}
-		return unicode.ToLower(unicode.ToUpper(r))
-	}, name))
-}
-
-var joinedLetters = strings.NewReplacer("\u00df", "ss", "\ufb00", "ff", "\ufb01", "fi", "\ufb02", "fl",
-	"\ufb03", "ffi", "\ufb04", "ffl", "\ufb05", "st", "\ufb06", "st")
+func matchBase(name string) string { return fold(path.Base(name)) }
 
 func initEntry(name string) bool {
 	if matchBase(path.Dir(name)) != "init" {
@@ -69,7 +47,7 @@ func blank(r rune) int {
 	switch {
 	case r == '\t':
 		return 4
-	case r == 0x2800, unicode.IsSpace(r), unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point):
+	case r == 0x2800, unicode.IsSpace(r), ignorable(r), unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point):
 		return 1
 	}
 	return 0
@@ -160,6 +138,9 @@ func (s *scanner) inspect(name string, data []byte) {
 	}
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	s.sources(name, data, false)
+	if s.Extended {
+		s.sourceRules(name, data)
+	}
 	if s.Extended && !manifestFile(name) {
 		s.extraRules(name, data)
 	}
@@ -182,11 +163,17 @@ func (s *scanner) inspect(name string, data []byte) {
 		s.recordScripts(name, pkg, false)
 		if s.Extended {
 			s.scriptPipelines(name, pkg)
+			if matchBase(name) == "package.json" {
+				s.addresses(name, data)
+			}
 		}
-		init, asset, folder := false, false, false
+		init, asset, folder, foreign, far := false, false, false, false, false
 		for _, raw := range pkg.Scripts {
-			t := startsHidden(scriptCommand(raw))
+			command := scriptCommand(raw)
+			t := startsHidden(command)
 			init, asset, folder = init || t.init, asset || t.asset || t.opens, folder || t.folder
+			foreign = foreign || s.Extended && t.foreign
+			far = far || s.Extended && strings.Contains(command, "\t") && hasFarText(command)
 		}
 		asset = asset || folder && mainAsset(data)
 		if init {
@@ -194,6 +181,11 @@ func (s *scanner) inspect(name string, data []byte) {
 		}
 		if asset {
 			s.add(High, "runtime-asset", name, 0, "A package script invokes a runtime with a font or image path. Inspect the target.")
+		} else if foreign {
+			s.add(Review, "runtime-asset", name, 0, "A package script starts a file with an ending that is not one of a script. Inspect the target.")
+		}
+		if far {
+			s.add(High, "padded-source", name, 0, farDetail)
 		}
 	case "tasks.json":
 		doc, ok := object(jsonc(data))
@@ -390,6 +382,9 @@ func (s *scanner) editorSettings(name string, data []byte) {
 		return
 	}
 	settings, ok := object(text)
+	if !ok && !bytes.Contains(data, []byte("task")) && !bytes.Contains(data, []byte("terminal")) && bytes.IndexByte(data, '\\') < 0 {
+		return // nothing here can name a task or a terminal
+	}
 	certain := true
 	defer func() { s.terminal(name, settings) }()
 	if ok && workspaceFile(name) {
@@ -410,6 +405,12 @@ func (s *scanner) editorSettings(name string, data []byte) {
 	}
 	for key := range settings {
 		certain = certain && !dottedTasks.MatchString(key)
+	}
+	if s.Extended {
+		tasks, trust := string(settings["task.allowAutomaticTasks"]), string(settings["security.workspace.trust.enabled"])
+		if tasks != "" && tasks != `"off"` && tasks != "false" || trust == "false" {
+			s.add(Review, "editor-trust", name, 0, "The project asks the editor to start tasks by itself or to trust every folder. VS Code takes neither from a project today, other editors may.")
+		}
 	}
 	if !certain {
 		s.unread(name, unclearTasks)
@@ -513,6 +514,60 @@ func (s *scanner) platformTasks(doc fields) (scopes map[string]taskScope, tasks 
 	return scopes, tasks, unclear, true
 }
 
+// dependsOn gives the labels of the tasks that VS Code starts before this one.
+func dependsOn(raw json.RawMessage) (labels []string) {
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) != nil {
+		list = []json.RawMessage{raw}
+	}
+	for _, one := range list {
+		var label string
+		if json.Unmarshal(one, &label) != nil {
+			if of, ok := object(one); ok {
+				_ = json.Unmarshal(of["task"], &label)
+			}
+		}
+		if label != "" {
+			labels = append(labels, label)
+		}
+	}
+	return labels
+}
+
+type step struct {
+	label, id     string
+	starts, loads bool // by itself when the folder opens; something from another machine
+	needs         []string
+}
+
+// loadsByItself looks for a task that downloads among those that start by
+// themselves and those that they need.
+func loadsByItself(steps []step) bool {
+	named := make(map[string][]step)
+	var next []step
+	for _, one := range steps {
+		if one.starts {
+			next = append(next, one)
+		}
+		named[one.label] = append(named[one.label], one)
+		if one.id != "" && one.id != one.label {
+			named[one.id] = append(named[one.id], one)
+		}
+	}
+	for len(next) > 0 {
+		one := next[len(next)-1]
+		next = next[:len(next)-1]
+		if one.loads {
+			return true
+		}
+		for _, label := range one.needs {
+			next = append(next, named[label]...)
+			delete(named, label) // each one once
+		}
+	}
+	return false
+}
+
 // taskOptions returns the shell that a section sets, if any, and its variables
 // that make a program load a file. VS Code ignores a value of another type, so
 // that is no reason to stop. It is not clear which of two equal keys counts.
@@ -589,24 +644,30 @@ func (s *scanner) tasks(name string, doc fields) bool {
 	}
 	text, built := 0, 0
 	long := func() bool { return text > maxTaskText || built > maxBuiltText }
-	seen := make(map[string]bool) // whether a line opens a hidden file
-	var auto, hidden, asset, pipe, shell, near, document bool
-	check := func(line string) (opens bool) {
+	type facts struct{ opens, loads bool } // a hidden file; something from another machine, or a program from a text
+	seen := make(map[string]facts)
+	var steps []step
+	var auto, hidden, asset, foreign, pipe, shell, near, far, document bool
+	check := func(line string) (opens, loads bool) {
 		built += len(line)
-		if opens, known := seen[line]; known || long() {
-			return opens
+		if f, known := seen[line]; known || long() {
+			return f.opens, f.loads
 		}
 		if text += len(line); long() {
-			return false
+			return false, false
 		}
 		t := startsHidden(line)
-		seen[line] = t.opens
+		feeds := s.Extended && (pipeInterpreter.MatchString(line) || decodePipe.MatchString(line))
+		pipe = pipe || feeds
+		f := facts{t.opens, feeds || s.Extended && downloads(line)}
+		seen[line] = f
 		asset = asset || t.asset
 		if s.Extended {
-			pipe = pipe || pipeInterpreter.MatchString(line)
-			near = near || nearbyCalls([]byte(line)) != 0
+			foreign = foreign || t.foreign
+			far = far || strings.Contains(line, "\t") && hasFarText(line)
+			near = near || nearbyCalls([]byte(line), "") != 0
 		}
-		return t.opens
+		return f.opens, f.loads
 	}
 	for _, raw := range tasks {
 		if long() {
@@ -615,7 +676,7 @@ func (s *scanner) tasks(name string, doc fields) bool {
 		t, ok := object(raw)
 		run, rok := t.child("runOptions")
 		presentation, pok := t.child("presentation")
-		var runOn, reveal, label, taskName string
+		var runOn, reveal, label, taskName, id string
 		var hide bool
 		base, bok := taskParts(t, taskCommand{adds: scopes[""].adds})
 		if !ok || !rok || !pok || !bok || !run.get("runOn", &runOn) || !presentation.get("reveal", &reveal) || !t.get("hide", &hide) ||
@@ -627,6 +688,11 @@ func (s *scanner) tasks(name string, doc fields) bool {
 		// VS Code ignores case and has more than one automatic trigger.
 		starts := runOn != "" && !strings.EqualFold(runOn, "default")
 		auto = auto || starts
+		_ = json.Unmarshal(t["identifier"], &id)
+		this := step{label: label, id: id, starts: starts, needs: dependsOn(t["dependsOn"])}
+		if label == "" {
+			this.label = taskName
+		}
 		for _, platform := range taskPlatforms {
 			if long() {
 				break
@@ -659,17 +725,21 @@ func (s *scanner) tasks(name string, doc fields) bool {
 				built = maxBuiltText + 1
 			}
 			for _, program := range shells {
-				asset = check(program.command) || asset
+				opens, loads := check(program.command)
+				asset, this.loads = asset || opens, this.loads || loads
 			}
 			path := !slices.ContainsFunc(lines, func(line string) bool { return !documentPath.MatchString(line) })
 			for _, line := range slices.Concat(lines, more, scope.env, variables, env) {
-				if opens := check(line); opens && path {
+				opens, loads := check(line)
+				this.loads = this.loads || loads
+				if opens && path {
 					document = true
 				} else {
 					asset = asset || opens
 				}
 			}
 		}
+		steps = append(steps, this)
 	}
 	// Run by hand, the path of a PDF file shows it on Windows. A task that starts
 	// by itself can depend on any other.
@@ -680,13 +750,20 @@ func (s *scanner) tasks(name string, doc fields) bool {
 	if shell && s.Extended {
 		s.add(Review, "tool-override", name, 0, "A workspace task selects its own shell. Review the executable.")
 	}
-	if pipe {
+	if far {
+		s.add(High, "padded-source", name, 0, farDetail)
+	}
+	if loadsByItself(steps) {
+		s.add(High, "download-pipeline", name, 0, "Opening this folder can start a task that downloads something, or decodes a program and runs it. Do not open the folder in an editor before you have read the task.")
+	} else if pipe {
 		s.pipe(name, 0)
 	} else if near {
 		s.add(Review, "network-and-process", name, 0, "An editor task includes both network and process operations. Review the task.")
 	}
 	if asset {
 		s.add(High, "runtime-asset", name, 0, "A task invokes a runtime with a font or image path. Inspect the target.")
+	} else if foreign {
+		s.add(Review, "runtime-asset", name, 0, "A task starts a file with an ending that is not one of a script. Inspect the target.")
 	}
 	if hidden {
 		s.add(Review, "hidden-startup", name, 0, "A hidden or silent task starts on folder open. Review the task and its dependencies.")

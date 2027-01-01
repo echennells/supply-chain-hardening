@@ -15,7 +15,8 @@ Use [`sch scan`](project-review.md) as an ordinary account to inspect
 working files offline. `--extended` adds agent, editor, package manager and
 build settings. On Linux, WSL and macOS, `--remote` requests read-only
 HTTPS Git access. `sch verify --project` reports the local scan
-separately. sch never starts a project's program after a scan. No scan is enabled by default in ordinary host commands.
+separately. sch never starts a project's program after a scan. No scan is
+enabled by default in ordinary host commands.
 
 ## Choose the scope before applying
 

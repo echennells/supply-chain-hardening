@@ -24,6 +24,11 @@ The Go workflow runs them on topic pushes and pull requests. Each target
 runs with a budget of 100,000 executions to avoid a timed deadline. The longer fuzz matrix on v3/main and manual runs
 also includes these targets and keeps its separate stall checks.
 
+## Project scanning
+
+See [the project scan tests](tests/projectscan/README.md) for offline checks
+of the file rules, Git comparisons and the HTTPS transport.
+
 ## Personal wrappers
 
 The Go workflow runs this on Linux and macOS. To run it yourself, use a regular

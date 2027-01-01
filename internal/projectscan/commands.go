@@ -149,12 +149,13 @@ type startScan struct {
 	// folder of the project, for which package.json names the file. opens: the
 	// command is the path of such a file.
 	init, asset, folder, opens bool
+	foreign                    bool // a runtime starts a file with an ending that no script has
 }
 
 // startsHidden looks for these in a command line. It finds direct commands and
 // the usual wrappers only.
 func startsHidden(line string) startScan {
-	t := startScan{init: initCommand.MatchString(line), asset: assetCommand.MatchString(line)}
+	var t startScan
 	const nested = 3
 	t.read(line, nested)
 	if strings.ContainsAny(line, "\\^'`$") {
@@ -230,6 +231,9 @@ var launchers = map[string][]string{
 	"pnpm": {"exec", "dlx"}, "pnpx": nil, "yarn": {"exec", "run", "dlx"}, "yarnpkg": {"exec", "run", "dlx"},
 }
 
+// packageRunners get the name of a package with -p, which can be node itself.
+var packageRunners = []string{"npx", "npm", "pnpx", "pnpm", "bunx", "yarn", "yarnpkg"}
+
 // takesNext follows joined letters too, such as -Eu. The first one with a value
 // takes the rest of the word, or the next word at the end.
 func takesNext(options []string, option string) bool {
@@ -296,7 +300,7 @@ func (t *startScan) command(args []string, input []string, nested int) {
 		at, unsure := 1, false
 		for ; at < len(args); at++ {
 			a, before := args[at], args[at-1]
-			if starter(a) {
+			if starter(a) && !(at > 1 && (before == "-p" || before == "--package") && slices.Contains(packageRunners, program(args[0]))) {
 				break
 			}
 			t.variable(a, nested)
@@ -570,7 +574,7 @@ var (
 		"node": nodeWords, "nodejs": nodeWords, "babel-node": nodeWords, "node-dev": nodeWords,
 		"tsx": tsWords, "ts-node": tsWords, "ts-node-esm": tsWords, "ts-node-dev": devWords, "tsnd": devWords,
 		"nodemon": {loads: nodeLoads, node: true,
-			values: []string{"-w", "--watch", "-e", "--ext", "-i", "--ignore", "-d", "--delay", "--config", "-s", "--signal", "--cwd", "-C"}},
+			values: []string{"-w", "--watch", "-e", "--ext", "-i", "--ignore", "-d", "--delay", "--config", "-s", "--signal", "--cwd"}},
 		"bun": {loads: []string{"-r", "--preload", "--require", "--import"}, code: []string{"-e", "--eval", "-p", "--print"}, before: []string{"run"},
 			values: []string{"--elide-lines", "--aot-program-file", "-F", "--filter", "--shell", "--watch-kill-signal", "--cpu-prof-name",
 				"--cpu-prof-dir", "--cpu-prof-interval", "--heap-prof-name", "--heap-prof-dir", "--heap-prof-interval", "--install", "--port",
@@ -580,7 +584,7 @@ var (
 				"--jsx-fragment", "--jsx-import-source", "--jsx-runtime", "--env-file", "--cwd", "-c", "--config"}},
 		"deno": {loads: []string{"--preload", "--require", "--import"}, before: []string{"run", "serve", "test", "bench", "watch"},
 			values: []string{"--cert", "--conditions", "--ext", "--import-map", "--inspect-publish-uid", "--location", "--min-dep-age",
-				"--node-modules-linker", "--seed", "-c", "--config", "-L", "--log-level", "--host", "--port"}},
+				"--node-modules-linker", "--seed", "-c", "--config", "-L", "--log-level", "--host", "--port", "--lock"}},
 	}
 )
 
@@ -617,7 +621,7 @@ func (t *startScan) runtime(name string, rest, input []string, nested int) {
 			case name == "bun" && before && starter(a):
 				t.command(rest[i:], nil, nested-1)
 			case name == "deno" && !before && a == "eval":
-				t.code(strings.Join(rest[i+1:], " "))
+				t.code(strings.Join(rest[i+1:], " "), nested)
 			default:
 				t.entry(r, a)
 			}
@@ -637,7 +641,7 @@ func (t *startScan) runtime(name string, rest, input []string, nested int) {
 		case slices.Contains(r.stop, option):
 			return
 		case slices.Contains(r.code, option):
-			t.code(take())
+			t.code(take(), nested)
 			done = true
 		case slices.Contains(r.loads, option):
 			if v := take(); strings.ContainsAny(v, `/\`) {
@@ -661,15 +665,23 @@ func (t *startScan) runtime(name string, rest, input []string, nested int) {
 // loadedFile finds the modules that a program text loads by a fixed name.
 var loadedFile = regexp.MustCompile("\\b(?:(?:require|import)\\s*\\(?|(?:import|export)\\b[^;\"'`]*\\bfrom)\\s*[\"'`]([^\"'`]+)[\"'`]")
 
-func (t *startScan) code(text string) {
+// startedCommand finds the commands that it starts by a fixed text.
+var startedCommand = regexp.MustCompile("\\bexec(?:Sync)?\\s*\\(\\s*(?:\"([^\"]+)\"|'([^']+)'|`([^`]+)`)")
+
+func (t *startScan) code(text string, nested int) {
 	for _, m := range loadedFile.FindAllStringSubmatch(text, -1) {
 		t.file(m[1])
+		t.init = t.init || strings.HasPrefix(m[1], ".") && t.clean(m[1]) == "init"
+	}
+	for _, m := range startedCommand.FindAllStringSubmatch(text, -1) {
+		t.read(m[1]+m[2]+m[3], nested-1)
 	}
 }
 
 func (t *startScan) entry(r *runtimeWords, name string) {
 	t.file(name)
 	t.init = t.init || r.node && t.clean(name) == "init"
+	t.foreign = t.foreign || foreignName(name)
 	t.folder = t.folder || t.clean(name) == "."
 }
 
@@ -682,6 +694,20 @@ func (t *startScan) files(names []string) {
 func (t *startScan) file(name string) {
 	plain, _, _ := strings.Cut(name, "?") // an imported address can have a query
 	t.asset = t.asset || name != "" && (assetName.MatchString(t.clean(name)) || assetName.MatchString(t.clean(plain)))
+}
+
+var (
+	foreignExt = regexp.MustCompile(`^\.(?:[a-z]{2,5}|[a-z]+[0-9]?)$`)
+	scriptExt  = []string{".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx", ".es6", ".es", ".json", ".node", ".wasm", ".coffee", ".ls",
+		".min", ".bin", ".html", ".sh"}
+)
+
+// foreignName tells a file whose ending no runtime knows. Bun and Deno also take
+// the name of a script, which can hold a dot, so a path is needed there.
+func foreignName(name string) bool {
+	ext := path.Ext(fold(name))
+	return foreignExt.MatchString(ext) && !slices.Contains(scriptExt, ext) && !strings.ContainsAny(name, "$%*:") &&
+		(strings.HasPrefix(name, ".") || strings.ContainsAny(name, `/\`))
 }
 
 // clean is a path as the runtime opens it, from the folder of the project.

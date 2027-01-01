@@ -200,10 +200,11 @@ func TestCommandReaderIsBounded(t *testing.T) {
 func FuzzStartsHidden(f *testing.F) {
 	f.Add(`sh -c "node 'a.woff2'" && $(node init)`)
 	f.Fuzz(func(t *testing.T, line string) {
-		got := startsHidden(line)
-		if initCommand.MatchString(line) && !got.init || assetCommand.MatchString(line) && !got.asset {
-			t.Fatalf("lost a finding of the patterns: %q", line)
+		one := startsHidden(line)
+		if two := startsHidden("true; " + line); one.init && !two.init || one.asset && !two.asset {
+			t.Fatalf("lost behind another command: %q", line)
 		}
+		downloads(line)
 	})
 }
 

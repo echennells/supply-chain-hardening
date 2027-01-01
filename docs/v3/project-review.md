@@ -3,7 +3,9 @@
 Use `sch scan` before trusting a workspace, installing dependencies, or
 launching a build. It reads selected files as data and reports patterns worth
 reviewing. No installation or configuration change is required. A report
-without findings cannot establish that a checkout is safe.
+without findings cannot establish that a checkout is safe. The scan also says
+what `sch` itself can stop in the project, see
+[notes](#what-sch-can-stop-in-the-project).
 
 | Task | Command | Platforms |
 |---|---|---|
@@ -72,7 +74,17 @@ Git trees. It also accepts other spellings that a Mac volume opens as the same
 name, such as one character for `fi`. Paths in the report and package directories keep their original
 spelling. Structured settings use exact JSON key names. An uppercase alias
 cannot replace a recognized field. Duplicate keys or a `__proto__` key in
-a parsed object can make the check incomplete.
+a parsed object can make the check incomplete. For package addresses, each of the
+values counts.
+
+One file that cannot be read makes the whole scan incomplete, also broken test
+data of a large project. Look at it, and then leave it out with `--exclude`, which
+takes a file or a folder of the project and can be given more than once. The report names what
+was left out.
+
+```sh
+sch scan --exclude tests/fixtures /path/to/project
+```
 
 A link, junction or submodule at a selected path or recognized automation
 directory makes the scan incomplete. Other skipped links and submodules
@@ -195,11 +207,11 @@ when you request `--strict`.
 
 | Signals | What to review |
 |---|---|
-| `policy-override` | A setting in `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `pnpm-workspace.yaml` or `bunfig.toml` may enable install scripts, disable a release-age delay or exempt every package from one. Check the actual tool version and setting precedence. These findings do not change host scores. |
+| `policy-override` | A setting in `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `pnpm-workspace.yaml` or `bunfig.toml` may enable install scripts, shorten a release-age delay to less than one day, or leave all or nearly all packages out of it. Check the actual tool version and setting precedence. These findings do not change host scores. |
 | `project-plugin`, `agent-command` | Yarn plugins, pnpm config dependencies, a pnpmfile or project-selected agent commands. Review the sources before using the tool. |
 | `agent-hooks`, `workspace-server` | Project Claude settings and local MCP commands in selected VS Code, Cursor or project files. Inspect the triggers and arguments before enabling them. |
 | `container-host-init` | A [development container initialization command](https://containers.dev/implementors/json_reference/) can run on the host. |
-| `download-pipeline`, `network-and-process` | Selected build or startup files contain a download piped to an interpreter or network and process markers within four lines. These matches can include legitimate tooling and strings. They do not establish data flow. |
+| `download-pipeline`, `network-and-process` | Selected build or startup files contain a download piped to an interpreter or network and process markers within four lines. A command that goes on in the next line is read as one. A file that is saved first and started by a later command is not found. These matches can include legitimate tooling and strings. They do not establish data flow. |
 | `tool-override` | A project file selects a program, a module or a variable such as `NODE_OPTIONS` for npm, pnpm, Yarn, Bun, Cargo, rustup, mise, asdf, Corepack, a VS Code task or terminal, or an agent. Inspect what it selects. |
 | `tls-disabled`, `source-transport` | Inspect certificate settings, proxies or dependency origins in selected npm, Yarn, pnpm, Bun, Cargo and submodule files. |
 | `native-helper`, `python-startup`, `external-generator` | Check a binary signature in a tool directory, a Python startup module or an external Go generation directive. A directive requires a separate generation step. |
@@ -216,6 +228,82 @@ different formatting do not change the result. A file that sch cannot read exact
 for example one with YAML anchors or an `.npmrc` name with a variable, is `unread`.
 Some settings are outside the scan: a `.env` file, which can hold secrets, a file that
 another setting names, and the settings of your own account.
+
+### What the source check looks for
+
+With `--extended`, the scan also reads the source files of the checked out project
+and looks for a few forms from published attacks on source repositories. It does
+not judge what the code does. To judge the code itself, use a tool made for that,
+such as [GuardDog](https://github.com/DataDog/guarddog).
+
+| Rule | Evidence | Severity |
+|---|---|---|
+| `hidden-text` | 32 or more characters in a row that no editor shows | High |
+| `padded-source` | Code after a gap of 200 columns or more, also at the start of a line. Looked for in source files, hooks, a `Makefile` or `Dockerfile`, GitHub workflows, files without an ending that start with `#!`, and the commands in `package.json` and VS Code tasks. In a line that starts with `*`, as in a long comment: review | High |
+| `hidden-loader` | `require` stored under a short global name, or names as a code mangler writes them | High in a build configuration, an `init` file or a helper in `.vscode`, otherwise review |
+| `download-pipeline` | A VS Code task that starts when the folder is opened, or that such a task names in `dependsOn`, and gets something with `curl`, `wget`, `Invoke-WebRequest`, `Invoke-RestMethod`, `Start-BitsTransfer`, `DownloadFile`, `bitsadmin`, `certutil`, `msiexec`, `mshta` or `regsvr32`. What it does with it is not looked at. Your own machine and your own network do not count. An address in a variable does, because the scan cannot tell where it leads. An encoded text that such a task decodes and runs counts too | High |
+| `long-line` | A line of more than 3,000 characters in a build configuration | Review |
+| `decoded-code` | Code that decodes a text and runs it at once, or runs a text with `require` at hand. In a build configuration, any text that is run as code | Review |
+| `environment-upload` | All environment variables are read near a network call, or piped into `curl`. Handing them to a program that the project starts does not count | Review |
+| `encoded-address` | A web address in base64 in a `.env` file | Review |
+| `unsafe-yaml` | A YAML file that asks Python to build an object | Review |
+| `python-startup` | A `.pth` file with an `import` line, outside of a Python environment | Review |
+| `workflow-secrets` | A GitHub workflow that hands over all secrets with `toJSON(secrets)`, sends one as data with `curl` or `wget`, or contacts a bare network address. It runs at GitHub, not on your machine | Review |
+| `history-rewrite` | A script that sets a date, changes the last commit and forces a push | Review |
+| `lock-source` | A `package-lock.json` entry without encryption, without a checksum, with the files of another package, under a name that nothing in the file explains, or from an address that does not name the package. Files of npm 6 are not checked for checksums and names | Review |
+| `skill-modules` | A skill for an AI agent that brings its own packages | Review |
+| `editor-trust` | Project settings that ask the editor to start tasks or trust every folder | Review |
+
+On 284 public projects, one had high findings: it carries known malware. Six of
+these rules also marked ordinary code, in eight projects, all as review.
+
+Limits:
+
+- The source check reads files on disk only, not other branches or a remote
+  project. Files that the scan reads anyway are checked there too.
+- It reads the usual endings of JavaScript, TypeScript, Python, Ruby, PHP, Go, Rust,
+  Lua, Perl, shell, PowerShell, batch and YAML files, `.env` files, files without an
+  ending, and the texts that AI agents take as instructions, such as `AGENTS.md`. In a
+  `README.md` it looks for hidden text only.
+- Some rules know only some languages. `hidden-loader` looks at JavaScript and
+  TypeScript. `decoded-code` also knows Python, PHP, Ruby, Perl and PowerShell.
+  `environment-upload` knows JavaScript, TypeScript, Python, Go, Rust and shell commands.
+- It does not read `node_modules`. It does read a Python environment that lies in the
+  project.
+- A file without an ending counts as a program, and is not read, if it has a zero byte
+  near its start and does not begin with `#!`. So does a large `.pth` file, such as a
+  model.
+- A file of more than 16 MB, or more than 1 GB of source code, makes the scan
+  incomplete.
+- Code without one of these forms gets no finding. No finding does not mean that a
+  project is safe.
+
+### What a setting can stop, and what only the scan can show
+
+A package manager setting works only when a package manager starts the code.
+MEASURED with harmless projects, each in a container without network:
+
+| A cloned project starts its own code | Without `sch` | After a full `sch apply` |
+|---|---|---|
+| Install script, npm 11 | It runs | It does not run |
+| Install script, npm 12 | It runs | It runs. Use `npm install --ignore-scripts` |
+| Install script, pnpm 10 | It runs | It runs if `sch` found npm 12 on the machine, otherwise not. Use `pnpm install --ignore-scripts` |
+| Install script, pnpm 11 and 12 | It runs | It runs. Use `pnpm install --ignore-scripts` |
+| Install script, Bun | It runs | It runs if `sch` found npm 12 on the machine, otherwise not. Use `bun install --ignore-scripts` |
+| Install script, Yarn 1 | It runs | It runs. Use `yarn install --ignore-scripts` |
+| Install script, Yarn 4 | It runs | It runs. Use `yarn install --mode=skip-build` |
+| Its own `git` program in `.npmrc` | npm 11 runs it | It does not run |
+| Its own `.npm-extension.cjs`, npm 12 | It runs | It does not run |
+| `.pnpmfile.cjs` | It runs | It runs. Use `pnpm install --ignore-pnpmfile` |
+| Its own copy of Yarn (`yarnPath`) | It runs | It runs. Use `YARN_IGNORE_PATH=1` for one command |
+| Yarn 4 plugin | It runs | It runs |
+| Composer script that starts by itself | It runs | It does not run |
+| `setup.py`, a Python build backend, `build.rs`, `Gemfile` | It runs | It runs |
+| A build configuration, a test, an npm script that you start | It runs | It runs |
+
+Opening a folder is no package manager at all. VS Code starts no task by itself
+since version 1.109, unless you allowed it in your own settings. Set
+`task.allowAutomaticTasks` to `off` there, also in editors built from VS Code.
 
 ## Use the same checks in the host workflow
 
@@ -243,6 +331,23 @@ sch verify --project --json
   as root. No files are repaired or quarantined. Use `scan` alone for
   file-only review, since ordinary host verification can start tools.
 
+## What sch can stop in the project
+
+`sch` blocks some things that ordinary projects use, and the tool that stops then does
+not always name `sch`. After the findings, a scan of files on disk lists what to expect.
+These notes are in the `notes` field of the JSON report. They change neither the exit
+status nor `complete`, also not with `--strict`.
+
+| Note | Meaning | What to do |
+|---|---|---|
+| `install-scripts` | The `package-lock.json` marks packages that have an install script. npm 11 and older run none of them with the settings of `sch`. Optional packages are left out. | Nothing, unless one of the named packages does not work. Then [let that one run](README.md#install-scripts). |
+| `own-scripts` | The project's own `preinstall`, `install`, `postinstall` or `prepare` is left out by npm 11 and older. | Read the script and start it by its name with `npm run`. |
+| `composer-plugins` | The project allows plugins of Composer. With `--agent-host` the [wrapper](wrappers.md) leaves plugins out. | See the wrapper's guide for what is missing then. |
+| `composer-scripts` | Scripts that Composer starts by itself are left out after a full `sch apply`. | `COMPOSER_SKIP_SCRIPTS= composer install` for that command. |
+
+The scan reads files only. It does not look at what is installed or set on this machine,
+so a note can also be about something that `sch` does not block here.
+
 ## What triggers a finding
 
 | Rule | Meaning | Next step |
@@ -255,8 +360,9 @@ sch verify --project --json
 | `ignore-markers` | At least two reported repository automation filenames appear as ignore entries. Review. | Inspect the change and push activity. |
 | `env-ignore-removed` | A selected ignore pattern is missing or negated compared with the baseline. Review. | Check whether secrets are still excluded. |
 | `new-script-prefix` | A new `node FILE &&` command precedes the baseline command in `dev`, `build`, `start` or `test`. Review. | Read the helper and confirm why it now runs first. |
+| `python-shadow` | A file has the name of a module that Python loads from the folder where it is started. `pip.py`, `venv.py` and `ensurepip.py` run instead of the real tool when somebody types `python -m pip` or `python -m venv` there. High for these three. Review for a module of the library that these two load from there, such as `logging.py` or `types.py`. Looked for in the scanned folder and in folders with a Python project file. | Read the file and rename it. Until then start Python in another folder, or with `python -P` (3.11 or newer). |
 | `runtime-asset` | A package script, a task or a terminal setting starts a runtime or a shell with a font, an image or another media file. High. | Verify the target's type and purpose without launching it. |
-| `folder-open`, `hidden-startup` | A VS Code task requests automatic startup, with any trigger other than `default`, possibly with hidden output. Review. | Inspect the command, platform overrides and any delegated tasks before granting workspace trust. |
+| `folder-open`, `hidden-startup` | A VS Code task requests automatic startup, with any trigger other than `default`, possibly with hidden output. Read from `.vscode/tasks.json`, `.vscode/settings.json` and `*.code-workspace`. Review. | Inspect the command, platform overrides and any delegated tasks before granting workspace trust. |
 | `parent-project` | A folder above the scanned one holds project files too. Review. | Scan that folder, or check its settings. |
 | `unread`, `limit` | A selected file, tree or branch was unreadable or a resource limit was reached. | Resolve the cause or review smaller directories separately. |
 
@@ -297,8 +403,8 @@ form, so it can report one that VS Code would not use. VS Code merges task
 settings with `tasks.json`, and the scan reads each file by itself. It therefore
 reports `unread` for tasks in `.vscode/settings.json` or below `settings` in a
 workspace file. VS Code also uses what it can read of a damaged file. The scan
-reports `unread` for such a settings or workspace file, including one that has a
-key twice. It does the same for `taskSelector`, dotted task keys, a `__proto__`
+reports `unread` for such a settings or workspace file if it can name a task,
+also when it only has a key twice. It does the same for `taskSelector`, dotted task keys, a `__proto__`
 key, a line comment with a Unicode line separator and more than 1 MiB of
 combined command text.
 
@@ -325,5 +431,7 @@ selected Git object bodies, including discarded bytes, is 128 MiB.
 One invocation allows 512 KiB per other file, 32 MiB combined, 200,000 entries,
 48 directory levels on disk, 128 branch tips and 200 findings plus a
 truncation notice. Git listings and output are bounded separately. The
-15-second local budget is cooperative and cannot interrupt blocked filesystem calls.
+45-second local budget is checked between files and inside the slower rules. A scan
+that still does not end, such as on a file system that hangs, is given up after ten
+more seconds with an incomplete result. A second Ctrl-C ends the program at once.
 A scan is a point-in-time observation. Use isolation for unknown code.

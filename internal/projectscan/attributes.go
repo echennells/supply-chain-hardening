@@ -28,7 +28,7 @@ func (s *scanner) attributes(name string, data []byte, files []blob) {
 	names := make([]string, len(files)) // folded, and empty for a file elsewhere
 	for i, f := range files {
 		if rest, ok := strings.CutPrefix(f.name, folder); ok && !attributesFile(f.name) {
-			names[i] = foldName(rest)
+			names[i] = fold(rest)
 		}
 	}
 	for raw := range bytes.Lines(data) {
@@ -74,7 +74,7 @@ func attributePattern(pattern string) func(name string) bool {
 		return nil
 	}
 	// Git compares bytes, and a character can have more than one.
-	pattern = strings.ReplaceAll(foldName(pattern), "?", "*")
+	pattern = strings.ReplaceAll(fold(pattern), "?", "*")
 	if !strings.Contains(pattern, "/") {
 		return func(name string) bool { return partMatch(pattern, path.Base(name)) }
 	}

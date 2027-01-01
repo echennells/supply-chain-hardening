@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"path"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -16,8 +15,10 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/sources"
 )
 
-// Font analysis is confined to a small prefix. Missing a file signature is
-// insufficient by itself. Look for affirmative evidence of script text.
+// A missing font signature is insufficient by itself: a project can hold an
+// empty placeholder or a pointer of Git LFS. Look for evidence of a script.
+
+// Only this much of a font is read.
 const fontPrefix = 4096
 
 func fontFile(name string) bool {
@@ -28,36 +29,40 @@ func fontFile(name string) bool {
 	return false
 }
 
-var scriptText = regexp.MustCompile(`(?m)(?:^|[;:{}(])[ \t]*(?:const[ \t]+[A-Za-z_$]|(?:var|let)[ \t]+[A-Za-z_$]|(?:async[ \t]+)?function[ \t]*(?:[A-Za-z_$]|\()|(?:require|console\.log|import|eval)[ \t]*\(|module\.exports[ \t]*=)`)
-
 func (s *scanner) font(name string, data []byte) {
-	prefix := data[:min(len(data), fontPrefix)]
-	if binaryFont(prefix) {
-		return
+	// A binary byte ends a script unless it stands in a comment or a text. A real
+	// font has one within its first bytes, before any sign of those.
+	text := data
+	at := binaryByte(data)
+	if at >= 0 {
+		text = data[:at]
 	}
-	prefix = bytes.TrimLeft(bytes.TrimPrefix(prefix, []byte{0xef, 0xbb, 0xbf}), " \t\r\n")
-	// A long comment can keep the first statement out of the prefix.
-	comment := bytes.HasPrefix(prefix, []byte("//")) || bytes.HasPrefix(prefix, []byte("/*")) || bytes.HasPrefix(prefix, []byte("#!"))
-	if comment || scriptText.Match(prefix) {
+	text = bytes.TrimSpace(bytes.TrimPrefix(text, []byte{0xef, 0xbb, 0xbf}))
+	comment := false
+	for _, mark := range []string{"#!", "<!--", "/*", "//"} {
+		comment = comment || bytes.HasPrefix(text, []byte(mark))
+	}
+	hidden := comment || bytes.ContainsAny(text, "/\"'`")
+	if at < 0 {
+		// Text without any binary byte is a script, a pointer of Git LFS or the
+		// page of a server that did not find the font. A placeholder calls nothing.
+		hidden = comment || bytes.ContainsAny(text, "(=`") && !bytes.HasPrefix(text, []byte("<")) && !bytes.HasPrefix(text, []byte("version https://git-lfs."))
+	}
+	if hidden {
 		s.add(Review, "script-font", name, 0, "A font file starts with script-like text instead of a binary font header. Check its origin and references.")
 	}
 }
 
-// binaryFont recognizes a font header. Its first letters can also start a script,
-// but the NUL that follows them cannot stand there.
-func binaryFont(data []byte) bool {
-	if len(data) < 12 {
-		return false
+// binaryByte finds the first byte that no text file has, or -1.
+func binaryByte(data []byte) int {
+	for at := 0; at < len(data); {
+		r, n := utf8.DecodeRune(data[at:])
+		if r == utf8.RuneError && n == 1 && at+utf8.UTFMax <= len(data) || r < ' ' && !strings.ContainsRune("\t\n\v\f\r", r) {
+			return at
+		}
+		at += n
 	}
-	switch string(data[:4]) {
-	case "\x00\x01\x00\x00":
-		return true
-	case "OTTO", "true", "typ1", "ttcf":
-		return data[4] == 0
-	case "wOFF", "wOF2":
-		return data[4] == 0 || data[8] == 0 && slices.Contains([]string{"OTTO", "true", "typ1", "ttcf"}, string(data[4:8]))
-	}
-	return false
+	return -1
 }
 
 func editorHelper(name string) bool {
@@ -122,7 +127,9 @@ func ignoreIndicators(data []byte) (envRules, int) {
 
 func (s *scanner) ignore(name string, data []byte) {
 	rules, markers := ignoreIndicators(data)
-	s.ignores[name] = rules
+	if s.priorScripts != nil && s.keep(name) { // only a comparison reads them
+		s.ignores[name] = rules
+	}
 	if markers >= 2 {
 		s.add(Review, "ignore-markers", name, 0, "Several ignore entries match names reported with repository rewriting tools. Check the change and account activity.")
 	}

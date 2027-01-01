@@ -21,11 +21,11 @@ func TestRemotePolicy(t *testing.T) {
 
 func TestNearbyIndicators(t *testing.T) {
 	for _, line := range []string{"# requests.get(\nsubprocess.", "https://example.invalid\nsubprocess.", "fetch(\n\n\n\n\nsubprocess."} {
-		if nearbyCalls([]byte(line)) != 0 {
+		if nearbyCalls([]byte(line), "#") != 0 {
 			t.Fatal("weak evidence matched")
 		}
 	}
-	if nearbyCalls([]byte("fetch(\nsubprocess.")) != 2 {
+	if nearbyCalls([]byte("fetch(\nsubprocess."), "#") != 2 {
 		t.Fatal("nearby calls missed")
 	}
 }

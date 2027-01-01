@@ -139,6 +139,13 @@ func (s *scanner) readRefs(g gitReader) {
 		findings []Finding
 	}
 	seen := make(map[string]snapshot)
+	left := 0
+	for line := range bytes.Lines(refs) {
+		if bytes.HasSuffix(line, []byte(" \n")) {
+			left++
+		}
+	}
+	defer func() { s.BranchesLeft = left - s.Branches }()
 	for line := range bytes.Lines(refs) {
 		if s.done() {
 			return
@@ -211,6 +218,9 @@ func (s *scanner) tree(g gitReader, oid string, baseline bool) {
 			return
 		}
 		name := string(raw)
+		if s.leftOut(name) {
+			continue
+		}
 		// Tracked dependencies are project content. Apply normal selection limits.
 		if baseline && matchBase(name) != ".gitignore" && !manifestFile(name) && !(s.Extended && sourceFile(name)) {
 			continue
