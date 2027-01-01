@@ -52,7 +52,7 @@ jobs:
     name: "vet and test (${{ matrix.runner }})"
     runs-on: ${{ matrix.runner }}
     # The two Ubuntu race runs and a slow Mac can take the full 20 minutes.
-    timeout-minutes: 30
+    timeout-minutes: 45 # 24 to 30 on the hosted runner
     strategy:
       fail-fast: false
       matrix:
