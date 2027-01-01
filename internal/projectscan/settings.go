@@ -101,7 +101,7 @@ var (
 	detours       = []string{"proxy", "httpproxy", "httpsproxy", "ca", "cafile", "cainfo", "httpscafilepath", "unsafehttpwhitelist"}
 	cargoPrograms = []string{"rustc", "rustdoc", "rustc-wrapper", "rustc-workspace-wrapper", "runner", "linker", "credential-provider",
 		"global-credential-providers", "credential-alias", "browser", "include"}
-	loadingEnv = []string{"PATH", "NODE_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "RUSTC", "RUSTC_WRAPPER", "BASH_ENV", "PYTHONSTARTUP"}
+	loadingEnv = []string{"PATH", "NODE_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "RUSTC", "RUSTC_WRAPPER", "BASH_ENV", "PYTHONSTARTUP", "BUN_OPTIONS"}
 )
 
 func settingRules(kind string, v sources.Setting) (rules []string) {
@@ -118,7 +118,7 @@ func settingRules(kind string, v sources.Setting) (rules []string) {
 		}
 		return nil
 	}
-	if !unset && slices.Contains(detours, plainKey(last)) {
+	if !unset && slices.Contains(detours, plainKey(last)) && !ownValue.MatchString(value) {
 		rules = append(rules, "source-transport")
 	} else if open := strings.TrimPrefix(low, "sparse+"); strings.HasPrefix(open, "http://") || strings.HasPrefix(open, "file:") || strings.HasPrefix(open, "ext::") {
 		if k := plainKey(last); k == "registry" || strings.HasSuffix(k, ":registry") || k == "npmregistryserver" || k == "url" || k == "index" ||
@@ -155,6 +155,9 @@ func settingRules(kind string, v sources.Setting) (rules []string) {
 	}
 	return rules
 }
+
+// ownValue is a proxy from the environment of the user, or this computer.
+var ownValue = regexp.MustCompile(`^(?:\$\{[A-Za-z_]+(?::?-)?\}|localhost|127\.0\.0\.1)$`)
 
 // cargoFlag finds compiler flags that select a linker, a compiler back end or a plugin.
 var cargoFlag = regexp.MustCompile(`linker=|codegen-backend=|--ld-path|-fuse-ld=\S*/|(?:^|[ =,])-B|-specs|plugin`)

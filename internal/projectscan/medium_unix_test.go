@@ -36,12 +36,15 @@ func TestParentProject(t *testing.T) {
 	t.Setenv("HOME", home)
 	put(t, home, map[string]string{
 		"package.json": "{}", ".npmrc": "",
-		"alone/src/a.js":        "",
-		"repo/package.json":     `{"scripts":{"dev":"node a.woff2"}}`,
-		"repo/src/deep/a.js":    "",
-		"repo/app/package.json": "{}",
-		"rust/.cargo/config":    "",
-		"rust/app/main.rs":      "",
+		"alone/src/a.js":          "",
+		"repo/package.json":       `{"scripts":{"dev":"node a.woff2"}}`,
+		"repo/src/deep/a.js":      "",
+		"repo/app/package.json":   "{}",
+		"rust/.cargo/config":      "",
+		"rust/app/main.rs":        "",
+		"repo/yaml/package.yaml":  "name: x\n",
+		"repo/dir/package.json/x": "",
+		"mise/mise.toml":          "", "mise/app/package.json": "{}",
 	})
 	if err := os.Symlink(filepath.Join(home, "repo/src"), filepath.Join(home, "link")); err != nil {
 		t.Fatal(err)
@@ -55,6 +58,9 @@ func TestParentProject(t *testing.T) {
 		"link/deep":     {"unread", "../../package.json", 2},
 		"repo/app":      {"parent-project", "../package.json", 0},
 		"rust/app":      {"parent-project", "../.cargo/config", 0},
+		"repo/yaml":     {"unread", "../package.json", 2},
+		"repo/dir":      {"unread", "../package.json", 2},
+		"mise/app":      {"parent-project", "../mise.toml", 0},
 	} {
 		r := inspectDir(t, filepath.Join(home, dir), Options{})
 		if code := r.ExitCode(false); code != want.code {
@@ -96,6 +102,31 @@ func TestAcceptUnread(t *testing.T) {
 	}
 }
 
+// An accepted file must not hide a limit, a folder or another file.
+func TestAcceptedFileIsOneFile(t *testing.T) {
+	accept := Options{Branches: true, AcceptUnread: []string{"a/big.woff2", "package.json", "sub"}}
+	root := t.TempDir()
+	put(t, root, map[string]string{"package.json/x": "", "sub/vite.config.js": ""})
+	if err := os.Chmod(filepath.Join(root, "sub"), 0); err != nil {
+		t.Fatal(err)
+	}
+	r := inspectDir(t, root, Options{AcceptUnread: accept.AcceptUnread})
+	_ = os.Chmod(filepath.Join(root, "sub"), 0o755)
+	if r.Complete {
+		t.Errorf("accepted a folder: %+v", r.Findings)
+	}
+
+	root = t.TempDir()
+	put(t, root, map[string]string{"a/big.woff2": "", "package.json": `{"scripts":{"x":"node a.woff2"}}`})
+	if err := os.Truncate(filepath.Join(root, "a/big.woff2"), 128<<20+1); err != nil {
+		t.Fatal(err)
+	}
+	commit(t, root)
+	if r := inspectDir(t, root, accept); r.Complete {
+		t.Errorf("accepted a limit: %+v", r.Findings)
+	}
+}
+
 func commit(t *testing.T, root string) {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -118,6 +149,8 @@ func TestWorkingTreeEncoding(t *testing.T) {
 		name, attributes, rule string
 	}{
 		{"all files", "*.js working-tree-encoding=UTF-16\n", "unread"},
+		{"a path", "**/vite.config.* working-tree-encoding=UTF-16\n", "unread"},
+		{"another folder", "docs/* working-tree-encoding=UTF-16\napp/**/*.js working-tree-encoding=UTF-16\n", ""},
 		{"one file", "/vite.config.js text working-tree-encoding=UTF-7\n", "unread"},
 		{"any case", "VITE.CONFIG.JS working-tree-encoding=UTF-16LE\n", "unread"},
 		{"a macro", "[attr]x working-tree-encoding=UTF-16\n", "unread"},
@@ -132,7 +165,7 @@ func TestWorkingTreeEncoding(t *testing.T) {
 		if len(r.Findings) > 0 {
 			got = r.Findings[0].Rule + r.Findings[0].Path
 		}
-		if c.rule == "" && got != "" || c.rule != "" && got != c.rule+".gitattributes" {
+		if c.rule == "" && got != "" || c.rule != "" && got != c.rule+"vite.config.js" {
 			t.Errorf("%s: %+v", c.name, r.Findings)
 		}
 	}

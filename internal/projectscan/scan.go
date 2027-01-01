@@ -256,6 +256,9 @@ func (s *scanner) unread(name, detail string) {
 	s.add(severity, "unread", name, 0, detail)
 }
 
+// unreadFolder is for more than one file, which a caller cannot accept.
+func (s *scanner) unreadFolder(name, detail string) { s.add(Incomplete, "unread", name, 0, detail) }
+
 func (s *scanner) done() bool {
 	if !s.stopped && (s.ctx.Err() != nil || s.entries > maxEntries || s.left < 0) {
 		s.add(Incomplete, "limit", ".", 0, "Time, entry or byte budget reached.")
@@ -301,8 +304,10 @@ func (s *scanner) skipLink(name string) {
 	if len(s.LinkExamples) < 8 {
 		s.LinkExamples = append(s.LinkExamples, label(s.ref+":"+name))
 	}
-	if s.linkedSettings(matchBase(name)) || s.selected(name) {
-		s.unread(name, "Skipped a linked project file or automation directory.")
+	if s.linkedSettings(matchBase(name)) {
+		s.unreadFolder(name, "Skipped a linked automation directory.")
+	} else if s.selected(name) {
+		s.unread(name, "Skipped a linked project file.")
 	}
 }
 
@@ -317,7 +322,7 @@ func (s *scanner) recordEntry(name string) {
 
 func (s *scanner) walk(d *os.File, prefix string, depth int) {
 	if depth > maxDepth {
-		s.unread(prefix, "Directory depth limit reached.")
+		s.unreadFolder(prefix, "Directory depth limit reached.")
 		return
 	}
 	for !s.done() {
@@ -335,7 +340,7 @@ func (s *scanner) walk(d *os.File, prefix string, depth int) {
 			if entry.IsDir() {
 				sub, e := openAt(int(d.Fd()), base, true)
 				if e != nil {
-					s.unread(name, "Cannot open directory.")
+					s.unreadFolder(name, "Cannot open directory.")
 					continue
 				}
 				s.walk(sub, name, depth+1)
@@ -366,7 +371,7 @@ func (s *scanner) walk(d *os.File, prefix string, depth int) {
 			return
 		}
 		if err != nil {
-			s.unread(prefix, "Cannot enumerate directory.")
+			s.unreadFolder(prefix, "Cannot enumerate directory.")
 			return
 		}
 	}

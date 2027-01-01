@@ -11,12 +11,12 @@ import (
 // The files with which a folder above changes what a package manager runs here.
 var (
 	parentManifests = []string{"package.json", "package.json5", "package.yaml"}
-	parentSettings  = []string{"package.json", "package.json5", "package.yaml", "pnpm-workspace.yaml", ".yarnrc.yml", ".yarnrc",
-		".cargo/config.toml", ".cargo/config"}
+	parentSettings  = []string{"package.json", "package.json5", "package.yaml", "deno.json", "deno.jsonc", "pnpm-workspace.yaml", ".npmrc",
+		".yarnrc.yml", ".yarnrc", ".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain", "mise.toml", ".mise.toml", ".tool-versions"}
 )
 
-// parents looks for a project around the scanned folder. Without a manifest here
-// npm, pnpm, Yarn and Bun run the scripts of the next folder above that has one,
+// parents looks for a project around the scanned folder. Without a package.json here
+// npm, Yarn and Bun run the scripts of the next folder above that has one,
 // and this scan has not read them. The home folder and the top of the volume are
 // left out, since a project that somebody hands over is never there.
 func (s *scanner) parents(dir string) {
@@ -30,7 +30,7 @@ func (s *scanner) parents(dir string) {
 	}
 	name, _ := os.UserHomeDir()
 	home, homeErr := os.Stat(name)
-	own := firstOf(here, parentManifests) != ""
+	own := firstOf(here, parentManifests[:1]) != "" // the others are for pnpm only
 	settings, up := "", ""
 	for folder := filepath.Dir(here); folder != filepath.Dir(folder); folder = filepath.Dir(folder) {
 		up += "../"
@@ -53,7 +53,7 @@ func (s *scanner) parents(dir string) {
 // firstOf returns the first of the names that a folder holds.
 func firstOf(folder string, names []string) string {
 	for _, name := range names {
-		if _, err := os.Lstat(filepath.Join(folder, name)); err == nil {
+		if info, err := os.Lstat(filepath.Join(folder, name)); err == nil && !info.IsDir() {
 			return name
 		}
 	}

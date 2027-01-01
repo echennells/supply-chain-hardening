@@ -3,8 +3,10 @@
 package projectscan
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func rulesOf(r Report) map[string]int {
@@ -38,6 +40,8 @@ sh -c "sh -c 'node a.woff2'"
 sh -c node a.woff2
 bash -o pipefail -c "node a.woff2"
 bash --rcfile s.png -i
+bash -euo pipefail s.png
+bash -euo pipefail -c "node a.woff2"
 BASH_ENV=./s.png bash ok.sh
 eval "node a.woff2"
 node -r ./a.woff2 ok.js
@@ -61,8 +65,28 @@ $npm_node_execpath a.woff2
 cmd /d /c node a.woff2
 cmd /c "C:\node\node.exe a.woff2\"
 node .\x\a.woff2
-powershell -NoProfile -Command node a.woff2`, "\n") {
-		if _, asset := startsHidden(line); !asset {
+powershell -NoProfile -Command node a.woff2
+powershell -ep bypass node a.woff2
+pwsh -NoProfile -File a.woff2
+python3 -u a.png
+python3 -Wignore -X dev a.png
+perl -w l.png
+php -d x=1 -f p.png
+export NODE_OPTIONS="-r ./a.png"; node ok.js
+set NODE_OPTIONS=-r ./a.png&& node ok.js
+tail -n +2 a.png | node
+cat a.png ok.js | node
+cat < a.png | node
+cat a.png | tr -d x | sh
+cat a.png | bash -s -- x
+./x.png
+exec ./x.png
+node -e "require('./a.png')"
+node -p "1" -r ./a.png
+deno eval "import './a.png'"
+f(){ node a.png; };f
+nodemon --watch src --exec "node -r ./a.png" ok.js`, "\n") {
+		if !startsHidden(line).asset {
 			t.Errorf("not found: %s", line)
 		}
 	}
@@ -77,7 +101,7 @@ node -r ./init ok.js
 npx node init
 node in\it
 node .\init`, "\n") {
-		if init, _ := startsHidden(line); !init {
+		if !startsHidden(line).init {
 			t.Errorf("not found: %s", line)
 		}
 	}
@@ -105,8 +129,22 @@ deno init
 terraform init
 node --test-reporter spec ok.js
 ts-node -P tsconfig.json src/a.ts --logo a.png
+pwsh ./x.ps1 -Font a.ttf
+powershell ./gen.ps1 -File logo.svg
+tsx watch --exclude "**/*.png" src/server.ts
+ts-node-dev --watch logo.svg src/index.ts
+nodemon --exec tsx --watch logo.svg src/index.ts
+curl https://example.invalid | bash -s -- logo.png
+python3 -m http.server a.png
+python3 -c 1 a.png
+perl -pe 1 a.png
+node -e "require('./ok')('a.png')"
+cat a.svg | node ok.js
+start ./logo.png
+.\logo.png
+open ./logo.png
 timeout 5 ffmpeg -i a.mp4 b.webm`, "\n") {
-		if init, asset := startsHidden(line); init || asset {
+		if got := startsHidden(line); got.init || got.asset {
 			t.Errorf("wrongly found: %s", line)
 		}
 	}
@@ -114,16 +152,21 @@ timeout 5 ffmpeg -i a.mp4 b.webm`, "\n") {
 
 // The reader must end in time that grows with the length of the line.
 func TestCommandReaderIsBounded(t *testing.T) {
-	for _, part := range []string{"(", "$(", "`", "sh -c '", "eval ", "node ", "x=1 ", "<", "\\", "\"", "npx ", "cmd /c ", "nodemon -x "} {
+	for _, part := range []string{"(", "$(", "`", "sh -c '", "eval ", "node ", "x=1 ", "<", "\\", "\"", "npx ", "cmd /c ", "nodemon -x ", "cat a ",
+		"cat a|", "cat a.png|", "export a=b ", "pwsh -c ", "powershell ", "python3 -u ", "nodemon -x node ", "f(){ ", "node -e \"require(", "bash -eo x ", "node -- "} {
+		start := time.Now()
 		startsHidden(strings.Repeat(part, maxFile/len(part)))
+		if spent := time.Since(start); spent > 10*time.Second {
+			t.Errorf("%q: %v", part, spent)
+		}
 	}
 }
 
 func FuzzStartsHidden(f *testing.F) {
 	f.Add(`sh -c "node 'a.woff2'" && $(node init)`)
 	f.Fuzz(func(t *testing.T, line string) {
-		init, asset := startsHidden(line)
-		if initCommand.MatchString(line) && !init || assetCommand.MatchString(line) && !asset {
+		got := startsHidden(line)
+		if initCommand.MatchString(line) && !got.init || assetCommand.MatchString(line) && !got.asset {
 			t.Fatalf("lost a finding of the patterns: %q", line)
 		}
 	})
@@ -158,6 +201,21 @@ func TestOtherManifests(t *testing.T) {
 	}
 }
 
+func TestFolderEntry(t *testing.T) {
+	for data, want := range map[string]int{
+		`{"main":"a.png","scripts":{"dev":"node ."}}`:           1,
+		`{"main":"./x/../a.png","scripts":{"dev":"node $PWD"}}`: 1,
+		`{"main":"a.js","scripts":{"dev":"node ."}}`:            0,
+		`{"main":"a.png","scripts":{"dev":"node a.js"}}`:        0,
+	} {
+		s := fixture()
+		s.inspect("package.json", []byte(data))
+		if got := rulesOf(s.Report)["runtime-asset"]; got != want {
+			t.Errorf("%s: %d findings, want %d", data, got, want)
+		}
+	}
+}
+
 func TestSettingRules(t *testing.T) {
 	for _, c := range []struct{ file, data, rule string }{
 		{".npmrc", "node-options=--require ./x.js", "tool-override"},
@@ -177,6 +235,7 @@ func TestSettingRules(t *testing.T) {
 		{".npmrc", "cafile=./ca.pem", "source-transport"},
 		{".npmrc", "@a:registry=http://registry.invalid", "source-transport"},
 		{".npmrc", "${X}=1", "unread"},
+		{".yarnrc.yml", "httpsProxy: \"${PROXY:-http://proxy.invalid}\"", "source-transport"},
 		{".yarnrc", "yarn-path \"./y.js\"", "tool-override"},
 		{".yarnrc", "--install.ignore-scripts false", "policy-override"},
 		{".yarnrc", "registry \"http://registry.invalid\"", "source-transport"},
@@ -224,9 +283,9 @@ func TestSettingRules(t *testing.T) {
 		}
 	}
 	for file, data := range map[string]string{
-		".npmrc":              "; comment\nignore-scripts=true\nmin-release-age=7\nstrict-ssl=true\nsave-exact=true\nregistry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=${TOKEN}\n",
+		".npmrc":              "; comment\nignore-scripts=true\nmin-release-age=7\nstrict-ssl=true\nsave-exact=true\nregistry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=${TOKEN}\n//${HOST}/:_authToken=x\n",
 		".yarnrc":             "# yarn\nregistry \"https://registry.yarnpkg.com\"\n\nignore-scripts true\nlastUpdateCheck 1\n",
-		".yarnrc.yml":         "nodeLinker: node-modules\nenableScripts: false\nnpmMinimalAgeGate: 3d\nplugins: []\npackageExtensions:\n  a@*:\n    dependencies:\n      b: 1\n",
+		".yarnrc.yml":         "nodeLinker: node-modules\nenableScripts: false\nnpmMinimalAgeGate: 3d\nhttpProxy: \"${HTTP_PROXY:-}\"\nunsafeHttpWhitelist: [localhost]\nplugins: []\npackageExtensions:\n  a@*:\n    dependencies:\n      b: 1\n",
 		"pnpm-workspace.yaml": "packages:\n  - 'packages/*'\nminimumReleaseAge: 1440\nminimumReleaseAgeExclude:\n  - '@scope/*'\nonlyBuiltDependencies: [esbuild]\ncatalog:\n  before: 1.0.0\n",
 		"bunfig.toml":         "[install]\nminimumReleaseAge = 259200\nregistry = \"https://registry.npmjs.org\"\n[test]\ncoverage = true\n",
 		".cargo/config.toml":  "[build]\ntarget = \"x86_64-unknown-linux-gnu\"\nrustflags = [\"-C\", \"target-cpu=native\", \"-C\", \"link-arg=-fuse-ld=lld\", \"-Clink-args=-Wl,-z,nodelete\"]\n[alias]\nxtask = \"run -p xtask --\"\n",
@@ -251,12 +310,52 @@ func TestShellsOfTasks(t *testing.T) {
 		`{"tasks":[{"command":"x","options":{"shell":{"args":["-c","node a.woff2"]}}}]}`,
 		`{"tasks":[{"command":"npm start","options":{"env":{"NODE_OPTIONS":"-r ./a.woff2"}}}]}`,
 		`{"tasks":[{"type":"process","command":"bash","args":["-c","node a.woff2"]}]}`,
+		`{"tasks":[{"command":"node a.woff2","options":{"shell":{"executable":1}}}]}`,
+		`{"tasks":[{"command":"node a.woff2","options":{"cwd":"a","cwd":"b"}}]}`,
+		`{"tasks":[{"command":"bun ok.js","options":{"env":{"BUN_OPTIONS":"-r ./a.woff2"}}}]}`,
 	} {
 		s := fixture()
 		s.Extended = false
 		s.inspect(".vscode/tasks.json", []byte(data))
 		if rulesOf(s.Report)["runtime-asset"] != 1 {
 			t.Errorf("%s: %+v", data, s.Findings)
+		}
+	}
+}
+
+func TestOrdinaryShells(t *testing.T) {
+	var many strings.Builder
+	for i := range 200 {
+		fmt.Fprintf(&many, `,{"label":"t%d","command":"%s %d"}`, i, strings.Repeat("echo ab ", 25), i)
+	}
+	for _, data := range []string{
+		`{"tasks":[{"command":"inkscape -f logo.svg -e logo.png","options":{"shell":{"executable":"bash","args":["-l","-c"]}}}]}`,
+		`{"tasks":[{"command":"magick","args":["-font","Inter.ttf","a.png"],"options":{"shell":{"args":["-l"]}}}]}`,
+		`{"options":{"shell":{"executable":"/bin/bash","args":["-l","-c"]}},"tasks":[{"command":"a"}` + many.String() + `]}`,
+	} {
+		s := fixture()
+		s.Extended = false
+		s.inspect(".vscode/tasks.json", []byte(data))
+		if len(s.Findings) != 0 {
+			t.Errorf("%.90s: %+v", data, s.Findings)
+		}
+	}
+}
+
+// Every program could be joined with all arguments.
+func TestTerminalTextIsBounded(t *testing.T) {
+	programs := strings.Repeat(`"a",`, maxFile/16) + `"a"`
+	long := strings.Repeat("b ", maxFile/8)
+	for _, data := range []string{
+		`{"terminal.integrated.shell.linux":[` + programs + `],"terminal.integrated.shellArgs.linux":["` + long + `"]}`,
+		`{"terminal.integrated.profiles.linux":{"x":{"path":[` + strings.ReplaceAll(programs, `"a"`, `"a","b","c"`)[:maxFile/3] + `"],"args":["` + long + `"]}}}`,
+		`{"terminal.integrated.profiles.linux":{"x":{"args":["` + long + long + `"]}}}`,
+	} {
+		s := fixture()
+		start := time.Now()
+		s.inspect(".vscode/settings.json", []byte(data))
+		if spent := time.Since(start); spent > 10*time.Second {
+			t.Errorf("%.60s: %v", data, spent)
 		}
 	}
 }
@@ -292,6 +391,7 @@ func TestBinaryFontHeader(t *testing.T) {
 		"\x00\x01\x00\x00\x00\x0frequire('child_process')":                    false,
 		"OTTO\x00\x0b\x00\x80 eval(":                                          false,
 		"// " + strings.Repeat("x", fontPrefix) + "\nrequire('fs')":           true,
+		"wOF2=1/*\x00*/;const x=require('child_process')":                     true,
 		"wOF2=1;const x=require('child_process');//\x00":                      true,
 		"  \n/* \xff\xfe */ const x = require('fs')":                          true,
 		"true\n;const x = require('fs')\x00":                                  true,

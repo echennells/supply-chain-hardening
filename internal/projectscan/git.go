@@ -237,7 +237,7 @@ func (s *scanner) tree(g gitReader, oid string, baseline bool) {
 			continue
 		}
 		if size > (128<<20)-s.gitBytes {
-			s.unread(name, "Git blob transport limit reached.")
+			s.add(Incomplete, "limit", ".", 0, "Git blob transport limit reached.")
 			return
 		}
 		s.gitBytes += size

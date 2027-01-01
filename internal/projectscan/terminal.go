@@ -50,14 +50,6 @@ func (t *terminalSettings) read(key string, raw json.RawMessage, depth int) {
 	}
 }
 
-// texts reads a text or a list of texts.
-func texts(raw json.RawMessage) (out []string) {
-	if json.Unmarshal(listed(raw), &out) != nil {
-		return nil
-	}
-	return out
-}
-
 var (
 	plainFlag    = regexp.MustCompile(`^(?:--?[A-Za-z][A-Za-z-]*|/[A-Za-z])$`)
 	systemFolder = regexp.MustCompile(`^(?:[/~\\]|[A-Za-z]:|\$\{env:)`)
@@ -72,19 +64,29 @@ func (s *scanner) terminal(name string, settings fields) {
 	}
 	lines := loadingLines(t.env)
 	local := len(lines) > 0
-	for group, programs := range t.programs {
-		for _, program := range programs {
-			c := taskCommand{command: program, args: t.args[group]}
-			lines = append(lines, c.line())
-			if line, ok := c.quoted(); ok {
-				lines = append(lines, line)
-			}
-			local = local || strings.Contains(program, "${workspace") || strings.ContainsAny(program, `/\`) && !systemFolder.MatchString(program) ||
-				slices.ContainsFunc(c.args, func(a string) bool { return !plainFlag.MatchString(a) })
+	room := maxTaskText
+	for group := range t.args {
+		if len(t.programs[group]) == 0 {
+			t.programs[group] = nil // the shell of the user gets these
 		}
 	}
-	for _, args := range t.args {
-		lines = append(lines, shellLines([]taskCommand{{args: args}}, []string{""})...)
+	for group, programs := range t.programs {
+		args := t.args[group]
+		local = local || slices.ContainsFunc(args, func(a string) bool { return !plainFlag.MatchString(a) })
+		shells := []taskCommand{{args: args}}
+		for _, program := range programs {
+			shells = append(shells, taskCommand{command: program})
+			local = local || strings.Contains(program, "${workspace") || strings.ContainsAny(program, `/\`) && !systemFolder.MatchString(program)
+		}
+		more, complete := shellLines(shells, []string{""}, room)
+		for _, line := range more {
+			room -= len(line)
+		}
+		lines = append(lines, more...)
+		if !complete || room < 0 {
+			s.unread(name, "The terminal settings are too long to check.")
+			break
+		}
 	}
 	if slices.ContainsFunc(lines, startsAsset) {
 		s.add(High, "runtime-asset", name, 0, "A terminal setting invokes a runtime with a font or image path. Inspect the target.")
@@ -94,7 +96,4 @@ func (s *scanner) terminal(name string, settings fields) {
 	}
 }
 
-func startsAsset(line string) bool {
-	_, asset := startsHidden(line)
-	return asset
-}
+func startsAsset(line string) bool { return startsHidden(line).asset }

@@ -43,10 +43,11 @@ Choose the directory that contains the whole project, including its workspace
 settings. The scanner descends from there. It does not read parent directories,
 but it looks for the names of a few project files in them, up to your home folder:
 
-* Without a manifest in the scanned folder, npm, pnpm, Yarn and Bun run the scripts
-  of the next `package.json` above. The scan then reports `unread` and is incomplete.
-* With its own manifest, a folder above can still change settings. The scan then
-  reports `parent-project` for review.
+* Without a `package.json` in the scanned folder, npm, Yarn and Bun run the scripts
+  of the next one above. The scan then reports `unread` and is incomplete.
+* With its own `package.json`, the scan reports `parent-project` for review when a
+  folder above holds a manifest or settings of a package manager, Cargo, rustup, mise
+  or asdf, since these can apply here too.
 
 ```sh
 sch scan /path/to/project
@@ -61,7 +62,8 @@ for an incomplete check or usage error. With `--strict`, review items also
 return 1. Incomplete takes priority. When you have looked at an unread file
 yourself, name it with `--accept-unread FILE`, with the path as in the report. It
 stays in the report as `accepted` and no longer makes the scan incomplete. You can
-repeat the option. It accepts no other kind of finding. Look for `complete`, `files_examined`,
+repeat the option. It accepts that file on every branch of the scan, also after a
+later change, but no folder, no limit and no other kind of finding. Look for `complete`, `files_examined`,
 `branch_tips_examined` and `findings` in JSON. A zero file count means
 nothing matched the selected filenames.
 
@@ -269,7 +271,8 @@ The scan reads commands as `sh` and `cmd` split them, with quotes, redirections,
 substitutions and common wrappers such as `env`, `npx` and `sh -c`. It
 knows the options of Node, Deno, Bun and TypeScript runners that take a value or load
 a module. It expands no variable other than the project folder and the running
-Node, so a command that builds a file name or reads it from a file is not found.
+Node, so it misses a command that takes a file name from another variable, from
+`xargs` or from a file, and a program that loads the file itself.
 
 The [rule list](../../internal/projectscan/rules.go) includes PostCSS, Tailwind,
 Vite, Next, Nuxt, Svelte, ESLint, webpack, Rollup, Astro, Babel, Prisma, Prettier,
@@ -308,7 +311,7 @@ Reports show paths, rule descriptions and optional line numbers. File contents
 and script bodies are omitted. Review paths and ref names before sharing output.
 
 In a commit, `.gitattributes` can make Git write a file with other bytes than the
-stored ones. The scan reports `unread` when that can concern a selected file, and for
+stored ones. The scan reports `unread` for a selected file that this can concern, and for
 a selected file that Git LFS stores elsewhere, unless it is a font.
 
 Fonts and selected native binaries use a 4 KiB prefix. Git mode streams

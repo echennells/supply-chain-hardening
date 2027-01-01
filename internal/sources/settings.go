@@ -65,7 +65,8 @@ func (n *node) settings(keys []string, visit func(Setting)) {
 
 func npmSettings(data []byte, visit func(Setting)) (err error) {
 	for _, s := range npmrc.Settings(iniSection().ReplaceAll(data, nil)) {
-		if strings.Contains(s.Key, "$") {
+		// A key that starts with an address only holds a credential.
+		if strings.Contains(s.Key, "$") && !strings.HasPrefix(s.Key, "//") {
 			err = bad(s.Line, "a name that a variable fills in")
 		}
 		visit(Setting{Keys: []string{s.Key}, Value: s.Value, Line: s.Line})

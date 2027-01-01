@@ -47,7 +47,11 @@ func simpleCommands(line string, windows bool) (out [][]word) {
 		endCommand()
 		by := f.by
 		f, outer = outer[len(outer)-1], outer[:len(outer)-1]
-		f.open = f.open || by != '('
+		if by == '(' {
+			f.command = nil // the name of a function, whose body follows
+		} else {
+			f.open = true
+		}
 	}
 	put := func(c byte) { f.text, f.open = append(f.text, c), true }
 	for i := 0; i < len(line); i++ {
@@ -123,43 +127,45 @@ func simpleCommands(line string, windows bool) (out [][]word) {
 
 // startScan looks for commands that start a file with a name that hides it.
 type startScan struct {
-	windows     bool
-	init, asset bool
+	windows bool
+	// Node starts "init", a runtime starts a font or an image, or Node starts the
+	// folder of the project, for which package.json names the file.
+	init, asset, folder bool
 }
 
-// startsHidden says whether a command line starts node with "init", or a runtime
-// with a font or an image. It finds direct commands and the usual wrappers only.
-func startsHidden(line string) (init, asset bool) {
-	init, asset = initCommand.MatchString(line), assetCommand.MatchString(line)
-	t := startScan{init: init, asset: asset}
+// startsHidden looks for these in a command line. It finds direct commands and
+// the usual wrappers only.
+func startsHidden(line string) startScan {
+	t := startScan{init: initCommand.MatchString(line), asset: assetCommand.MatchString(line)}
 	const nested = 3
 	t.read(line, nested)
 	if strings.ContainsAny(line, "\\^'`$") {
 		t.windows = true
 		t.read(line, nested)
 	}
-	return t.init, t.asset
+	return t
 }
 
 func (t *startScan) read(line string, nested int) {
 	if nested < 0 || t.init && t.asset {
 		return
 	}
-	printed := ""
+	// Hidden files that an earlier command could print into a later one.
+	var printed []string
 	for _, command := range simpleCommands(line, t.windows) {
 		var args []string
 		input := printed
-		printed = ""
 		for _, w := range command {
 			switch w.redirect {
 			case '<':
-				input = w.text
+				input = []string{w.text}
 			case 0:
 				args = append(args, w.text)
 			}
 		}
-		if len(args) > 1 && slices.Contains([]string{"cat", "type"}, program(args[0])) {
-			printed = args[len(args)-1]
+		if len(args) > 0 && printers[program(args[0])] {
+			printed = t.hidden(append(args[1:], input...))
+			continue
 		}
 		t.command(args, input, nested)
 	}
@@ -198,7 +204,25 @@ var launchers = map[string][]string{
 
 var shellWords = []string{"{", "}", "!", "if", "then", "else", "elif", "while", "until", "do"}
 
-func (t *startScan) command(args []string, input string, nested int) {
+// hidden keeps one name of each kind that matters, whatever the length of a line.
+func (t *startScan) hidden(names []string) (out []string) {
+	var init, asset bool
+	for _, name := range names {
+		clean := t.clean(name)
+		if !asset && assetName.MatchString(clean) || !init && clean == "init" {
+			asset, init = asset || clean != "init", init || clean == "init"
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+var (
+	printers = map[string]bool{"cat": true, "type": true, "tail": true, "head": true, "tac": true, "sed": true, "more": true}
+	setters  = map[string]bool{"export": true, "declare": true, "typeset": true, "readonly": true, "set": true}
+)
+
+func (t *startScan) command(args []string, input []string, nested int) {
 	if nested < 0 {
 		return
 	}
@@ -227,6 +251,8 @@ func (t *startScan) command(args []string, input string, nested int) {
 				!windowsFlag.MatchString(a) && !slices.Contains(words, a) {
 				if strings.ContainsAny(a, " \t") {
 					t.read(a, nested-1)
+				} else if program(args[0]) != "start" { // start opens an image in its viewer
+					t.direct(a)
 				}
 				return
 			}
@@ -252,26 +278,122 @@ func (t *startScan) command(args []string, input string, nested int) {
 			}
 		}
 	case name == "powershell" || name == "pwsh":
-		for i, a := range rest {
-			switch a = strings.ToLower(a); {
-			case strings.HasPrefix(a, "-c"):
-				t.read(strings.Join(rest[i+1:], " "), nested-1)
-				return
-			case strings.HasPrefix(a, "-f") && i+1 < len(rest):
-				t.file(rest[i+1])
-				return
-			}
+		t.powershell(name, rest, nested)
+	case setters[name]:
+		for _, a := range append(rest, strings.Join(rest, " ")) {
+			t.variable(a, nested)
 		}
 	case shells[name]:
 		t.shell(rest, input, nested)
-	case name == "." || name == "source" || interpreters[name] || pythonName.MatchString(name):
-		if len(rest) > 0 {
-			input = rest[0]
-		}
-		t.file(input)
+	case (name == "." || name == "source") && len(rest) > 0:
+		t.file(rest[0])
+	case pythonName.MatchString(name):
+		t.interpreter(interpreters["python"], rest, input)
+	case interpreters[name] != nil:
+		t.interpreter(interpreters[name], rest, input)
 	case runtimes[name] != nil:
 		t.runtime(name, rest, input, nested)
+	default:
+		t.direct(args[0])
 	}
+}
+
+// direct is a program that a command names by its path. On Windows that opens an
+// image in its viewer.
+func (t *startScan) direct(name string) {
+	if !t.windows && strings.Contains(name, "/") {
+		t.file(name)
+	}
+}
+
+// powershell follows the rule that the first word without a dash is a script, or
+// a command for the older powershell.exe. Names of options can be shortened.
+func (t *startScan) powershell(name string, rest []string, nested int) {
+	short := func(a, option string, least int) bool { return len(a) >= least && strings.HasPrefix(option, a) }
+	for i := 0; i < len(rest); i++ {
+		a := strings.ToLower(rest[i])
+		after := rest[i+1:]
+		switch {
+		case short(a, "-command", 2):
+			t.read(strings.Join(after, " "), nested-1)
+			return
+		case short(a, "-file", 2):
+			if len(after) > 0 {
+				t.file(after[0])
+			}
+			return
+		case short(a, "-encodedcommand", 2) && a != "-ex" && a != "-ep", a == "-ec":
+			return
+		case short(a, "-executionpolicy", 3), a == "-ep", short(a, "-windowstyle", 2), short(a, "-workingdirectory", 3), a == "-wd",
+			short(a, "-inputformat", 3), short(a, "-outputformat", 2), short(a, "-configurationname", 4), short(a, "-settingsfile", 3),
+			short(a, "-psconsolefile", 2), short(a, "-version", 2) && name == "powershell":
+			i++
+		case strings.HasPrefix(a, "-"):
+		case name == "powershell":
+			t.read(strings.Join(rest[i:], " "), nested-1)
+			return
+		default:
+			t.file(rest[i])
+			return
+		}
+	}
+}
+
+// scriptOptions describes the single letters that an interpreter takes.
+type scriptOptions struct {
+	// code: no file is run. value: the next word belongs to it, if nothing follows
+	// the letter. joined: the rest of the word belongs to it. file: the script.
+	code, value, joined, file string
+}
+
+var interpreters = map[string]*scriptOptions{
+	"python": {code: "cm", value: "WX"}, "py": {code: "cm", value: "WX"},
+	"perl": {code: "eE", value: "I", joined: "MmiDCF0lx"}, "ruby": {code: "e", value: "rIC", joined: "iKWTFEx0"},
+	"php": {code: "r", value: "dctSz", file: "f"}, "lua": {value: "el"},
+}
+
+func (t *startScan) interpreter(o *scriptOptions, rest, input []string) {
+	for i := 0; i < len(rest); i++ {
+		a := rest[i]
+		if a == "-" {
+			break
+		}
+		if a == "--" {
+			rest, i = rest[i:], 0
+			if len(rest) > 1 {
+				t.file(rest[1])
+			}
+			return
+		}
+		if len(a) < 2 || a[0] != '-' {
+			t.file(a)
+			return
+		}
+		if a[1] == '-' {
+			continue
+		}
+	letters:
+		for n := 1; n < len(a); n++ {
+			switch c, last := a[n], n+1 == len(a); {
+			case strings.IndexByte(o.code, c) >= 0:
+				return
+			case strings.IndexByte(o.file, c) >= 0:
+				if last && i+1 < len(rest) {
+					t.file(rest[i+1])
+				}
+				t.file(a[n+1:])
+				return
+			case strings.IndexByte(o.value, c) >= 0:
+				if last {
+					i++
+				}
+				break letters
+			case strings.IndexByte(o.joined, c) >= 0:
+				break letters
+			}
+		}
+	}
+	t.files(input)
 }
 
 // variable looks at the settings in an assignment that make a program load a file.
@@ -279,42 +401,45 @@ func (t *startScan) variable(word string, nested int) {
 	name, value, _ := strings.Cut(word, "=")
 	switch strings.TrimSuffix(name, "+") {
 	case "NODE_OPTIONS":
-		t.runtime("node", strings.Fields(value), "", nested)
+		t.runtime("node", strings.Fields(value), nil, nested)
 	case "BUN_OPTIONS":
-		t.runtime("bun", strings.Fields(value), "", nested)
+		t.runtime("bun", strings.Fields(value), nil, nested)
 	case "BASH_ENV", "ENV", "PYTHONSTARTUP", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES":
 		t.file(value)
 	}
 }
 
-var (
-	shells       = map[string]bool{"sh": true, "bash": true, "dash": true, "zsh": true, "ksh": true, "ash": true}
-	interpreters = map[string]bool{"py": true, "perl": true, "ruby": true, "php": true, "lua": true}
-)
+var shells = map[string]bool{"sh": true, "bash": true, "dash": true, "zsh": true, "ksh": true, "ash": true}
 
 func starter(s string) bool {
 	name := program(s)
 	_, launcher := launchers[name]
-	return launcher || shells[name] || runtimes[name] != nil || interpreters[name] || pythonName.MatchString(name) ||
+	return launcher || shells[name] || runtimes[name] != nil || interpreters[name] != nil || pythonName.MatchString(name) ||
 		slices.Contains([]string{"eval", "cross-env-shell", "concurrently", "conc", "start-server-and-test", "cmd", "powershell", "pwsh"}, name)
 }
 
-func (t *startScan) shell(rest []string, input string, nested int) {
+func (t *startScan) shell(rest, input []string, nested int) {
 	for i := 0; i < len(rest); i++ {
 		a := rest[i]
+		if len(a) > 1 && (a[0] == '-' || a[0] == '+') && a[1] != '-' && strings.ContainsAny(a, "oO") {
+			i++ // the name of a setting
+		}
 		switch {
 		case a == "--rcfile" || a == "--init-file":
 			if i++; i < len(rest) {
 				t.file(rest[i])
 			}
-		case a == "-o" || a == "+o" || a == "-O" || a == "+O":
-			i++
 		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "c"):
 			if i+1 < len(rest) {
 				t.read(rest[i+1], nested-1)
+			}
+			if i+2 < len(rest) {
 				// VS Code and others join the words of a task without quotes.
 				t.read(strings.Join(rest[i+1:], " "), nested-1)
 			}
+			return
+		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "s"):
+			t.files(input)
 			return
 		case len(a) > 1 && (a[0] == '-' || a[0] == '+'):
 		default:
@@ -322,7 +447,7 @@ func (t *startScan) shell(rest []string, input string, nested int) {
 			return
 		}
 	}
-	t.file(input)
+	t.files(input)
 }
 
 // runtimeWords describes how a runtime finds its entry point.
@@ -331,8 +456,10 @@ type runtimeWords struct {
 	loads []string
 	// values are other options that take the next word.
 	values []string
-	// code are options after which no file is run.
+	// code are options with a program text, after which no file is run.
 	code []string
+	// stop are options that start something else or nothing.
+	stop []string
 	// before are words that can stand before the entry point.
 	before []string
 	// node: an extensionless "init" is a file or folder for it.
@@ -341,7 +468,8 @@ type runtimeWords struct {
 
 var (
 	nodeLoads  = []string{"-r", "--require", "--import", "--loader", "--experimental-loader"}
-	nodeCode   = []string{"-e", "--eval", "-p", "--print", "-pe", "-h", "--help", "-v", "--version", "--run"}
+	nodeCode   = []string{"-e", "--eval", "-p", "--print", "-pe"}
+	nodeStop   = []string{"-h", "--help", "-v", "--version", "--run"}
 	nodeValues = []string{"-C", "--conditions", "--allow-fs-read", "--allow-fs-write", "--build-snapshot-config", "--cpu-prof-dir",
 		"--cpu-prof-interval", "--cpu-prof-name", "--diagnostic-dir", "--disable-proto", "--disable-warning", "--dns-result-order",
 		"--env-file", "--env-file-if-exists", "--experimental-config-file", "--experimental-package-map",
@@ -355,13 +483,16 @@ var (
 		"--test-reporter", "--test-reporter-destination", "--test-rerun-failures", "--test-shard", "--test-skip-pattern",
 		"--test-timeout", "--title", "--tls-cipher-list", "--tls-keylog", "--trace-event-categories", "--trace-event-file-pattern",
 		"--trace-require-module", "--unhandled-rejections", "--use-largepages", "--v8-pool-size", "--watch-kill-signal", "--watch-path"}
-	tsValues = append([]string{"-P", "--project", "--tsconfig", "-O", "--compiler-options", "-D", "--ignore-diagnostics", "-I", "--ignore", "--cwd"}, nodeValues...)
+	tsValues = append([]string{"-P", "--project", "--tsconfig", "-O", "--compiler-options", "-D", "--ignore-diagnostics", "-I", "--ignore", "--cwd",
+		"--include", "--exclude"}, nodeValues...)
+	devValues = append([]string{"--watch", "--ignore-watch", "--exec-map", "--interval", "--debounce"}, tsValues...)
 
-	nodeWords = &runtimeWords{loads: nodeLoads, values: nodeValues, code: nodeCode, before: []string{"inspect"}, node: true}
-	tsWords   = &runtimeWords{loads: nodeLoads, values: tsValues, code: nodeCode, before: []string{"watch"}, node: true}
+	nodeWords = &runtimeWords{loads: nodeLoads, values: nodeValues, code: nodeCode, stop: nodeStop, before: []string{"inspect"}, node: true}
+	tsWords   = &runtimeWords{loads: nodeLoads, values: tsValues, code: nodeCode, stop: nodeStop, before: []string{"watch"}, node: true}
+	devWords  = &runtimeWords{loads: nodeLoads, values: devValues, code: nodeCode, stop: nodeStop, node: true}
 	runtimes  = map[string]*runtimeWords{
 		"node": nodeWords, "nodejs": nodeWords, "babel-node": nodeWords, "node-dev": nodeWords,
-		"tsx": tsWords, "ts-node": tsWords, "ts-node-esm": tsWords, "ts-node-dev": tsWords, "tsnd": tsWords,
+		"tsx": tsWords, "ts-node": tsWords, "ts-node-esm": tsWords, "ts-node-dev": devWords, "tsnd": devWords,
 		"nodemon": {loads: nodeLoads, node: true,
 			values: []string{"-w", "--watch", "-e", "--ext", "-i", "--ignore", "-d", "--delay", "--config", "-s", "--signal", "--cwd", "-C"}},
 		"bun": {loads: []string{"-r", "--preload", "--require", "--import"}, code: []string{"-e", "--eval", "-p", "--print"}, before: []string{"run"},
@@ -377,18 +508,22 @@ var (
 	}
 )
 
-func (t *startScan) runtime(name string, rest []string, input string, nested int) {
+func (t *startScan) runtime(name string, rest, input []string, nested int) {
 	r := runtimes[name]
-	before := false
+	before, done := false, false
+	run := "" // the program that nodemon starts
 	for i := 0; i < len(rest); i++ {
 		a := rest[i]
 		if a == "--" {
-			if i+1 < len(rest) {
+			if i+1 < len(rest) && !done {
 				t.entry(r, rest[i+1])
 			}
 			return
 		}
 		if len(a) < 2 || a[0] != '-' {
+			if done {
+				return
+			}
 			if a != "-" && !before && slices.Contains(r.before, a) {
 				before = true
 				if r.node && i+1 == len(rest) {
@@ -399,10 +534,14 @@ func (t *startScan) runtime(name string, rest []string, input string, nested int
 			switch {
 			case a == "-":
 				continue
+			case run != "":
+				t.read(run+" "+strings.Join(rest[i:], " "), nested-1)
 			case name == "bun" && !before && (a == "x" || a == "exec"):
-				t.command(append([]string{"bunx"}, rest[i+1:]...), "", nested-1)
+				t.command(append([]string{"bunx"}, rest[i+1:]...), nil, nested-1)
 			case name == "bun" && before && starter(a):
-				t.command(rest[i:], "", nested-1)
+				t.command(rest[i:], nil, nested-1)
+			case name == "deno" && !before && a == "eval":
+				t.code(strings.Join(rest[i+1:], " "))
 			default:
 				t.entry(r, a)
 			}
@@ -418,10 +557,12 @@ func (t *startScan) runtime(name string, rest []string, input string, nested int
 		}
 		switch {
 		case name == "nodemon" && (option == "-x" || option == "--exec"):
-			t.read(take()+" "+strings.Join(rest[min(i+1, len(rest)):], " "), nested-1)
+			run = take()
+		case slices.Contains(r.stop, option):
 			return
 		case slices.Contains(r.code, option):
-			return
+			t.code(take())
+			done = true
 		case slices.Contains(r.loads, option):
 			if v := take(); strings.ContainsAny(v, `/\`) {
 				t.entry(r, v)
@@ -432,14 +573,34 @@ func (t *startScan) runtime(name string, rest []string, input string, nested int
 			take()
 		}
 	}
-	if input != "" {
-		t.entry(r, input)
+	if run != "" {
+		t.read(run, nested-1)
+	} else if !done {
+		for _, name := range input {
+			t.entry(r, name)
+		}
+	}
+}
+
+// loadedFile finds the modules that a program text loads by a fixed name.
+var loadedFile = regexp.MustCompile("\\b(?:require|import|from)\\s*\\(?\\s*[\"'`]([^\"'`]+)[\"'`]")
+
+func (t *startScan) code(text string) {
+	for _, m := range loadedFile.FindAllStringSubmatch(text, -1) {
+		t.file(m[1])
 	}
 }
 
 func (t *startScan) entry(r *runtimeWords, name string) {
 	t.file(name)
 	t.init = t.init || r.node && t.clean(name) == "init"
+	t.folder = t.folder || t.clean(name) == "."
+}
+
+func (t *startScan) files(names []string) {
+	for _, name := range names {
+		t.file(name)
+	}
 }
 
 func (t *startScan) file(name string) {
@@ -453,8 +614,10 @@ func (t *startScan) clean(name string) string {
 		name = strings.TrimRight(strings.ReplaceAll(name, `\`, "/"), " .")
 	}
 	name = strings.TrimPrefix(name, "file://")
-	for _, here := range []string{"$PWD/", "${PWD}/", "$INIT_CWD/", "${INIT_CWD}/", "%CD%/", "%INIT_CWD%/"} {
-		name = strings.TrimPrefix(name, here)
+	for _, here := range []string{"$PWD", "${PWD}", "$INIT_CWD", "${INIT_CWD}", "%CD%", "%INIT_CWD%"} {
+		if rest, ok := strings.CutPrefix(name, here); ok && (rest == "" || rest[0] == '/') {
+			name = "." + rest
+		}
 	}
 	return path.Clean(name)
 }
