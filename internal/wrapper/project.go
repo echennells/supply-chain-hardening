@@ -299,3 +299,49 @@ func BunxTakesFlag(v policy.Version) bool { return v != nil && !v.Less(bunxFlag)
 
 var errComposerName = errors.New("the project defines this name, and it is also one of Composer's own or the start of one. " +
 	"Run the project's script with composer run-script NAME, or give Composer's command its full name")
+
+// bunTool says why Bun is about to stop: with our flag it does not fetch a
+// tool, and its own message does not name sch. Bun takes the tool from
+// node_modules/.bin of this folder or one above, or from PATH. The command of
+// a package can have another name (tsc of typescript), so its folder counts too.
+// With a version in the name Bun looks in none of these places (MEASURED, Bun
+// 1.1.44 to 1.5.0).
+func (p place) bunTool(args []string) {
+	name, version := "", false
+	for i := 0; i < len(args) && name == ""; i++ {
+		switch a := args[i]; {
+		case a == "-p" || a == "--package":
+			i++ // the package; the command follows
+		case a == "--no-install" || a == "--help" || a == "-h":
+			return
+		case !strings.HasPrefix(a, "-"):
+			name, version = a, strings.LastIndex(a, "@") > 0
+		}
+	}
+	if name == "" || !version && p.hasBunTool(name) {
+		return
+	}
+	p.say("this wrapper adds --no-install, which tells Bun not to fetch a tool. If Bun stops because of the flag, add the tool to the project with bun add --dev NAME, and then call it without a version")
+}
+
+func (p place) hasBunTool(name string) bool {
+	if !strings.HasPrefix(p.work, "/") {
+		return true // nothing is known, so nothing is said
+	}
+	dir := p.work
+	for range 32 {
+		for _, f := range []string{".bin/" + filepath.Base(name), name + "/package.json"} {
+			if _, ok := p.look(filepath.Join(dir, "node_modules", f)); ok {
+				return true
+			}
+		}
+		if dir == "/" {
+			break
+		}
+		dir = filepath.Dir(dir)
+	}
+	return slices.ContainsFunc(strings.Split(p.env["PATH"], ":"), func(dir string) bool {
+		_, ok := p.look(filepath.Join(dir, filepath.Base(name)))
+		return ok
+	})
+}

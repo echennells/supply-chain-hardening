@@ -360,8 +360,7 @@ func TestPodmanAgentHostFlags(t *testing.T) {
 	testfs.NotOnWindows(t, "only the half that writes for all accounts does this, and sch on Windows has none yet")
 	tr := fakeHost(t)
 	clearPrivEnv(t)
-	// --podman and --agent-host with tri-state --python-safe-path=false.
-	code, out, errs := runSch("", "sch", "apply", "--podman", "--agent-host", "--python-safe-path=false")
+	code, out, errs := runSch("", "sch", "apply", "--podman", "--agent-host")
 	if code != 0 {
 		t.Fatalf("podman+agent-host: %d\n%s\n%s", code, out, errs)
 	}
@@ -372,7 +371,7 @@ func TestPodmanAgentHostFlags(t *testing.T) {
 	// sch's block in /etc/zshenv (decision 33), with the same variables.
 	prof, _ := tr.Read(root.EnvLayerFile())
 	if strings.Contains(prof, "PYTHONSAFEPATH=") || !strings.Contains(prof, "export UV_EXCLUDE_NEWER=") {
-		t.Fatalf("agent-host / python-safe-path override wrong:\n%s", prof)
+		t.Fatalf("--agent-host sets uv's date and leaves Python alone:\n%s", prof)
 	}
 }
 

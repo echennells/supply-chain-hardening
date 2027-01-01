@@ -23,7 +23,7 @@ var reviewedOptions = map[string]struct {
 	"EnvLayerDefault":   {reflect.Bool, "macOS only: the env layer is the default, so a host /etc/zshenv root does not take leaves it out instead of refusing (decision 36)"},
 	"Podman":            {reflect.Bool, "whether root writes /etc/containers/policy.json and registries.conf"},
 	"Wrappers":          {reflect.Bool, "reserved for system wrappers (refused by root-apply)"},
-	"AgentHost":         {reflect.Bool, "default for PythonSafePath and UVExcludeNewerEnv (agent_host)"},
+	"AgentHost":         {reflect.Bool, "default for UVExcludeNewerEnv (agent_host)"},
 	"PythonSafePath":    {reflect.Ptr, "optional override for PYTHONSAFEPATH=1 in the env layer (*bool)"},
 	"UVExcludeNewerEnv": {reflect.Ptr, "optional override for UV_EXCLUDE_NEWER in the env layer (*bool)"},
 	"BlockSourceBuilds": {reflect.Bool, "whether pip.conf and uv.toml refuse source builds (decision 83)"},

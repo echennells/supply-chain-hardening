@@ -33,8 +33,12 @@ for eligible installed tools. `--wrappers=false` skips that part. Root never
 installs them. Only the invoking account gets the copies. Use `sch exec -- COMMAND`
 to activate them for an agent or set the PATH entry in its session.
 
-- `PYTHONSAFEPATH` can break imports of modules next to a Python script.
-  Use `--python-safe-path=false` to omit it.
+- `--python-safe-path` adds `PYTHONSAFEPATH`, which is off by default. Python 3.11
+  and newer then loads no module from the folder you are in, or from the folder of the script. In a
+  project that you do not trust, `python -m pip` cannot start a `pip.py` of that project. It also
+  stops a script from importing the file next to it, `python -m` on a package of the
+  project, and every `python manage.py` of Django. The error is `No module named ...`
+  and does not name sch.
 - `UV_EXCLUDE_NEWER` can override a project's cutoff and affect locked
   installs. Use `--uv-exclude-newer-env=false` to omit it.
 
@@ -2417,7 +2421,7 @@ npm 12 takes it out.
   session's own value of one, or one unset, is a note on the row, naming
   it, that does not count against the host (`internal/verify/envclass.go`
   gives each its reason). No value is printed. `--python-safe-path`, `--uv-exclude-newer-env` and
-  `--agent-host` can request Python and uv exports. On both platforms
+  `--agent-host` (uv only) can request Python and uv exports. On both platforms
   active exports are refused (exit 2, nothing changed) without the env layer
   (`--env-layer=false`, `--home-only`), and `root-apply` refuses
   `env_layer:false` with either variable on (POL1-7). go.yml's job

@@ -80,6 +80,11 @@ func apply(t *testing.T, s *Settings, name string, v any) {
 		s.ReleaseAgeHours = int(v.(float64))
 	case "agent_host":
 		s.AgentHost = b()
+		// In v2 python_safe_path followed agent_host. Here it is off unless it is
+		// asked for (Settings.pythonSafePath), so v2's files are compared with it on.
+		if s.PythonSafePath == nil {
+			s.PythonSafePath = ptr(b())
+		}
 	case "npm_ignore_scripts":
 		s.NpmIgnoreScripts = b()
 	case "npm_audit":

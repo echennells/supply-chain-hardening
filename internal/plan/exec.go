@@ -591,11 +591,12 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		return "", "", StepRecord{}, errors.New(safefs.NotRegular(ent.Kind))
 	}
 	if e.rootComposer(s) {
-		// A group from outside the id map cannot be given back. That changes
-		// who may read the file only where the group and others differ.
-		perm := ent.Info.Perm()
-		groupCounts := perm>>3&7 != perm&7
-		if perm == 0 || perm&^0644 != 0 || groupCounts && trust.GroupMayBeOutsideIDMap(ent.Info.GID) {
+		// These modes cannot be given back, and a file that its owner may not
+		// read would end as one that nobody can. A group from outside the id
+		// map cannot be given back either, but that is no reason to refuse: as
+		// with every other file, keepAccess leaves out what that group and
+		// others did not both have.
+		if perm := ent.Info.Perm(); perm&0o400 == 0 || perm&^0644 != 0 {
 			return "", "", StepRecord{}, errors.New("cannot safely restore the original mode or group")
 		}
 	}

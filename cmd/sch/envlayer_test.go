@@ -50,7 +50,9 @@ func TestPOL1_7EnvOnlyFlagsNeedTheEnvLayer(t *testing.T) {
 	}{
 		{[]string{"--agent-host"}, true, ""},
 		{[]string{"--python-safe-path", "--uv-exclude-newer-env"}, true, ""},
-		{[]string{"--agent-host", "--env-layer=false"}, false, "PYTHONSAFEPATH and UV_EXCLUDE_NEWER would be exported only by the env layer, which --env-layer=false does not write"},
+		{[]string{"--agent-host", "--env-layer=false"}, false, "refused: UV_EXCLUDE_NEWER would be exported only by the env layer, which --env-layer=false does not write"},
+		{[]string{"--agent-host", "--uv-exclude-newer-env=false", "--env-layer=false"}, true, ""},
+		{[]string{"--agent-host", "--python-safe-path", "--env-layer=false"}, false, "PYTHONSAFEPATH and UV_EXCLUDE_NEWER would be exported only by the env layer, which --env-layer=false does not write"},
 		{[]string{"--python-safe-path", "--env-layer=false"}, false, "PYTHONSAFEPATH would be exported only by the env layer, which --env-layer=false does not write"},
 		{[]string{"--uv-exclude-newer-env", "--home-only"}, false, "UV_EXCLUDE_NEWER would be exported only by the env layer, which --home-only does not write"},
 		{[]string{"--agent-host", "--home-only"}, false, "which --home-only does not write"},

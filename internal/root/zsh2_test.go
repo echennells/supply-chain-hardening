@@ -223,7 +223,8 @@ func TestZSH2_5RefusalNamesTheWholeWayOut(t *testing.T) {
 		o    Options
 		want string
 	}{
-		{"--agent-host", Options{AgentHost: true}, "pass --env-layer=false --python-safe-path=false --uv-exclude-newer-env=false to apply without the env layer (PYTHONSAFEPATH and UV_EXCLUDE_NEWER would be exported only by it)"},
+		{"--agent-host", Options{AgentHost: true}, "pass --env-layer=false --uv-exclude-newer-env=false to apply without the env layer (UV_EXCLUDE_NEWER would be exported only by it)"},
+		{"both", Options{AgentHost: true, PythonSafePath: &tru}, "pass --env-layer=false --python-safe-path=false --uv-exclude-newer-env=false to apply without the env layer (PYTHONSAFEPATH and UV_EXCLUDE_NEWER would be exported only by it)"},
 		{"--python-safe-path", Options{PythonSafePath: &tru}, "pass --env-layer=false --python-safe-path=false to apply without the env layer (PYTHONSAFEPATH would be exported only by it)"},
 		{"--uv-exclude-newer-env", Options{UVExcludeNewerEnv: &tru}, "pass --env-layer=false --uv-exclude-newer-env=false to apply without the env layer (UV_EXCLUDE_NEWER would be exported only by it)"},
 		{"--env-layer", Options{}, EnvLayerWayOut},

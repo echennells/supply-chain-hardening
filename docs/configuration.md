@@ -26,10 +26,10 @@ minutes, such as pnpm, gets 4,260 minutes for the same request.
 ## Dedicated agent machines
 
 `--agent-host` is opt-in. Its system profile can change the behavior of
-unrelated users and applications. `PYTHONSAFEPATH` can change which modules
-a Python script can import. `UV_EXCLUDE_NEWER` can change dependency
-selection and affect lock files. Use `--python-safe-path=false` or
-`--uv-exclude-newer-env=false` to omit the corresponding setting.
+unrelated users and applications. `UV_EXCLUDE_NEWER` can change dependency
+selection and affect lock files. Use `--uv-exclude-newer-env=false` to omit it.
+`--python-safe-path` adds `PYTHONSAFEPATH`, which changes the modules that a Python
+script can import. It is off by default because it breaks ordinary scripts.
 
 It also installs [wrappers](v3/wrappers.md#dedicated-agent-hosts) for the account that
 runs it. The one of Composer blocks the plugins of every project. `--wrappers=false`

@@ -34,7 +34,8 @@ func fullLayer(t *testing.T) (profile, zshenv string, vars []envfile.Var) {
 func layerWith(t *testing.T, set func(*render.Settings)) (profile, zshenv string, vars []envfile.Var) {
 	t.Helper()
 	s := render.Defaults()
-	s.AgentHost = true // PYTHONSAFEPATH and UV_EXCLUDE_NEWER
+	yes := true
+	s.AgentHost, s.PythonSafePath = true, &yes // UV_EXCLUDE_NEWER and PYTHONSAFEPATH
 	s.GoFlagsMod = "readonly"
 	s.Decisions.CargoWait, s.Decisions.NpmIgnoreExtension = true, true
 	set(&s)

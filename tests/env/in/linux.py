@@ -162,13 +162,13 @@ def main():
     call("sch", "apply", login=True)
     expect(grades() == base and snapshot() == full, "aligning the windows clears the warning")
 
-    p = call("sch", "apply", "--agent-host")
+    p = call("sch", "apply", "--agent-host", "--python-safe-path")
     expect(all(msg in p.stderr for msg in ("all users", "Python sibling imports", "project cutoff")),
            "successful apply warns about both settings")
     profile(True, True)
-    p = call("sch", "apply", "--agent-host", "--python-safe-path=false")
+    p = call("sch", "apply", "--agent-host")
     expect("project cutoff" in p.stderr and "Python sibling imports" not in p.stderr,
-           "apply warnings reflect overrides")
+           "an agent host leaves Python alone unless asked")
     profile(False, True)
     p = call("sch", "apply")
     expect("system-wide setting for all users" not in p.stderr, "ordinary apply omits profile warning")

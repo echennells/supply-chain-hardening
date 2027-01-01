@@ -1193,11 +1193,7 @@ func SkippedProtections(s render.Settings, r Result) []string {
 	} else if r.Probed && !r.HasUV {
 		out = append(out, "sch finds no uv, so the uv age gate is a fixed date. Run sch apply again after you install uv")
 	}
-	pySafe := s.AgentHost
-	if s.PythonSafePath != nil {
-		pySafe = *s.PythonSafePath
-	}
-	if pySafe {
+	if s.PythonSafePath != nil && *s.PythonSafePath {
 		out = append(out, "PYTHONSAFEPATH requires Python 3.11+ (version not checked)")
 	}
 	return out

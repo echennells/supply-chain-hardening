@@ -8,9 +8,8 @@ place. Each selected name in `~/.sch/bin` is a private copy of the trusted
 ## Dedicated agent hosts
 
 Use `--agent-host` only on machines dedicated to the agent. It sets
-`PYTHONSAFEPATH` and `UV_EXCLUDE_NEWER` for accounts loading the system
-profile. These can break Python imports and affect a project's locked
-dependencies. The wrapper installation is specific to the account running
+`UV_EXCLUDE_NEWER` for accounts loading the system profile. This can affect a
+project's locked dependencies. The wrapper installation is specific to the account running
 sch. Use the [full installation prerequisites](../../README.md#full-installation)
 and run these commands as the agent account. Review the preview before applying.
 
@@ -106,6 +105,16 @@ setting.
 shells that it starts. To check those, let the agent itself run `sch verify`: a
 passed-by wrapper is a **GAP** there.
 
+### Agents that you cannot start yourself
+
+A hosted agent often runs each command as `bash -c COMMAND`. That shell reads no
+startup file. So a line in `~/.bashrc` does not put the wrappers on its PATH, and it
+gets none of the variables of the system profile, such as `UV_EXCLUDE_NEWER`. The
+settings files of the package managers still work there. For the wrappers tell the
+agent to put `sch exec --` before the command, for example `sch exec -- cargo build`.
+For more than one command use `sch exec -- bash -c 'cd app && bun run dev'`. `sch exec`
+does not add the variables. If the agent runs as root, there are no wrappers.
+
 ## Preview and activate
 
 Start as the account that runs the tools, with the actual package managers
@@ -144,7 +153,7 @@ same account can still change its own files.
 
 | Tool | Wrapped behavior | Important limits |
 |---|---|---|
-| Bun and bunx | Add `--no-install` for runtime imports, `bun x` and `bunx`. For Bun also add `-c=`, so that `auto` in the `bunfig.toml` of a project cannot switch the downloads on again. | Explicit package management such as `bun add` still works, and `bun create NAME` still fetches and runs the package it names. Local code can run. `bun run --bun SCRIPT` puts Bun itself first on the PATH of that script, so a `bun` or `node` in it goes past the wrapper. `bun = true` under `[run]` in the project's `bunfig.toml` does the same for all its scripts, and `sch verify` then reports a weaker grade for that project. Bun stops at a `bunfig.toml` that is not valid, also for scripts and files that it would run without the wrapper. Before Bun 1.1.44 `bunx` ignores the flag, and `sch verify` reports a gap. See [Bun auto-install](https://bun.com/docs/runtime/auto-install). |
+| Bun and bunx | Add `--no-install` for runtime imports, `bun x` and `bunx`. For Bun also add `-c=`, so that `auto` in the `bunfig.toml` of a project cannot switch the downloads on again. A line says so when `bunx` or `bun x` is asked for a tool that is not there, or for one with a version (`vite@6`), which Bun takes from nowhere else. Add the tool to the project and call it without a version. | Explicit package management such as `bun add` still works, and `bun create NAME` still fetches and runs the package it names. Local code can run. `bun run --bun SCRIPT` puts Bun itself first on the PATH of that script, so a `bun` or `node` in it goes past the wrapper. `bun = true` under `[run]` in the project's `bunfig.toml` does the same for all its scripts, and `sch verify` then reports a weaker grade for that project. Bun stops at a `bunfig.toml` that is not valid, also for scripts and files that it would run without the wrapper. Before Bun 1.1.44 `bunx` ignores the flag, and `sch verify` reports a gap. See [Bun auto-install](https://bun.com/docs/runtime/auto-install). |
 | Composer | On an agent's machine only (`--agent-host`). Add `--no-plugins`. Add `--no-scripts` to everything but a script that you call by its name. Abbreviations such as `composer req` work as usual. For a new project, and for one that allows plugins, a line says what was left out. | A script of the project whose name is also one of Composer's own, or the start of one (`check`, `req`), is refused: use `composer run-script NAME`. Before Composer 2.2 only the commands that install or remove take `--no-scripts`. See [Composer CLI options](https://getcomposer.org/doc/03-cli.md). |
 | Deno | Set `--minimum-dependency-age` on run, common script paths, cache, install, test, compile, eval, bench, info, check, serve, watch, repl, outdated, update and x. Add `--ignore-scripts` for `deno x`. | The wait is that of sch, in days, or a longer one in `~/.npmrc`. It takes the place of a wait and of the exceptions in a project's `deno.json`. The [requested command](https://docs.deno.com/runtime/reference/cli/x/) can still run. Commands such as `deno task` and `deno add` are outside this list. Deno before 2.8.3 takes the flag for fewer commands and cannot leave out install scripts for `x`, which the wrapper refuses there. Before 2.5.5 there is no such flag, and the wrapper changes nothing. `sch verify` reports `WEAK` for these and for a version it cannot confirm. |
 | Cargo | Add [`--locked`](https://doc.rust-lang.org/cargo/commands/cargo-build.html) to build, check, run, test, bench, doc, rustc, rustdoc, tree, fetch, package, publish, clippy and fix where the project has a `Cargo.lock` beside its `Cargo.toml` or that of its workspace, and always to install. Respect `--frozen` and `--offline`. | A project without a lock file is built as usual. After an edit of `Cargo.toml` Cargo stops until the lock file fits again: `cargo update --workspace` does that. The wrapper says so if the `Cargo.toml` of the package or of the workspace is the newer one, not for that of another member. Writers such as `generate-lockfile`, `add` and `update` remain available. `cargo install` depends on the published lockfile. This flag sets no minimum age for the selected crate. Custom commands and project aliases are outside this list. |
