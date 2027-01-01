@@ -230,6 +230,21 @@ var launchers = map[string][]string{
 	"pnpm": {"exec", "dlx"}, "pnpx": nil, "yarn": {"exec", "run", "dlx"}, "yarnpkg": {"exec", "run", "dlx"},
 }
 
+// takesNext follows joined letters too, such as -Eu. The first one with a value
+// takes the rest of the word, or the next word at the end.
+func takesNext(options []string, option string) bool {
+	if strings.HasPrefix(option, "--") {
+		return slices.Contains(options, option)
+	}
+	for i := 1; i < len(option); i++ {
+		if slices.Contains(options, "-"+option[i:i+1]) {
+			// The text after -S is a command, which is read where it stands alone.
+			return i == len(option)-1 && (i == 1 || option[i] != 'S')
+		}
+	}
+	return false
+}
+
 // launcherValues are the options that take the next word, where sch knows them.
 var launcherValues = map[string][]string{
 	"env":     {"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-a", "--argv0"},
@@ -287,7 +302,7 @@ func (t *startScan) command(args []string, input []string, nested int) {
 			t.variable(a, nested)
 			value := at > 1 && strings.HasPrefix(before, "-") && !strings.Contains(before, "=") && !strings.HasPrefix(a, "-")
 			if options, ok := launcherValues[program(args[0])]; ok {
-				value = value && slices.Contains(options, before)
+				value = value && takesNext(options, before)
 			} else {
 				// The word after an option is its value or already the program.
 				unsure = unsure || value && !amount.MatchString(a)

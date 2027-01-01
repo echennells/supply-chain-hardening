@@ -7,6 +7,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 func attributesFile(name string) bool { return matchBase(name) == ".gitattributes" }
@@ -69,7 +70,7 @@ var letterSets = regexp.MustCompile(`\[[A-Za-z0-9]+\]`)
 // file. A pattern with a slash means the whole path, and another one the last
 // part. The result is nil for a form that is not followed here, such as a macro.
 func attributePattern(pattern string) func(name string) bool {
-	if strings.HasPrefix(pattern, "[attr]") || strings.ContainsAny(letterSets.ReplaceAllString(pattern, ""), `"\[]`) {
+	if !utf8.ValidString(pattern) || strings.HasPrefix(pattern, "[attr]") || strings.ContainsAny(letterSets.ReplaceAllString(pattern, ""), `"\[]`) {
 		return nil
 	}
 	// Git compares bytes, and a character can have more than one.

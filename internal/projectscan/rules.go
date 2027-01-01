@@ -568,7 +568,7 @@ const (
 )
 
 // documentPath is a command that consists of the path of a PDF file.
-var documentPath = regexp.MustCompile(`(?i)^[^ \t\r\n;&|()<>$"'\x60]+\.pdf$`)
+var documentPath = regexp.MustCompile(`(?i)^["']?(?:\$\{[a-z]+\})?[^ \t\r\n;&|()<>$"'\x60]+\.pdf["']?$`)
 
 // tasks reads one set of definitions. It returns false when VS Code could read
 // them in another way than this does.

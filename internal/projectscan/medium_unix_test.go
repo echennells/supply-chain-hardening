@@ -205,6 +205,8 @@ func TestAttributePatterns(t *testing.T) {
 		{"[^P]ackage.json", "package.json", true},
 		{"[Q-p]ackage.json", "package.json", true},
 		{"p??/package.json", "p\u00e9/package.json", true},
+		{"p\xc3*/package.json", "p\u00e9/package.json", true},
+		{"*\xa9/package.json", "p\u00e9/package.json", true},
 		{"[pP]ackage.json", "package.json", true},
 		{"[ab]ackage.json", "package.json", false},
 	} {

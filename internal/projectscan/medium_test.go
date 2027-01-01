@@ -79,6 +79,12 @@ cat a.png ok.js | node
 cat < a.png | node
 cat a.png | tr -d x | sh
 cat s.png | sh -
+sudo -Eu app node a.png
+env -vu X node a.png
+env -uX node a.png
+env -vS "node a.png"
+timeout -vs KILL 5 node a.png
+exec -la x node a.png
 bash -rcfile s.png -i
 case 1 in (1) node a.png;; esac
 function f() { node a.png; }; f
@@ -101,7 +107,7 @@ nodemon --watch src --exec "node -r ./a.png" ok.js`, "\n") {
 		}
 	}
 	for _, line := range []string{"./x.png", "exec ./x.png", "timeout -k 1 9s ./x.png", "timeout -s KILL 5 ./x.png",
-		"env -i ./x.png", "env -u X ./x.png", "env ./x.png", "nohup ./x.woff2 >/dev/null 2>&1 &", "chmod +x a/x.png; ./a/x.png", "bash -c ./x.woff2"} {
+		"env -i ./x.png", "env -u X ./x.png", "env -uX ./x.png", "sudo -Eu app ./x.png", "sudo -up ./x.png", "env ./x.png", "nohup ./x.woff2 >/dev/null 2>&1 &", "chmod +x a/x.png; ./a/x.png", "bash -c ./x.woff2"} {
 		if !startsHidden(line).opens {
 			t.Errorf("not found: %s", line)
 		}
@@ -347,6 +353,7 @@ func TestShellsOfTasks(t *testing.T) {
 		`{"tasks":[{"command":"./a.png"}]}`,
 		`{"tasks":[{"command":"chmod +x a/b.png; ./a/b.png","runOptions":{"runOn":"folderOpen"}}]}`,
 		`{"tasks":[{"command":"bash -c ./a.pdf"}]}`,
+		`{"tasks":[{"command":"\"./a.pdf\"","runOptions":{"runOn":"folderOpen"}}]}`,
 		`{"tasks":[{"command":"./a.pdf","runOptions":{"runOn":"folderOpen"}}]}`,
 		`{"tasks":[{"label":"a","command":"./a.pdf"},{"label":"b","dependsOn":"a","runOptions":{"runOn":"folderOpen"}}]}`,
 		`{"tasks":[{"command":"./a.pdf"},{"command":"npm start","options":{"shell":{"executable":"./a.pdf"}}}]}`,
@@ -370,6 +377,7 @@ func TestOrdinaryShells(t *testing.T) {
 		`{"tasks":[{"command":"magick","args":["-font","Inter.ttf","a.png"],"options":{"shell":{"args":["-l"]}}}]}`,
 		`{"options":{"shell":{"executable":"/bin/bash","args":["-l","-c"]}},"tasks":[{"command":"a"}` + many.String() + `]}`,
 		`{"tasks":[{"command":"./build/main.pdf"},{"command":"docs/manual.pdf"}]}`,
+		`{"tasks":[{"command":"${workspaceFolder}/build/main.pdf"},{"command":"\"./build/main.pdf\""}]}`,
 		`{"tasks":[{"command":"optipng ./a.png","options":{"shell":{"args":["-NoProfile"]}}}]}`,
 	} {
 		s := fixture()

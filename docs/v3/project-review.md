@@ -275,8 +275,9 @@ Node. This is no complete list of ways to start a file. The scan misses a
 command that takes a file name or a program text from another variable, a
 substitution or `xargs`, one that changes the folder first, a folder with its own
 manifest, a wrapper that it does not know, and a program that loads the file itself.
-A task that only names a PDF file shows it on Windows. It is reported only if a task
-in the same file starts by itself.
+A task whose whole command is the path of a PDF file is reported only if a task in the
+same file starts by itself. Windows shows such a file, but Linux and macOS run it if it
+is an executable script.
 
 The [rule list](../../internal/projectscan/rules.go) includes PostCSS, Tailwind,
 Vite, Next, Nuxt, Svelte, ESLint, webpack, Rollup, Astro, Babel, Prisma, Prettier,
