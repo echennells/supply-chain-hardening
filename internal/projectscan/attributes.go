@@ -5,6 +5,7 @@ package projectscan
 import (
 	"bytes"
 	"path"
+	"regexp"
 	"strings"
 )
 
@@ -54,21 +55,25 @@ func (s *scanner) attributes(name string, data []byte, files []blob) {
 
 func encodes(words []string) bool {
 	for _, word := range words {
-		if _, value, ok := strings.Cut(word, "working-tree-encoding="); ok && !strings.EqualFold(value, "utf-8") && !strings.EqualFold(value, "utf8") {
+		if _, value, ok := strings.Cut(word, "working-tree-encoding="); ok && value != "" && !strings.EqualFold(value, "utf-8") && !strings.EqualFold(value, "utf8") {
 			return true
 		}
 	}
 	return false
 }
 
+// letterSets are the brackets that mean the same here, whatever the case.
+var letterSets = regexp.MustCompile(`\[[A-Za-z0-9]+\]`)
+
 // attributePattern prepares the comparison with a path below the folder of the
 // file. A pattern with a slash means the whole path, and another one the last
 // part. The result is nil for a form that is not followed here, such as a macro.
 func attributePattern(pattern string) func(name string) bool {
-	if strings.HasPrefix(pattern, "[attr]") || strings.ContainsAny(pattern, "\"\\") || strings.Contains(pattern, "[!") || strings.Contains(pattern, "[:") {
+	if strings.HasPrefix(pattern, "[attr]") || strings.ContainsAny(letterSets.ReplaceAllString(pattern, ""), `"\[]`) {
 		return nil
 	}
-	pattern = foldName(pattern)
+	// Git compares bytes, and a character can have more than one.
+	pattern = strings.ReplaceAll(foldName(pattern), "?", "*")
 	if !strings.Contains(pattern, "/") {
 		return func(name string) bool { return partMatch(pattern, path.Base(name)) }
 	}

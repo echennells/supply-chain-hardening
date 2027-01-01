@@ -200,6 +200,13 @@ func TestAttributePatterns(t *testing.T) {
 		{"/a**", "a/b/c.js", true},
 		{"[!a].js", "b.js", true},
 		{"\"a b.js\"", "a b.js", true},
+		{"[x/p]ackage.json", "package.json", true},
+		{"*.[j/]son", "package.json", true},
+		{"[^P]ackage.json", "package.json", true},
+		{"[Q-p]ackage.json", "package.json", true},
+		{"p??/package.json", "p\u00e9/package.json", true},
+		{"[pP]ackage.json", "package.json", true},
+		{"[ab]ackage.json", "package.json", false},
 	} {
 		match := attributePattern(c.pattern)
 		if got := match == nil || match(c.name); got != c.want {

@@ -78,6 +78,12 @@ tail -n +2 a.png | node
 cat a.png ok.js | node
 cat < a.png | node
 cat a.png | tr -d x | sh
+cat s.png | sh -
+bash -rcfile s.png -i
+case 1 in (1) node a.png;; esac
+function f() { node a.png; }; f
+node -e "import x from './a.png'"
+node -e "import './a.png'"
 grep -v x a.png | node
 { cat a.png; } | node
 (cat a.png) |& node
@@ -94,7 +100,8 @@ nodemon --watch src --exec "node -r ./a.png" ok.js`, "\n") {
 			t.Errorf("not found: %s", line)
 		}
 	}
-	for _, line := range []string{"./x.png", "exec ./x.png", "timeout -k 1 9s ./x.png"} {
+	for _, line := range []string{"./x.png", "exec ./x.png", "timeout -k 1 9s ./x.png", "timeout -s KILL 5 ./x.png",
+		"env -i ./x.png", "env -u X ./x.png", "env ./x.png", "nohup ./x.woff2 >/dev/null 2>&1 &", "chmod +x a/x.png; ./a/x.png", "bash -c ./x.woff2"} {
 		if !startsHidden(line).opens {
 			t.Errorf("not found: %s", line)
 		}
@@ -149,6 +156,9 @@ python3 -c 1 a.png
 perl -pe 1 a.png
 node -e "require('./ok')('a.png')"
 cat a.svg | node ok.js
+cat logo.svg | lua -e "print(1)"
+node -e "console.log('made from ', 'logo.png')"
+node -e "console.log('copied from \"logo.png\"')"
 npx -y svgo ./public/logo.svg
 npm exec --yes -- svgo ./logo.svg
 yarn -s svgo ./logo.svg
@@ -334,6 +344,12 @@ func TestShellsOfTasks(t *testing.T) {
 		`{"tasks":[{"command":"node a.woff2","options":{"shell":{"executable":1}}}]}`,
 		`{"tasks":[{"command":"node a.woff2","options":{"cwd":"a","cwd":"b"}}]}`,
 		`{"tasks":[{"command":"bun ok.js","options":{"env":{"BUN_OPTIONS":"-r ./a.woff2"}}}]}`,
+		`{"tasks":[{"command":"./a.png"}]}`,
+		`{"tasks":[{"command":"chmod +x a/b.png; ./a/b.png","runOptions":{"runOn":"folderOpen"}}]}`,
+		`{"tasks":[{"command":"bash -c ./a.pdf"}]}`,
+		`{"tasks":[{"command":"./a.pdf","runOptions":{"runOn":"folderOpen"}}]}`,
+		`{"tasks":[{"label":"a","command":"./a.pdf"},{"label":"b","dependsOn":"a","runOptions":{"runOn":"folderOpen"}}]}`,
+		`{"tasks":[{"command":"./a.pdf"},{"command":"npm start","options":{"shell":{"executable":"./a.pdf"}}}]}`,
 	} {
 		s := fixture()
 		s.Extended = false

@@ -567,6 +567,9 @@ const (
 	maxBuiltText = 16 << 20
 )
 
+// documentPath is a command that consists of the path of a PDF file.
+var documentPath = regexp.MustCompile(`(?i)^[^ \t\r\n;&|()<>$"'\x60]+\.pdf$`)
+
 // tasks reads one set of definitions. It returns false when VS Code could read
 // them in another way than this does.
 func (s *scanner) tasks(name string, doc fields) bool {
@@ -586,8 +589,25 @@ func (s *scanner) tasks(name string, doc fields) bool {
 	}
 	text, built := 0, 0
 	long := func() bool { return text > maxTaskText || built > maxBuiltText }
-	seen := make(map[string]bool)
-	var auto, hidden, asset, pipe, shell, near bool
+	seen := make(map[string]bool) // whether a line opens a hidden file
+	var auto, hidden, asset, pipe, shell, near, document bool
+	check := func(line string) (opens bool) {
+		built += len(line)
+		if opens, known := seen[line]; known || long() {
+			return opens
+		}
+		if text += len(line); long() {
+			return false
+		}
+		t := startsHidden(line)
+		seen[line] = t.opens
+		asset = asset || t.asset
+		if s.Extended {
+			pipe = pipe || pipeInterpreter.MatchString(line)
+			near = near || nearbyCalls([]byte(line)) != 0
+		}
+		return t.opens
+	}
 	for _, raw := range tasks {
 		if long() {
 			break
@@ -638,23 +658,22 @@ func (s *scanner) tasks(name string, doc fields) bool {
 			if !complete {
 				built = maxBuiltText + 1
 			}
+			for _, program := range shells {
+				asset = check(program.command) || asset
+			}
+			path := !slices.ContainsFunc(lines, func(line string) bool { return !documentPath.MatchString(line) })
 			for _, line := range slices.Concat(lines, more, scope.env, variables, env) {
-				built += len(line)
-				if seen[line] {
-					continue
-				}
-				if text += len(line); long() {
-					break
-				}
-				seen[line] = true
-				asset = asset || startsAsset(line, true)
-				if s.Extended {
-					pipe = pipe || pipeInterpreter.MatchString(line)
-					near = near || nearbyCalls([]byte(line)) != 0
+				if opens := check(line); opens && path {
+					document = true
+				} else {
+					asset = asset || opens
 				}
 			}
 		}
 	}
+	// Run by hand, the path of a PDF file shows it on Windows. A task that starts
+	// by itself can depend on any other.
+	asset = asset || document && auto
 	if long() {
 		s.unread(name, "The task commands are too long to check.")
 	}

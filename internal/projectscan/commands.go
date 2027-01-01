@@ -56,8 +56,8 @@ func simpleCommands(line string, windows bool) (out []simpleCommand) {
 		f, outer = outer[len(outer)-1], outer[:len(outer)-1]
 		if by != '(' {
 			f.open = true
-		} else if len(f.command) == 1 {
-			f.command = nil // the name of a function, whose body follows
+		} else if len(f.command) == 1 || len(f.command) > 1 && (f.command[0].text == "function" || f.command[0].text == "case") {
+			f.command = nil // the name of a function or a pattern, and commands follow
 		}
 	}
 	put := func(c byte) { f.text, f.open = append(f.text, c), true }
@@ -230,6 +230,16 @@ var launchers = map[string][]string{
 	"pnpm": {"exec", "dlx"}, "pnpx": nil, "yarn": {"exec", "run", "dlx"}, "yarnpkg": {"exec", "run", "dlx"},
 }
 
+// launcherValues are the options that take the next word, where sch knows them.
+var launcherValues = map[string][]string{
+	"env":     {"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-a", "--argv0"},
+	"timeout": {"-s", "--signal", "-k", "--kill-after"},
+	"nice":    {"-n", "--adjustment"},
+	"exec":    {"-a"},
+	"sudo": {"-u", "--user", "-g", "--group", "-p", "--prompt", "-C", "--close-from", "-D", "--chdir", "-h", "--host", "-r", "--role",
+		"-t", "--type", "-T", "--command-timeout", "-U", "--other-user", "-R", "--chroot"},
+}
+
 var shellWords = []string{"{", "}", "!", "if", "then", "else", "elif", "while", "until", "do"}
 
 // hidden keeps one name of each kind that matters, whatever the length of a line.
@@ -276,8 +286,12 @@ func (t *startScan) command(args []string, input []string, nested int) {
 			}
 			t.variable(a, nested)
 			value := at > 1 && strings.HasPrefix(before, "-") && !strings.Contains(before, "=") && !strings.HasPrefix(a, "-")
-			// The word after an option is its value or already the program.
-			unsure = unsure || value && !amount.MatchString(a)
+			if options, ok := launcherValues[program(args[0])]; ok {
+				value = value && slices.Contains(options, before)
+			} else {
+				// The word after an option is its value or already the program.
+				unsure = unsure || value && !amount.MatchString(a)
+			}
 			if at > 1 && slices.Contains([]string{"-S", "--split-string", "-c", "--call"}, before) {
 				t.read(a, nested-1)
 			}
@@ -418,6 +432,9 @@ func (t *startScan) interpreter(o *scriptOptions, rest, input []string) {
 				t.file(a[n+1:])
 				return
 			case strings.IndexByte(o.value, c) >= 0:
+				if c == 'e' {
+					input = nil // a program text, and a script can still follow
+				}
 				if last {
 					i++
 				}
@@ -468,7 +485,8 @@ func (t *startScan) shell(rest, input []string, nested int) {
 			i++ // the name of a setting
 		}
 		switch {
-		case a == "--rcfile" || a == "--init-file":
+		case a == "-": // the same as two dashes
+		case slices.Contains([]string{"--rcfile", "--init-file", "-rcfile", "-init-file"}, a):
 			if i++; i < len(rest) {
 				t.file(rest[i])
 			}
@@ -626,7 +644,7 @@ func (t *startScan) runtime(name string, rest, input []string, nested int) {
 }
 
 // loadedFile finds the modules that a program text loads by a fixed name.
-var loadedFile = regexp.MustCompile("\\b(?:require|import|from)\\s*\\(?\\s*[\"'`]([^\"'`]+)[\"'`]")
+var loadedFile = regexp.MustCompile("\\b(?:(?:require|import)\\s*\\(?|(?:import|export)\\b[^;\"'`]*\\bfrom)\\s*[\"'`]([^\"'`]+)[\"'`]")
 
 func (t *startScan) code(text string) {
 	for _, m := range loadedFile.FindAllStringSubmatch(text, -1) {

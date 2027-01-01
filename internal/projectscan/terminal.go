@@ -103,7 +103,7 @@ func (s *scanner) terminal(name string, settings fields) {
 	if !complete {
 		s.unread(name, "The terminal settings are too long to check.")
 	}
-	if slices.ContainsFunc(lines, func(line string) bool { return startsAsset(line, false) }) {
+	if slices.ContainsFunc(lines, startsAsset) {
 		s.add(High, "runtime-asset", name, 0, "A terminal setting invokes a runtime with a font or image path. Inspect the target.")
 	}
 	if local && s.Extended {
@@ -111,8 +111,7 @@ func (s *scanner) terminal(name string, settings fields) {
 	}
 }
 
-// startsAsset leaves out a task that only names a file: that opens it on Windows.
-func startsAsset(line string, task bool) bool {
+func startsAsset(line string) bool {
 	t := startsHidden(line)
-	return t.asset || t.opens && !task
+	return t.asset || t.opens
 }
