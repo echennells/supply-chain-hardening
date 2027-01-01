@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 // Each case is a form that the named tool accepts, or a control that must stay quiet.
@@ -158,13 +157,8 @@ func TestForeignForms(t *testing.T) {
 // Each took minutes before the words were looked at only once.
 func TestCommandTimeIsLinear(t *testing.T) {
 	for _, part := range []string{"node -a ", "node ", "node a; ", "NODE_OPTIONS=-a ", "cat a | node ", "> ", "node -e x ", "${", "'a b' "} {
-		command := strings.Repeat(part, maxFile/len(part))
-		start := time.Now()
-		startsInit(command)
-		downloads(command)
-		if took := time.Since(start); took > 5*time.Second {
-			t.Errorf("%q: %v", part, took)
-		}
+		linear(t, "reader", part, func(data []byte) { startsInit(string(data)) })
+		linear(t, "downloads", part, func(data []byte) { downloads(string(data)) })
 	}
 }
 

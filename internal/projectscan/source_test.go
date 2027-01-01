@@ -394,27 +394,33 @@ func TestDownloadsByThemselves(t *testing.T) {
 	}
 }
 
-// A scan has to end near its budget, whatever a file holds. Four times the
-// text may take four times as long, and much less than sixteen times.
+// linear measures growth, as a fixed limit would depend on the machine. Four times
+// the text may take four times as long, and much less than sixteen times.
+func linear(t *testing.T, name, part string, run func(data []byte)) {
+	t.Helper()
+	took := func(size int) time.Duration {
+		data := []byte(strings.Repeat(part, size/len(part)))
+		start := time.Now()
+		run(data)
+		return time.Since(start)
+	}
+	size, small, big := 32<<10, time.Duration(0), time.Duration(0)
+	for range 3 { // another program can slow down a single try
+		// A text that is too small measures nothing.
+		for small = took(size); small < 150*time.Millisecond && size < 2<<20; small = took(size) {
+			size *= 2
+		}
+		if big = took(4 * size); big <= 8*small+time.Second/2 {
+			return
+		}
+	}
+	t.Errorf("%s %q: %v for %d bytes, and %v for a quarter", name, part, big, 4*size, small)
+}
+
+// A scan has to end near its budget, whatever a file holds.
 func TestSourceTimeIsLinear(t *testing.T) {
 	check := func(name, part string, run func(*scanner, []byte)) {
-		took := func(size int) time.Duration {
-			s, data := fixture(), []byte(strings.Repeat(part, size/len(part)))
-			start := time.Now()
-			run(s, data)
-			return time.Since(start)
-		}
-		size, small, big := 32<<10, time.Duration(0), time.Duration(0)
-		for range 3 { // another program can slow down a single try
-			// A text that is too small measures nothing.
-			for small = took(size); small < 150*time.Millisecond && size < 2<<20; small = took(size) {
-				size *= 2
-			}
-			if big = took(4 * size); big <= 8*small+time.Second/2 {
-				return
-			}
-		}
-		t.Errorf("%s %q: %v for %d bytes, and %v for a quarter", name, part, big, 4*size, small)
+		linear(t, name, part, func(data []byte) { run(fixture(), data) })
 	}
 	for name, part := range map[string]string{"a.go": "os.Environ() ", "a.js": "process.env eval Function ", "b.js": "{...process.env}\n", "a.sh": "base64 -d |", "b.sh": "curl \\\n", "c.sh": "env | curl ",
 		"a.py": "exec(", "a.php": "eval(", "a.ps1": "iex FromBase64String | ", ".env": "A=aHR0cHM6Ly9h\n", "c.js": "*" + strings.Repeat(" ", 200)} {
