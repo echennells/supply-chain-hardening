@@ -81,6 +81,7 @@ var rootSideFloor = []string{
 	"internal/policy",
 	"internal/probe",
 	"internal/proc",
+	"internal/projectscan",
 	"internal/render",
 	"internal/report",
 	"internal/root",
@@ -114,6 +115,8 @@ var watchedPkgs = map[string]string{
 	"plugin":                "plugin",
 	"net":                   "net",
 	"net/http":              "http",
+	"mime":                  "mime",
+	"crypto/tls":            "tls",
 	"crypto/x509":           "x509",
 	"testing":               "testing",
 }
@@ -138,6 +141,7 @@ var purePkgs = map[string]string{
 	"io/fs":           "file mode and error values; it opens nothing by itself",
 	"maps":            "map functions (Clone, Equal)",
 	"path":            "path functions on text (no Abs)",
+	"net/netip":       "address and prefix operations on values, no name resolution",
 	"net/url":         "address parsing; it opens nothing",
 	"regexp":          "regular expressions",
 	"slices":          "slice functions",
@@ -145,6 +149,7 @@ var purePkgs = map[string]string{
 	"strconv":         "number formatting",
 	"strings":         "string functions",
 	"sync":            "locks and once-values",
+	"unicode":         "character classes",
 	"unicode/utf16":   "text of a Windows variable to and from bytes",
 	"unicode/utf8":    "UTF-8 decoding",
 }
@@ -185,7 +190,7 @@ const (
 	whyFile   = "an *os.File over a descriptor already opened and judged"
 	whyString = "string handling only; it resolves nothing"
 	whyStat   = "a field of an fstat/fstatfs/getrlimit result"
-	whyCmd    = "the one child process root starts (proc), or sudo started by the user half"
+	whyCmd    = "root runs proc, the user half runs sudo, a tool probe or trusted Git"
 	whyMain   = "the process's own arguments and standard streams, handed to run()"
 	whyVer    = "the version line: build facts compiled into the binary"
 	whyFlags  = "FlagSet parses the explicit argument slice it is given (never os.Args)"
@@ -193,30 +198,117 @@ const (
 
 // Where the uses that matter may be.
 var (
-	inProc     = []string{"internal/proc"}
-	inCmdProc  = []string{"internal/proc", "cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove"}
-	inCmdAny   = []string{"internal/proc", "cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove", "internal/probe.runProgram"}
-	inCmdRun   = []string{"internal/proc.RunTrusted", "cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove", "internal/probe.runProgram"}
-	inMain     = []string{"cmd/sch.main"}
-	inVer      = []string{"cmd/sch.versionLine"}
-	inDarwinR  = []string{"internal/trust.readLinkFD"}
-	inCmd      = []string{"cmd/sch"}
-	inProbeRun = []string{"internal/probe.runProgram"}
+	inProc    = []string{"internal/proc"}
+	inCmdProc = []string{"internal/proc", "cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove"}
+	inCmdAny  = []string{"internal/proc", "cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove", "internal/probe.runProgram"}
+	inCmdRun  = []string{"internal/projectscan.clone", "internal/projectscan.gitReader.run", "internal/proc.RunTrusted", "cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove", "internal/probe.runProgram"}
+	inMain    = []string{"cmd/sch.main"}
+	inVer     = []string{"cmd/sch.versionLine"}
+	inDarwinR = []string{"internal/trust.readLinkFD"}
+	inCmd     = []string{"cmd/sch"}
+	inUserEnv = []string{"internal/probe.runProgram", "internal/projectscan.clone", "internal/projectscan.gitReader.run"}
 )
 
 // ambientAllow is the reviewed list. Keys: <prefix>.<Name> for a package-level
 // object, <prefix>.<Type>.<Name> for a field or method (<prefix>.(*T).<Name>
 // for a pointer method), <prefix>.<Type>.* for every data field of a struct.
 var ambientAllow = map[string]allow{
+	// Explicit project checks. None are privileged commands.
+	"os.Getuid":                     {why: "reject a change of identity before scanning", in: []string{"internal/projectscan.UserAllowed"}},
+	"flag.(*FlagSet).Args":          {why: "the explicit scan argument list and its help", in: []string{"cmd/sch.cmdScan"}},
+	"flag.(*FlagSet).PrintDefaults": {why: "the explicit scan argument list and its help", in: []string{"cmd/sch.cmdScan"}},
+	"os.Interrupt":                  {why: "cancel scans and clean up Git subprocesses and temporary data", in: []string{"cmd/sch.cmdScan"}},
+	"signal.NotifyContext":          {why: "cancel scans and clean up Git subprocesses and temporary data", in: []string{"cmd/sch.cmdScan"}},
+	"os.(*File).ReadDir":            {why: "list open project directories and identify links", in: []string{"internal/projectscan.scanner.walk"}},
+	"os.ModeIrregular":              {why: "identify Windows junctions during non-root checkout review", in: []string{"internal/projectscan.scanner.walk"}},
+	"os.ModeSymlink":                {why: "list open project directories and identify links", in: []string{"internal/projectscan.scanner.walk"}},
+	"os.(*File).Stat":               {why: "check the open descriptor before reading", in: []string{"internal/projectscan.scanner.gitScan", "internal/projectscan.scanner.read", "internal/projectscan.readCredentials"}},
+	"os.ModeCharDevice":             {why: "refuse secrets entered on a terminal", in: []string{"internal/projectscan.readCredentials"}},
+	"unix.Poll":                     {why: "wait for caller-supplied credential input with bounded cancellation latency", in: []string{"internal/projectscan.credentialReader.Read"}},
+	"unix.PollFd":                   {why: "wait for caller-supplied credential input with bounded cancellation latency", in: []string{"internal/projectscan.credentialReader.Read"}},
+	"unix.PollFd.Fd":                {why: "wait for caller-supplied credential input with bounded cancellation latency", in: []string{"internal/projectscan.credentialReader.Read"}},
+	"unix.PollFd.Events":            {why: "wait for caller-supplied credential input with bounded cancellation latency", in: []string{"internal/projectscan.credentialReader.Read"}},
+	"unix.POLLIN":                   {why: "wait for caller-supplied credential input with bounded cancellation latency", in: []string{"internal/projectscan.credentialReader.Read"}},
+	"unix.EINTR":                    {why: "wait for caller-supplied credential input with bounded cancellation latency", in: []string{"internal/projectscan.credentialReader.Read"}},
+	"os.(*File).Read":               {why: "wait for caller-supplied credential input with bounded cancellation latency", in: []string{"internal/projectscan.credentialReader.Read"}},
+	"filepath.Abs":                  {why: "resolve the user-selected repository in the unprivileged caller's working directory", in: []string{"internal/projectscan.scanner.gitScan"}, cwdPath: 1, varPathIn: []string{"internal/projectscan.scanner.gitScan"}},
+	"os.Lstat":                      {why: "inspect the absolute .git path below the selected local repository", in: []string{"internal/projectscan.scanner.gitScan"}, cwdPath: 1, varPathIn: []string{"internal/projectscan.scanner.gitScan"}},
+	"os.MkdirTemp":                  {why: "create a private scratch directory for a bare clone", in: []string{"internal/projectscan.scanner.remote"}, cwdPath: 1, constVals: []string{"/tmp"}},
+	"os.RemoveAll":                  {why: "remove only the absolute scratch directory returned by MkdirTemp", in: []string{"internal/projectscan.scanner.cleanupRemote"}, cwdPath: 1, varPathIn: []string{"internal/projectscan.scanner.cleanupRemote"}},
+	"syscall.SysProcAttr.Setpgid":   {why: "isolate a Git process for group cancellation", in: []string{"internal/projectscan.clone", "internal/projectscan.gitReader.run"}},
+	"exec.Cmd.Cancel":               {why: "isolate a Git process for group cancellation", in: []string{"internal/projectscan.clone", "internal/projectscan.gitReader.run"}},
+	"syscall.Kill":                  {why: "cancel only the process group of this Git fetch", in: []string{"internal/projectscan.killFetch"}},
+	"exec.Cmd.Process":              {why: "cancel only the process group of this Git fetch", in: []string{"internal/projectscan.killFetch"}},
+	"os.Process.Pid":                {why: "cancel only the process group of this Git fetch", in: []string{"internal/projectscan.killFetch"}},
+
+	// The remote scan relays only smart HTTP discovery and upload-pack.
+	"net.ParseIP":                            {why: "reject literal IP addresses as remote hosts", in: []string{"internal/projectscan.remoteURL"}},
+	"syscall.RawConn":                        {why: "check the selected destination before connecting", in: []string{"internal/projectscan.safeDial"}},
+	"net.Listen":                             {why: "private relay for Git on an ephemeral loopback port", in: []string{"internal/projectscan.cloneViaHTTP"}, constArg: 2, constVals: []string{"127.0.0.1:0"}},
+	"net.Listener":                           {why: "one loopback-only server per remote scan", in: []string{"internal/projectscan.cloneViaHTTP", "internal/projectscan.serveLoopback"}},
+	"http.Server":                            {why: "one loopback-only server per remote scan", in: []string{"internal/projectscan.cloneViaHTTP", "internal/projectscan.serveLoopback"}},
+	"net.Listener.Addr":                      {why: "configure and close the bounded loopback relay", in: []string{"internal/projectscan.cloneViaHTTP"}},
+	"net.Addr.String":                        {why: "configure and close the bounded loopback relay", in: []string{"internal/projectscan.cloneViaHTTP"}},
+	"http.Server.BaseContext":                {why: "configure and close the bounded loopback relay", in: []string{"internal/projectscan.cloneViaHTTP"}},
+	"http.Server.Handler":                    {why: "configure and close the bounded loopback relay", in: []string{"internal/projectscan.cloneViaHTTP"}},
+	"http.Server.IdleTimeout":                {why: "configure and close the bounded loopback relay", in: []string{"internal/projectscan.cloneViaHTTP"}},
+	"http.Server.MaxHeaderBytes":             {why: "configure and close the bounded loopback relay", in: []string{"internal/projectscan.cloneViaHTTP"}},
+	"http.Server.ReadHeaderTimeout":          {why: "configure and close the bounded loopback relay", in: []string{"internal/projectscan.cloneViaHTTP"}},
+	"http.Server.ReadTimeout":                {why: "configure and close the bounded loopback relay", in: []string{"internal/projectscan.cloneViaHTTP"}},
+	"http.(*Server).Close":                   {why: "configure and close the bounded loopback relay", in: []string{"internal/projectscan.cloneViaHTTP"}},
+	"http.(*Server).Serve":                   {why: "serve only the listener created by cloneViaHTTP", in: []string{"internal/projectscan.serveLoopback"}},
+	"http.RoundTripper":                      {why: "upstream transport for the explicitly selected HTTPS repository", in: []string{"internal/projectscan.(package)", "internal/projectscan.cloneViaHTTP"}},
+	"net.Dialer":                             {why: "direct HTTPS with destination checks, certificate validation and bounded timeouts", in: []string{"internal/projectscan.fetchTips"}},
+	"net.Dialer.Control":                     {why: "direct HTTPS with destination checks, certificate validation and bounded timeouts", in: []string{"internal/projectscan.fetchTips"}},
+	"net.Dialer.Timeout":                     {why: "direct HTTPS with destination checks, certificate validation and bounded timeouts", in: []string{"internal/projectscan.fetchTips"}},
+	"tls.Config":                             {why: "direct HTTPS with destination checks, certificate validation and bounded timeouts", in: []string{"internal/projectscan.fetchTips"}},
+	"tls.Config.MinVersion":                  {why: "direct HTTPS with destination checks, certificate validation and bounded timeouts", in: []string{"internal/projectscan.fetchTips"}},
+	"tls.VersionTLS12":                       {why: "direct HTTPS with destination checks, certificate validation and bounded timeouts", in: []string{"internal/projectscan.fetchTips"}},
+	"http.Transport":                         {why: "direct HTTPS with destination checks, certificate validation and bounded timeouts", in: []string{"internal/projectscan.fetchTips"}},
+	"http.Transport.DialContext":             {why: "direct HTTPS with destination checks, certificate validation and bounded timeouts", in: []string{"internal/projectscan.fetchTips"}},
+	"http.Transport.DisableCompression":      {why: "direct HTTPS with destination checks, certificate validation and bounded timeouts", in: []string{"internal/projectscan.fetchTips"}},
+	"http.Transport.MaxResponseHeaderBytes":  {why: "direct HTTPS with destination checks, certificate validation and bounded timeouts", in: []string{"internal/projectscan.fetchTips"}},
+	"http.Transport.ResponseHeaderTimeout":   {why: "direct HTTPS with destination checks, certificate validation and bounded timeouts", in: []string{"internal/projectscan.fetchTips"}},
+	"http.Transport.TLSClientConfig":         {why: "direct HTTPS with destination checks, certificate validation and bounded timeouts", in: []string{"internal/projectscan.fetchTips"}},
+	"http.Transport.TLSHandshakeTimeout":     {why: "direct HTTPS with destination checks, certificate validation and bounded timeouts", in: []string{"internal/projectscan.fetchTips"}},
+	"http.(*Transport).CloseIdleConnections": {why: "direct HTTPS with destination checks, certificate validation and bounded timeouts", in: []string{"internal/projectscan.fetchTips"}},
+	"net.(*Dialer).DialContext":              {why: "use only the restricted dialer on the dedicated HTTPS transport", in: []string{"internal/projectscan.fetchTips"}, valueIn: []string{"internal/projectscan.fetchTips"}},
+	"http.ResponseWriter":                    {why: "respond to the local Git process", in: []string{"internal/projectscan.gitHTTP.fail", "internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.ResponseWriter.WriteHeader":        {why: "generic failure without server or credential details", in: []string{"internal/projectscan.gitHTTP.fail"}},
+	"http.StatusBadGateway":                  {why: "generic failure without server or credential details", in: []string{"internal/projectscan.gitHTTP.fail"}},
+	"http.(*Request).SetBasicAuth":           {why: "credentials supplied on stdin, only for this HTTPS request", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}, notPath: true},
+	"http.(*Request).Context":                {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.Header.Values":                     {why: "reject ambiguous Git content encodings", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"mime.ParseMediaType":                    {why: "parse only a Git response media type with optional parameters", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"os.SameFile":                            {why: "compare the opened Git root with the named one", in: []string{"internal/projectscan.scanner.gitScan"}},
+	"http.Header.Get":                        {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.Header.Set":                        {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.MaxBytesReader":                    {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.NewRequestWithContext":             {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.NotFound":                          {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.Request":                           {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.Request.Body":                      {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.Request.Header":                    {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.Request.Method":                    {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.Request.RequestURI":                {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.Request.URL":                       {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.Response.Body":                     {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.Response.ContentLength":            {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.Response.Header":                   {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.Response.StatusCode":               {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.ResponseWriter.Header":             {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.RoundTripper.RoundTrip":            {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+	"http.StatusOK":                          {why: "relay only the two Git read operations to the selected host without redirects", in: []string{"internal/projectscan.gitHTTP.ServeHTTP"}},
+
 	// The process itself.
 	"os.Geteuid":      {why: "the process's own effective uid"},
-	"os.Getegid":      {why: "the process's own effective gid", in: []string{"internal/sys", "internal/trust.readOwnGroups"}},
+	"os.Getegid":      {why: "the process's own effective gid", in: []string{"internal/sys", "internal/trust.readOwnGroups", "internal/projectscan.UserAllowed"}},
 	"unix.Geteuid":    {why: "the process's own effective uid"},
 	"unix.Getegid":    {why: "the process's own effective gid"},
 	"unix.FromNative": {why: whyString},
 	"unix.Native":     {why: whyString},
 	"unix.JSONText":   {why: whyString},
-	"os.Getgid":       {why: "the process's own real gid (decision 17: none of its groups reads as the overflow id)", in: []string{"internal/trust.readOwnGroups"}},
+	"os.Getgid":       {why: "the process's own real gid (decision 17: none of its groups reads as the overflow id)", in: []string{"internal/trust.readOwnGroups", "internal/projectscan.UserAllowed"}},
 	"unix.Getgroups": {why: "the process's own supplementary groups: may the user half keep the group of an npmrc it merges (S3C2-1); decision 17: none of them reads as the overflow id",
 		in: []string{"internal/plan.canKeepGroup", "internal/trust.readOwnGroups"}},
 	"os.Getpid": {why: "a number in a 0600 copy's name", in: []string{"internal/safefs.CopyBeside"}},
@@ -265,26 +357,26 @@ var ambientAllow = map[string]allow{
 	// Child processes: proc (root), sudoRootApply (user -> sudo), and probe.runTool (non-root user tool probes).
 	"exec.Command": {why: "sudo, run by the user half at the absolute host path ResolveExec returned (no PATH search)",
 		in: []string{"cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove"}, cwdPath: 1, varPathIn: []string{"cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove"}},
-	"exec.CommandContext": {why: "proc's child (Linux /proc/self/fd/3, macOS judged host path) or probe's user-half trust-walked tool binary",
-		in: []string{"internal/proc.command", "internal/probe.runProgram"}, cwdPath: 2, constVals: []string{"/proc/self/fd/3"}, varPathIn: []string{"internal/proc.command", "internal/probe.runProgram"}},
-	"exec.Cmd":                      {why: whyCmd, in: inCmdAny},
+	"exec.CommandContext": {why: "proc's child (Linux /proc/self/fd/3, macOS judged host path) or the user half's trust-walked tool or /usr/bin/git",
+		in: []string{"internal/proc.command", "internal/probe.runProgram", "internal/projectscan.clone", "internal/projectscan.gitReader.run"}, cwdPath: 2, constVals: []string{"/proc/self/fd/3"}, varPathIn: []string{"internal/proc.command", "internal/probe.runProgram", "internal/projectscan.clone", "internal/projectscan.gitReader.run"}},
+	"exec.Cmd":                      {why: whyCmd, in: append(inCmdAny, "internal/projectscan.killFetch")},
 	"exec.(*Cmd).Run":               {why: whyCmd + " (Dir and Env assignments enforced in the same function)", in: inCmdRun},
 	"exec.Cmd.Args":                 {why: whyCmd, in: inCmdProc},
 	"exec.Cmd.Dir":                  {why: whyCmd + `; enforced constant "/"`, in: inCmdRun, assignConst: "/"},
-	"exec.Cmd.Env":                  {why: whyCmd + "; enforced fixed package-level Env/sudoEnv (or non-nil childEnv in user-half probe.runProgram)", in: inCmdRun, assignVars: []string{"internal/proc.Env", "cmd/sch.sudoEnv"}, assignNonNilIn: inProbeRun},
+	"exec.Cmd.Env":                  {why: whyCmd + "; enforced fixed package-level Env/sudoEnv (or a non-nil explicit probe or Git environment in the user half)", in: inCmdRun, assignVars: []string{"internal/proc.Env", "cmd/sch.sudoEnv"}, assignNonNilIn: inUserEnv},
 	"exec.Cmd.ExtraFiles":           {why: "passes the judged descriptor as the child's fd 3", in: []string{"internal/proc.command"}},
-	"exec.Cmd.Stdin":                {why: whyCmd, in: inCmdProc},
-	"exec.Cmd.Stdout":               {why: whyCmd, in: inCmdAny},
-	"exec.Cmd.Stderr":               {why: whyCmd, in: inCmdAny},
-	"exec.Cmd.SysProcAttr":          {why: "a new session and a parent-death signal", in: []string{"internal/proc.command"}},
-	"exec.Cmd.WaitDelay":            {why: "bounds how long a killed or exited child's pipes are waited for (S3C2-5 for probe.runProgram)", in: append([]string{"internal/probe.runProgram"}, inProc...)},
+	"exec.Cmd.Stdin":                {why: whyCmd, in: append(inCmdProc, "internal/projectscan.gitReader.run")},
+	"exec.Cmd.Stdout":               {why: whyCmd, in: append(inCmdAny, "internal/projectscan.gitReader.run")},
+	"exec.Cmd.Stderr":               {why: whyCmd, in: append(inCmdAny, "internal/projectscan.gitReader.run")},
+	"exec.Cmd.SysProcAttr":          {why: "a new session and parent-death signal for proc, or a separate process group for a user-half Git process", in: []string{"internal/proc.command", "internal/projectscan.clone", "internal/projectscan.gitReader.run"}},
+	"exec.Cmd.WaitDelay":            {why: "bounds how long a killed or exited child's pipes are waited for (S3C2-5 for probe.runProgram)", in: append([]string{"internal/probe.runProgram", "internal/projectscan.clone", "internal/projectscan.gitReader.run"}, inProc...)},
 	"exec.ErrWaitDelay":             {why: "the error WaitDelay gives", in: append([]string{"internal/probe.runTool", "internal/probe.runProgram"}, inProc...)},
 	"unix.(*Timespec).Nano":         {why: "a time that fstatat gave, as a number; a wrapper compares Cargo.toml with Cargo.lock", in: []string{"internal/trust.Resolver.lookFrom"}},
 	"syscall.Exec":                  {why: "replace a non-root PATH wrapper with the trusted, absolute tool or sfw in the invoking session; replace refuses uid 0", in: []string{"internal/wrapper.replace"}, cwdPath: 1, varPathIn: []string{"internal/wrapper.replace"}},
-	"syscall.SysProcAttr":           {why: "a new session and a parent-death signal", in: []string{"internal/proc.command"}},
+	"syscall.SysProcAttr":           {why: "a new session and parent-death signal for proc, or a separate process group for a user-half Git process", in: []string{"internal/proc.command", "internal/projectscan.clone", "internal/projectscan.gitReader.run"}},
 	"syscall.SysProcAttr.Setsid":    {why: "the child gets no controlling terminal", in: []string{"internal/proc.command"}},
 	"syscall.SysProcAttr.Pdeathsig": {why: "the child never outlives root-apply", in: []string{"internal/proc.command"}},
-	"syscall.SIGKILL":               {why: "the parent-death signal", in: []string{"internal/proc.command"}},
+	"syscall.SIGKILL":               {why: "the parent-death signal or cancellation of the user's own Git fetch group", in: []string{"internal/proc.command", "internal/projectscan.killFetch"}},
 	"runtime.LockOSThread":          {why: "keeps Pdeathsig tied to the thread that started the child", in: inProc},
 	"runtime.UnlockOSThread":        {why: "pairs with LockOSThread", in: inProc},
 
@@ -296,7 +388,7 @@ var ambientAllow = map[string]allow{
 	"os.Signal":       {why: "the type of a caught signal", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
 	"syscall.Signal":  {why: "the signal sigDefault puts back to SIG_DFL (PL2-2)", in: []string{"cmd/sch.sigDefault"}},
 	"syscall.SIGINT":  {why: "stops the run between steps", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
-	"syscall.SIGTERM": {why: "stops the run between steps", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
+	"syscall.SIGTERM": {why: "stops the run between steps", in: []string{"cmd/sch.(package)", "cmd/sch.startStops", "cmd/sch.cmdScan"}},
 	"syscall.SIGHUP":  {why: "stops the run between steps", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
 	"syscall.SIGQUIT": {why: "stops the run between steps (CLN1-1: Go's default ended it with a goroutine dump)", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
 	"syscall.SIGTSTP": {why: "ignored by root: it is not stopped part way (CLN1-1)", in: []string{"cmd/sch.(package)"}},
@@ -340,7 +432,7 @@ var ambientAllow = map[string]allow{
 	"time.Now":            {why: "the wall clock (converted via .UTC() immediately)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "cmd/sch.defaultNowUTC", "internal/verify.runCtx.checkNpm"}},
 	"time.Time.UTC":       {why: "converts to UTC so Format/cutoffs never read $TZ or open a tzdata file (I5-a)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "internal/root.intentFromOptions", "cmd/sch.defaultNowUTC", "internal/verify.runCtx.checkNpm", "cmd/sch.saveUserRecord", "internal/probe.Result.Facts", "internal/verify.reportTimestamp", "internal/verify.formatAppliedDay", "internal/verify.runCtx.gradeCutoffRow"}},
 	"time.Time.Format":    {why: "renders UTC timestamps (receiver enforced to .UTC())", in: []string{"internal/safefs.CopyBeside", "internal/root.intentFromOptions", "cmd/sch.saveUserRecord", "internal/verify.reportTimestamp", "internal/verify.formatAppliedDay", "internal/verify.runCtx.gradeCutoffRow"}},
-	"flag.ErrHelp":        {why: "distinguishes --help (exit 0) from bad flags (exit 2) in sch verify/remove", in: []string{"cmd/sch.cmdVerify", "cmd/sch.cmdRemove", "cmd/sch.cmdRootRemove"}},
+	"flag.ErrHelp":        {why: "distinguishes --help (exit 0) from bad flags (exit 2) in sch verify/remove", in: []string{"cmd/sch.cmdVerify", "cmd/sch.cmdRemove", "cmd/sch.cmdRootRemove", "cmd/sch.cmdScan"}},
 
 	// Path strings.
 	"filepath.Base": {why: whyString, notPath: true, in: inProc},
@@ -374,9 +466,9 @@ var ambientAllow = map[string]allow{
 	"unix.ByteSliceToString": {why: whyString, in: []string{"internal/safefs.OnWSL1"}},
 
 	// Paths resolved against the working directory: constant absolute only.
-	"unix.Open": {why: "the resolver's root; trust.Open refuses a relative one (System passes \"/\"). Decision 17: this process's own gid map and the kernel's overflow gid (enforced constant paths; the descriptor must be on procfs)",
-		in:      []string{"internal/trust.Open", "internal/trust.readGIDMapStatus", "internal/trust.readOverflowGID"},
-		cwdPath: 1, constVals: []string{"/proc/self/gid_map", "/proc/sys/kernel/overflowgid"}, varPathIn: []string{"internal/trust.Open"}},
+	"unix.Open": {why: "user-half openRoot opens only the selected scan directory, read-only and no-follow. For root, the resolver's root; trust.Open refuses a relative one (System passes \"/\"). Decision 17: this process's own gid map and the kernel's overflow gid (enforced constant paths; the descriptor must be on procfs)",
+		in:      []string{"internal/trust.Open", "internal/trust.readGIDMapStatus", "internal/trust.readOverflowGID", "internal/projectscan.openRoot"},
+		cwdPath: 1, constVals: []string{"/proc/self/gid_map", "/proc/sys/kernel/overflowgid"}, varPathIn: []string{"internal/trust.Open", "internal/projectscan.openRoot"}},
 	"unix.Stat": {why: "/proc/self/exe, the running inode", in: []string{"internal/root.runningExe"}, cwdPath: 1, constVals: []string{"/proc/self/exe"}},
 
 	// Descriptor-relative calls.
@@ -1448,6 +1540,8 @@ func TestRootSideReadsNoEnvironmentOrCwd(t *testing.T) {
 func ambientControls(t *testing.T, s *scanner, mod, all []listedPkg) {
 	m := modulePath + "/"
 	cases := []struct{ id, pkg, src, want string }{
+		{"project-net.Listen", m + "internal/root", "package root\nimport \"net\"\nfunc unrelated() { net.Listen(\"tcp4\", \"127.0.0.1:0\") }\n", "net.Listen is allowed only in"},
+		{"project-os.RemoveAll", m + "internal/root", "package root\nimport \"os\"\nfunc unrelated() { os.RemoveAll(\"/tmp\") }\n", "os.RemoveAll is allowed only in"},
 		// Review 4 bypasses & Review 3 N11a-d
 		{"A00", m + "internal/root", "package root\nimport \"os\"\nvar _ = os.Getenv(\"SCH_POC4\")\n", "os.Getenv is allowed only in"},
 		{"A01", m + "internal/trust", "package trust\nimport \"golang.org/x/sys/unix\"\nvar poc4Env = unix.Environ()\n", "unix.Environ (in internal/trust.(package)) is not on the reviewed list"},
@@ -1475,7 +1569,7 @@ func ambientControls(t *testing.T, s *scanner, mod, all []listedPkg) {
 		{"value", m + "internal/proc", "package proc\nimport \"os\"\nfunc sanitizeFDs() { f := os.Open; f(\"/dev/fd\") }\n", "used as a value"},
 		{"embed", m + "internal/root", "package root\nimport \"os\"\ntype w struct{ *os.File }\nfunc poc4(x w) error { return x.Chdir() }\n", "os.(*File).Chdir"},
 		{"linkname", m + "internal/root", "package root\nimport _ \"unsafe\"\n//go:linkname poc4 os.Getenv\nfunc poc4(string) string\n", "go:linkname"},
-		{"import", m + "internal/root", "package root\nimport \"unicode\"\nvar _ = unicode.IsUpper\n", "is not reviewed"},
+		{"import", m + "internal/root", "package root\nimport \"container/list\"\nvar _ = list.New\n", "is not reviewed"},
 		{"syscall", m + "internal/trust", "package trust\nimport \"syscall\"\nfunc readLinkFD(n uintptr) { syscall.Syscall(n, 0, 0, 0) }\n", "must be a constant"},
 
 		// Review 5 R5-1 bypass classes (B01..B31, X04..X11)
@@ -1591,7 +1685,7 @@ func ambientControls(t *testing.T, s *scanner, mod, all []listedPkg) {
 	if probs := checkPackageSet(mod, all); len(probs) != 0 {
 		t.Errorf("CONTROL: the real package set has problems: %q", probs)
 	}
-	for _, lost := range [][]string{{"internal/wrapper"}, {"internal/trust", "internal/wrapper"}, {"cmd/sch"}} {
+	for _, lost := range [][]string{{"internal/projectscan"}, {"internal/wrapper"}, {"internal/trust", "internal/wrapper"}, {"cmd/sch"}} {
 		probs := strings.Join(checkPackageSet(drop(lost...), all), "\n")
 		for _, n := range lost {
 			if !strings.Contains(probs, n+": missing") {
@@ -1624,9 +1718,8 @@ func ambientControls(t *testing.T, s *scanner, mod, all []listedPkg) {
 	}
 }
 
-// TestRootNeverImportsProbe verifies that internal/probe (which reads user env
-// and runs user-side tool probes) is NEVER reachable from internal/root or any
-// root-side helper package across all 4 release targets.
+// TestRootNeverImportsProbe keeps tool probes and project inspection out
+// of root-side packages and privileged apply/remove paths on every target.
 func TestRootNeverImportsProbe(t *testing.T) {
 	modRoot := moduleRoot(t)
 	for _, tgt := range releaseTargets {
@@ -1639,13 +1732,13 @@ func TestRootNeverImportsProbe(t *testing.T) {
 			t.Fatalf("%s/%s: go list: %v\n%s", goos, goarch, err, out)
 		}
 		for _, line := range strings.Split(string(out), "\n") {
-			if strings.TrimSpace(line) == modulePath+"/internal/probe" {
-				t.Fatalf("%s/%s: root-side packages must never import internal/probe", goos, goarch)
+			if dep := strings.TrimSpace(line); userOnlyPackage(dep) {
+				t.Fatalf("%s/%s: root-side packages must never import %s", goos, goarch, dep)
 			}
 		}
 	}
-	// Also prove cmd/sch's root entry points (cmdRootApply, rootHalf) never
-	// reach internal/probe, following calls (S3C2-8, Z26): every function,
+	// Also prove cmd/sch's privileged apply and remove paths never
+	// reach user-only packages, following calls (S3C2-8, Z26): every function,
 	// method and package-level variable of cmd/sch they use, what those use in
 	// turn, and every value such a variable is given outside tests. Resolved by
 	// the type checker, on every release target.
@@ -1672,7 +1765,7 @@ func TestRootNeverImportsProbe(t *testing.T) {
 			}
 			files = append(files, f)
 		}
-		bad, seen, err := probeReach(s, main.ImportPath, files, "cmdRootApply", "rootHalf")
+		bad, seen, err := probeReach(s, main.ImportPath, files, "cmdRootApply", "rootHalf", "cmdRootRemove", "rootRemoveHalf")
 		if err != nil {
 			t.Fatalf("%s/%s: %v", goos, goarch, err)
 		}
@@ -1686,10 +1779,14 @@ func TestRootNeverImportsProbe(t *testing.T) {
 	probeReachControls(t, modRoot)
 }
 
+func userOnlyPackage(pkg string) bool {
+	return pkg == modulePath+"/internal/probe" || pkg == modulePath+"/internal/projectscan"
+}
+
 // probeReach type-checks a package main and walks from the named functions
 // through every function, method and package-level variable of the package
 // they use (a variable's initializer and every value assigned to it), and
-// returns each use of internal/probe reached, with the chain that reaches it.
+// returns each use of a user-only package, with the chain that reaches it.
 func probeReach(s *scanner, pkgPath string, files []*ast.File, entries ...string) (bad []string, seen map[string]bool, err error) {
 	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
 	conf := types.Config{Importer: s.imp, Sizes: s.sizes}
@@ -1732,7 +1829,6 @@ func probeReach(s *scanner, pkgPath string, files []*ast.File, entries ...string
 			return true
 		})
 	}
-	probePath := modulePath + "/internal/probe"
 	seen = map[string]bool{}
 	type item struct {
 		obj   types.Object
@@ -1762,15 +1858,15 @@ func probeReach(s *scanner, pkgPath string, files []*ast.File, entries ...string
 				if obj == nil {
 					return true
 				}
-				if pn, ok := obj.(*types.PkgName); ok && pn.Imported().Path() == probePath {
-					bad = append(bad, fmt.Sprintf("%s: %s reaches internal/probe", s.fset.Position(id.Pos()), it.chain))
+				if pn, ok := obj.(*types.PkgName); ok && userOnlyPackage(pn.Imported().Path()) {
+					bad = append(bad, fmt.Sprintf("%s: %s reaches %s", s.fset.Position(id.Pos()), it.chain, rel(pn.Imported().Path())))
 					return true
 				}
 				if obj.Pkg() == nil {
 					return true
 				}
-				if obj.Pkg().Path() == probePath {
-					bad = append(bad, fmt.Sprintf("%s: %s reaches probe.%s", s.fset.Position(id.Pos()), it.chain, obj.Name()))
+				if userOnlyPackage(obj.Pkg().Path()) {
+					bad = append(bad, fmt.Sprintf("%s: %s reaches %s.%s", s.fset.Position(id.Pos()), it.chain, obj.Pkg().Name(), obj.Name()))
 					return true
 				}
 				if obj.Pkg() == pkg && !visited[obj] && bodies[obj] != nil {
@@ -1812,12 +1908,13 @@ func probeReachControls(t *testing.T, modRoot string) {
 	}
 	src := `package main
 import "` + modulePath + `/internal/probe"
+import "` + modulePath + `/internal/projectscan"
 var runProbe = probe.Run
 var hook func()
 type T struct{}
 func (T) m() { _ = runProbe }
 func setHook() { hook = func() { _ = probe.SkippedProtections } }
-func helper() { hook() }
+func helper() { hook(); _ = projectscan.Inspect }
 func cmdRootApply() { helper(); T{}.m() }
 func rootHalf() { setHook() }
 func exit() {}
@@ -1837,6 +1934,7 @@ func main() { userOnly() }
 	for _, want := range []string{
 		"cmdRootApply -> T.m -> runProbe reaches internal/probe",
 		"rootHalf -> setHook reaches probe.SkippedProtections",
+		"cmdRootApply -> helper reaches projectscan.Inspect",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("CONTROL: the walk missed %q:\n%s", want, got)

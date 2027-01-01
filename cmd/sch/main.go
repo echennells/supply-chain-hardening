@@ -201,6 +201,8 @@ func command(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "version":
 		fmt.Fprintln(stdout, versionLine())
 		return 0
+	case "scan":
+		return cmdScan(args[2:], stdin, stdout, stderr)
 	case "preflight":
 		return cmdPreflight(args[2:], stdout, stderr)
 	case "apply":
@@ -226,6 +228,7 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `usage: sch <command>
 
   version      print the version
+  scan         inspect a checkout or Git branch tips without running project code (see sch scan --help)
   exec -- COMMAND [ARG...]  run with verified personal wrappers first on PATH (non-root only)
   preflight    both halves as a dry run; sch writes nothing (the tools it asks their version run as you)
   apply        harden: your own files as you, then the root half through sudo
@@ -259,8 +262,10 @@ apply and preflight take:
   --skip-refused                (apply) apply clean steps and leave refused files untouched (exits 1 if any refused)
 
 verify takes:
+  --project                     include a local project scan, independently of host counts
+  --extended                    check additional files with --project
   --home-only                   root only, compare home files with the personal record (no tools)
-  --strict                      also exit 1 on any WEAK row
+  --strict                      also exit 1 on any WEAK row or project review item
   --verbose, -v                 print full rationale for every row
   --json                        emit machine-readable JSON document on stdout
   --quiet                       suppress table output (exit code still reflects findings)

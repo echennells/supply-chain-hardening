@@ -5,6 +5,10 @@ reports what the installed tools actually enforce and records changes for
 removal. This branch is under development. The [v3 guide](docs/v3/README.md)
 describes the implemented features and current limits.
 
+Before opening an unfamiliar workspace, run `sch scan --extended DIR` as an
+ordinary account. See [project review](docs/v3/project-review.md) for offline
+checks, Git branch tips and comparisons.
+
 ## Quick start
 
 These steps protect your own account on Linux and macOS and need no `sudo`. For

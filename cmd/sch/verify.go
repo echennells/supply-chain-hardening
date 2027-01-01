@@ -20,6 +20,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/plan"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/projectscan"
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
@@ -33,16 +34,19 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var (
-		strict   bool
-		verbose  bool
-		asJSON   bool
-		quiet    bool
-		applyRun bool
-		homeOnly bool
-		failOn   string
-		ageHours int
+		project, extended bool
+		strict            bool
+		verbose           bool
+		asJSON            bool
+		quiet             bool
+		applyRun          bool
+		homeOnly          bool
+		failOn            string
+		ageHours          int
 	)
-	fs.BoolVar(&strict, "strict", false, "also exit 1 on any WEAK row")
+	fs.BoolVar(&project, "project", false, "also scan the current project")
+	fs.BoolVar(&extended, "extended", false, "include extended rules with --project")
+	fs.BoolVar(&strict, "strict", false, "also exit 1 on any WEAK row or project review item")
 	fs.BoolVar(&verbose, "verbose", false, "print full rationale for every row")
 	fs.BoolVar(&verbose, "v", false, "shorthand for --verbose")
 	fs.BoolVar(&asJSON, "json", false, "print machine-readable JSON on stdout")
@@ -59,6 +63,14 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	}
 	if fs.NArg() != 0 {
 		fmt.Fprintln(stderr, "sch verify: unexpected argument(s)")
+		return 2
+	}
+	if extended && !project {
+		fmt.Fprintln(stderr, "sch verify: --extended requires --project")
+		return 2
+	}
+	if project && (!projectscan.UserAllowed() || homeOnly) {
+		fmt.Fprintln(stderr, "sch verify --project: run as an ordinary account without --home-only")
 		return 2
 	}
 	switch failOn {
@@ -145,6 +157,10 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 		}
 
 		rep = verify.Run(opts)
+		if project {
+			scan := projectscan.Inspect(".", projectscan.Options{Extended: extended})
+			rep.ProjectScan = &scan
+		}
 	}
 	if asJSON {
 		if err := verify.FormatJSON(stdout, rep); err != nil {

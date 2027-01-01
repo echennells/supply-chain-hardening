@@ -1,0 +1,292 @@
+# Project checks before a build
+
+Use `sch scan` before trusting a workspace, installing dependencies, or
+launching a build. It reads selected files as data and reports patterns worth
+reviewing. No installation or configuration change is required. A report
+without findings cannot establish that a checkout is safe.
+
+| Task | Command | Platforms |
+|---|---|---|
+| Scan working files offline | `sch scan --extended --json ./project` | Linux, macOS, Windows |
+| Add the file scan to host verification | `sch verify --project --extended` | Linux, macOS, Windows |
+| Include locally known Git tips | `sch scan --all-branches` | Linux, WSL, macOS |
+| Review a public or private Git remote | `sch scan --remote "$url" --all-branches` | Linux, WSL, macOS |
+
+On native Windows use a local directory. Git modes need a trusted
+`/usr/bin/git` and return incomplete when unavailable. A Linux installation
+in WSL can use those modes.
+
+## Isolate unfamiliar projects
+
+An ordinary merge can bring old changes back after cleanup.
+[Apiiro documents repeated infections](https://apiiro.com/blog/polinrider-north-korea-worm-forged-github-commits).
+
+After cloning, pulling or switching branches, review files **before**
+trusting a workspace, installing, building or starting the app. An explicit
+npm script can still execute project code with install scripts disabled.
+An imported dependency can also run when the application loads. This scan
+does not trace imports, establish who pushed a commit or detect a compromised
+machine. Run unfamiliar code in a disposable, unprivileged environment
+without host home directories, tokens, SSH agents, container sockets or
+cloud metadata access. Restrict outbound traffic. Keep editor automation off
+until you have reviewed the workspace.
+
+If a suspicious revision already ran, stop using the environment, preserve
+logs and identify which secrets were reachable. From a clean device,
+[review account access and revoke affected credentials](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/preventing-unauthorized-access).
+Review other branches, builds and published artifacts before reuse.
+
+## Start with files on disk
+
+Use an ordinary account, a trusted build of sch and a quiet copy of the project.
+Choose the directory that contains the whole project, including its workspace
+settings. The scanner descends from there. It does not look in parent directories.
+
+```sh
+sch scan /path/to/project
+sch scan --json --strict /path/to/project
+```
+
+The local file scan reads selected files without starting any package tool. It includes
+untracked and ignored files. It skips `.git` and `node_modules`, does not
+descend through symbolic links and reports unreadable candidates. It returns
+0 for a completed check without high findings, 1 for high findings and 2
+for an incomplete check or usage error. With `--strict`, review items also
+return 1. Incomplete takes priority. Look for `complete`, `files_examined`,
+`branch_tips_examined` and `findings` in JSON. A zero file count means
+nothing matched the selected filenames.
+
+Candidate filename matching ignores case on every platform, including in
+Git trees. It also accepts other spellings that a Mac volume opens as the same
+name, such as one character for `fi`. Paths in the report and package directories keep their original
+spelling. Structured settings use exact JSON key names. An uppercase alias
+cannot replace a recognized field. Duplicate keys or a `__proto__` key in
+a parsed object can make the check incomplete.
+
+A link, junction or submodule at a selected path or recognized automation
+directory makes the scan incomplete. Other skipped links and submodules
+are counted in `skipped_links`, with up to eight `link_examples` in JSON.
+Inspect these separately. A complete scan only covers the selected scope.
+
+## Inspect old branches before merging
+
+From the root of a known local clone with **trusted Git metadata** and a
+trusted, patched system Git (2.32 or newer), run the following.
+
+```sh
+sch scan --all-branches --json
+```
+
+This adds local branch tips and locally stored remote-tracking tips to
+the working tree scan. The project can contain untrusted source code.
+The local Git database, configuration and worktree pointers must be trusted.
+For an unfamiliar directory received with its own `.git`, use the file scan
+only. The optional branch mode uses the system `/usr/bin/git` with a restricted
+environment and reads trees and raw blobs. It never checks out a branch,
+refreshes refs, fetches missing objects or asks for credentials. Findings name
+the ref and commit. Multiple refs pointing at one commit retain their own
+tips and findings. Their files count once in the overall total and once in
+each tip summary. Unlike installed dependencies on disk, files committed
+under `node_modules` are eligible for the same checks as other tracked files.
+
+Coverage depends on which refs are present locally. Compare them with the remote
+inventory separately. Deleted refs, earlier commits, tags, submodule contents
+in Git trees, unfetched branches and server-side push records are outside this
+check. For an investigation, consult the hosting service's audit records
+and compare affected commits with known good copies.
+
+## Inspect remote Git tips
+
+Choose the canonical HTTPS URL of a trusted Git server yourself. Never take
+the destination or a credential from files in the repository being reviewed.
+
+```sh
+sch scan --remote "$url" --json
+sch scan --remote "$url" --all-branches --extended --json
+sch scan --remote "$url" --auth-stdin --json < "$protected_credential_file"
+```
+
+For a private repository on a public host, `--auth-stdin` accepts one
+`username:token` record (printable ASCII without spaces, up to 8 KiB, with
+optional line ending) on a pipe or file. Use a read-only token scoped to
+the chosen repository. Keep the credential outside the checkout. The scanner
+does not prompt, read an interactive terminal, use Git credential helpers,
+or accept credentials in the URL. Use a local clone when authentication
+requires SSH, SSO, a private network, a proxy or a custom port.
+
+Only `--remote` enables the network. It requires Git 2.32 or newer with
+[smart HTTP](https://git-scm.com/docs/gitprotocol-http) and shallow clone
+support. It does not call a hosting API, follow redirects, use a proxy or
+send project files to the server. Use a public DNS hostname with a simple
+repository path and no query, fragments or port. The client rejects local
+and private destination addresses, special-use ranges and IPv6 translation
+networks. This can exclude legitimate translation-only networks. Local
+routing can still redirect a public address. Use independently trusted DNS and TLS
+settings. Do not expose the CLI as a service for arbitrary submitted URLs.
+
+The system Git makes a shallow [bare clone](https://git-scm.com/docs/git-clone)
+in private temporary storage under `/tmp`. A short-lived loopback listener
+accepts Git discovery and read requests with a per-run session header.
+The parent process supplies optional authentication only to the selected
+upstream HTTPS endpoint. It limits the total upstream response bodies to
+64 MiB, each request body to 2 MiB and the number of requests to 16.
+The relay passes bounded gzip negotiations to the selected server without
+expanding them. Disk limits and HTTP request limits are separate.
+The 60-second remote budget includes transfer and inspection. These limits
+do not bound the expanded size of Git objects or all temporary disk usage.
+Use a disposable environment and filesystem quota for unfamiliar projects.
+The scanner attempts cleanup after errors and normal interrupts. A forced
+kill or host crash can leave a temporary directory behind.
+
+The default scan covers the remote's default tip. With `--all-branches` it
+covers the advertised branch tips. It neither checks out a worktree nor
+initializes submodules. Inspect the JSON `tips` list for each ref, commit,
+file count and completion flag. A remote scan cannot be combined with a
+local directory or `--baseline`. Check the local checkout separately to
+include uncommitted files, locally generated settings or untracked work.
+
+## Compare with a reviewed commit
+
+In a clone with the same Git trust requirements, set `reviewed_commit` to a
+full lowercase commit ID already present locally. Obtain it from a trusted
+record of a reviewed version. A branch name or the current tip alone cannot
+establish that history is intact.
+
+```sh
+sch scan --baseline "$reviewed_commit" --json
+sch scan --baseline "$reviewed_commit" --all-branches --json
+```
+
+Only local `scan` takes this option. It compares matching paths in the working
+tree and each requested branch tip with the same reference. Other rules
+still report pre-existing indicators. The reference is recorded in
+`baseline`. An unavailable commit makes the scan incomplete.
+An unrelated unreadable file in the current tree does not erase confirmed
+hook and source changes. Inferring a deletion requires complete coverage.
+
+The comparison recognizes simple `.env`, `.env.local`, `.env.production`,
+`.env.*` and `.env*` patterns and their simple negations in each `.gitignore`. It does not read secret
+files or implement all [Git ignore semantics](https://git-scm.com/docs/gitignore).
+Check other patterns, negations and files already tracked. A removed rule
+alone cannot show that a secret was committed.
+
+## Opt into broader checks
+
+```sh
+sch scan --extended --json /path/to/project
+sch scan --extended --baseline "$reviewed_commit" --all-branches
+```
+
+`--extended` is optional on `scan` and `verify --project`.
+Each rule below produces a review item. The two comparison rules also need
+a local `scan --baseline`. Review items only affect the exit status
+when you request `--strict`.
+
+| Signals | What to review |
+|---|---|
+| `policy-override` | A literal setting in `.npmrc`, `.yarnrc.yml`, `pnpm-workspace.yaml` or `bunfig.toml` may enable install scripts or disable a release-age delay. Check the actual tool version and setting precedence. These findings do not change host scores. |
+| `project-plugin`, `agent-command` | Yarn plugin declarations or project-selected agent commands. Review the sources before using the tool. |
+| `agent-hooks`, `workspace-server` | Project Claude settings and local MCP commands in selected VS Code, Cursor or project files. Inspect the triggers and arguments before enabling them. |
+| `container-host-init` | A [development container initialization command](https://containers.dev/implementors/json_reference/) can run on the host. |
+| `download-pipeline`, `network-and-process` | Selected build or startup files contain a download piped to an interpreter or network and process markers within four lines. These matches can include legitimate tooling and strings. They do not establish data flow. |
+| `tool-override`, `tls-disabled`, `source-transport` | Inspect executable overrides, certificate settings or dependency origins in selected npm, Yarn, Cargo and submodule files. |
+| `native-helper`, `python-startup`, `external-generator` | Check a binary signature in a tool directory, a Python startup module or an external Go generation directive. A directive requires a separate generation step. |
+| `hook-change`, `source-change` | With a reviewed baseline, check newly introduced or edited npm hooks and selected dependency origin lines. Matches include additions and edits to lists, with limited syntax handling. |
+
+See the [selected filenames](../../internal/projectscan/extended.go) and
+[baseline comparisons](../../internal/projectscan/changes.go). A match can be
+legitimate. The scanner does not parse arbitrary programs, resolve transitive
+imports, evaluate instructions in natural language or classify executable
+contents. Different formatting alone may change the result.
+
+## Use the same checks in the host workflow
+
+Run these from the project root. With `verify`, the host still needs trusted
+installed tools. The scan stays separate from host counts.
+
+```sh
+sch verify --project --json
+```
+
+* Ordinary `sch verify` keeps its existing behavior.
+  `verify --project` adds `project_scan` to JSON. A high finding contributes
+  exit 1 even with `--fail-on=config`. Review items affect `--strict`.
+  `--fail-on=never` suppresses status 1. An incomplete check still returns 2.
+* For a new project, run `sch scan` once and read the result before you start
+  anything. In a script you can join two commands, for example
+  `sch scan && npm run dev`. The shell then starts the second one only after
+  status 0, which needs a complete scan without high findings. Scan the folder that holds the project's `package.json`: npm, pnpm
+  and Yarn look for it in the folders above too, and the scan does not.
+* A clean result is no permission to run a project. The scan knows a set of
+  patterns, reads files at one point in time and starts nothing. A program can
+  read other files, later changes and the rest of your environment, including
+  secrets. Use process isolation when you need a sandbox.
+* Use an ordinary account. On Unix these commands refuse project scans
+  as root. No files are repaired or quarantined. Use `scan` alone for
+  file-only review, since ordinary host verification can start tools.
+
+## What triggers a finding
+
+| Rule | Meaning | Next step |
+|---|---|---|
+| `npm-init` | A script in `package.json` directly invokes `node init` in a recognized command position. Review by itself, high with a sibling named `init` or a recognized entry under `init/`. | Inspect the script and its entry point, including the commit that introduced them. |
+| `padded-config` | A wide horizontal gap precedes nonblank text in a selected build config. High. | View the entire line with whitespace visible and compare to a known good revision. |
+| `padded-helper` | A wide gap precedes text in an extensionless `init` or selected helper under `.vscode`. Review. | Check the full line and callers. |
+| `editor-delegate` | A helper directly under `.vscode` invokes an extensionless file there via a recognized runtime. Review. | Follow the chain from the task to the final file. |
+| `script-font` | A TTF, OTF, WOFF or WOFF2 file starts with script-like text instead of a binary font header. Review. | Check the source of the asset and how it is loaded. |
+| `ignore-markers` | At least two reported repository automation filenames appear as ignore entries. Review. | Inspect the change and push activity. |
+| `env-ignore-removed` | A selected ignore pattern is missing or negated compared with the baseline. Review. | Check whether secrets are still excluded. |
+| `new-script-prefix` | A new `node FILE &&` command precedes the baseline command in `dev`, `build`, `start` or `test`. Review. | Read the helper and confirm why it now runs first. |
+| `runtime-asset` | A package script or task appears to use a font or image as a runtime entry point. High. | Verify the target's type and purpose without launching it. |
+| `folder-open`, `hidden-startup` | A VS Code task requests automatic startup, with any trigger other than `default`, possibly with hidden output. Review. | Inspect the command, platform overrides and any delegated tasks before granting workspace trust. |
+| `unread`, `limit` | A selected file, tree or branch was unreadable or a resource limit was reached. | Resolve the cause or review smaller directories separately. |
+
+[OpenSourceMalware's campaign research](https://opensourcemalware.com/blog/polinrider-redundancy-eslint-gitlab)
+describes the overlapping indicators behind these checks. They can also occur
+in legitimate projects. The scanner neither attributes a campaign nor interprets
+arbitrary shell or JavaScript. [VS Code workspace trust](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust)
+and [npm's explicit script behavior](https://docs.npmjs.com/cli/v11/commands/npm-run/#ignore-scripts)
+are independent of these checks.
+
+The [rule list](../../internal/projectscan/rules.go) includes PostCSS, Tailwind,
+Vite, Next, Nuxt, Svelte, ESLint, webpack, Rollup, Astro, Babel, Prisma, Prettier,
+Vitest and Jest configs with JS or TS extensions including CJS, ESM and TS
+variants, along with several tool-specific rc files. The padding threshold
+is 160 columns, estimating tabs at four. It includes Unicode spaces and
+characters that have no width. Gaps of eight columns or more add up along a
+line, and so do gaps that only empty block comments interrupt. After such a gap,
+a build config can end in a comment of plain words. Any other text there is a
+finding.
+
+VS Code tasks are read from `.vscode/tasks.json`, from `tasks` in
+`.vscode/settings.json` and from `*.code-workspace` files, including comments
+and trailing commas. A shared command, a task name or a section for one platform
+can change what a task runs. The scan checks each command line that they can
+form, so it can report one that VS Code would not use. VS Code merges task
+settings with `tasks.json`, and the scan reads each file by itself. It therefore
+reports `unread` for tasks in `.vscode/settings.json` or below `settings` in a
+workspace file. VS Code also uses what it can read of a damaged file. The scan
+reports `unread` for such a settings or workspace file, including one that has a
+key twice. It does the same for `taskSelector`, dotted task keys, a `__proto__`
+key, a line comment with a Unicode line separator and more than 1 MiB of
+combined command text.
+
+pnpm 10, pnpm 11 and Yarn 1 also run a script that `package.json` gives as a
+list, joined with commas. The scan reads such a list in the same way.
+Like these tools, the scan replaces invalid UTF-8 in `package.json`.
+Bun accepts comments and trailing commas in `package.json`, and Bun and
+`node --run` run scripts from some damaged files. The scan reads the first kind.
+It ignores a damaged file that cannot name any scripts, such as an empty one,
+and reports `unread` for the others.
+Only folders named exactly `.git` and `node_modules` are skipped.
+Reports show paths, rule descriptions and optional line numbers. File contents
+and script bodies are omitted. Review paths and ref names before sharing output.
+
+Fonts and selected native binaries use a 4 KiB prefix. Git mode streams
+these objects and retains only their prefix. The aggregate limit for
+selected Git object bodies, including discarded bytes, is 128 MiB.
+One invocation allows 512 KiB per other file, 32 MiB combined, 200,000 entries,
+48 directory levels on disk, 128 branch tips and 200 findings plus a
+truncation notice. Git listings and output are bounded separately. The
+15-second local budget is cooperative and cannot interrupt blocked filesystem calls.
+A scan is a point-in-time observation. Use isolation for unknown code.

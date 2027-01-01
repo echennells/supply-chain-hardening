@@ -41,6 +41,11 @@ make build
 python3 -I -B tests/wrappers/host.py ./sch "$HOME"
 ```
 
+## Project scanning
+
+See [the project scan tests](tests/projectscan/README.md) for offline checks
+of checkout review, Git comparisons and the HTTPS transport.
+
 ## Composer compatibility
 
 Run the [offline Composer checks](tests/composer/README.md) in an
