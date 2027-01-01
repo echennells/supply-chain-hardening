@@ -30,18 +30,17 @@ func extraCandidate(name string) bool {
 	switch b {
 	case "makefile", "gnumakefile", "dockerfile", "setup.py", "sitecustomize.py", "usercustomize.py", "conftest.py",
 		"gemfile", "rakefile", "composer.json", "build.rs", "generate.go", "main.go", ".envrc", ".npmrc", ".yarnrc.yml",
-		"pnpm-workspace.yaml", "bunfig.toml", ".gitmodules", ".mcp.json", ".devcontainer.json", "pnpmfile.cjs", ".pnpmfile.cjs":
+		"pnpm-workspace.yaml", "bunfig.toml", ".gitmodules", ".mcp.json", ".devcontainer.json", "pnpmfile.cjs", ".pnpmfile.cjs",
+		"pnpmfile.mjs", ".pnpmfile.mjs", ".corepack.env", ".tool-versions":
 		return true
 	case "mcp.json":
 		return parent == ".cursor" || parent == ".vscode"
 	case "settings.json", "settings.local.json":
 		return parent == ".claude"
-	case "config", "config.toml":
-		return parent == ".cargo"
 	case "devcontainer.json":
 		return strings.Contains("/"+foldName(name), "/.devcontainer/")
 	}
-	return binaryCandidate(name) || strings.HasSuffix(b, ".gemspec")
+	return binaryCandidate(name) || strings.HasSuffix(b, ".gemspec") || settingsKind(name) != ""
 }
 
 func (s *scanner) binary(name string, data []byte) {
@@ -82,15 +81,31 @@ var (
 
 func (s *scanner) extraRules(name string, data []byte) {
 	b := matchBase(name)
+	if kind := settingsKind(name); kind != "" {
+		s.settings(name, kind, data)
+		return
+	}
 	switch b {
 	case "devcontainer.json", ".devcontainer.json", "settings.json", "settings.local.json", "mcp.json", ".mcp.json":
 		if extraCandidate(name) {
 			s.workspace(name, data)
 		}
 		return
-	case ".npmrc", ".yarnrc.yml", "pnpm-workspace.yaml", "bunfig.toml", "config.toml", "config", ".gitmodules":
-		s.configLines(name, data)
+	case ".gitmodules":
+		s.configLines(name, data, func(rule string, line int) { s.add(Review, rule, name, line, settingDetails[rule]) })
 		return
+	case ".tool-versions":
+		s.toolVersions(name, data)
+		return
+	case ".corepack.env":
+		if corepackSetting.Match(data) {
+			s.add(Review, "tool-override", name, 0, settingDetails["tool-override"])
+		}
+		return
+	case ".pnpmfile.cjs", ".pnpmfile.mjs":
+		if len(bytes.TrimSpace(data)) > 0 {
+			s.add(Review, "project-plugin", name, 0, "pnpm runs this file during installation, also with install scripts disabled. Review it first.")
+		}
 	case "composer.json":
 		doc, ok := readManifest(data)
 		if !ok {
@@ -140,7 +155,7 @@ func (s *scanner) pipe(name string, line int) {
 	s.add(Review, "download-pipeline", name, line, "A download appears to feed an interpreter. Check the source and content verification.")
 }
 
-func (s *scanner) configLines(name string, data []byte) {
+func (s *scanner) configLines(name string, data []byte, report func(rule string, line int)) {
 	base := matchBase(name)
 	n := 0
 	section := ""
@@ -153,19 +168,19 @@ func (s *scanner) configLines(name string, data []byte) {
 		}
 		switch base {
 		case ".npmrc", "bunfig.toml":
-			s.projectSetting(name, section, string(line), n)
+			projectSetting(base, section, string(line), n, report)
 		case ".yarnrc.yml", "pnpm-workspace.yaml":
 			if len(raw) == len(bytes.TrimLeft(raw, " \t")) {
-				s.projectSetting(name, section, string(line), n)
+				projectSetting(base, section, string(line), n, report)
 			}
 		}
 		switch {
 		case runnerSetting.Match(line):
-			s.add(Review, "tool-override", name, n, "A project setting selects an executable for a tool. Inspect the path before use.")
+			report("tool-override", n)
 		case authDisabled.Match(line):
-			s.add(Review, "tls-disabled", name, n, "A project setting appears to disable certificate checking. Review the effective tool configuration.")
+			report("tls-disabled", n)
 		case insecureSource.Match(line):
-			s.add(Review, "source-transport", name, n, "A dependency or submodule setting uses a local, external-helper or plain HTTP source. Verify the transport and origin.")
+			report("source-transport", n)
 		}
 	}
 }
@@ -292,8 +307,7 @@ func (s *scanner) scriptPipelines(name string, doc manifest) {
 
 // Review literal declarations only. No manager or configuration expansion runs.
 // Do not copy arbitrary project-controlled keys, values or comments into output.
-func (s *scanner) projectSetting(name, section, line string, n int) {
-	base := matchBase(name)
+func projectSetting(base, section, line string, n int, report func(rule string, line int)) {
 	sep := "="
 	if base == ".yarnrc.yml" || base == "pnpm-workspace.yaml" {
 		sep = ":"
@@ -322,7 +336,7 @@ func (s *scanner) projectSetting(name, section, line string, n int) {
 	case ".yarnrc.yml":
 		override = key == "enableScripts" && enabled || key == "npmMinimalAgeGate" && v == "0"
 		if key == "plugins" && v != "[]" && v != "null" && v != "false" {
-			s.add(Review, "project-plugin", name, n, "The project declares Yarn plugins. Inspect the plugin sources before running Yarn.")
+			report("project-plugin", n)
 		}
 	case "pnpm-workspace.yaml":
 		override = key == "minimumReleaseAge" && v == "0" || key == "ignoreScripts" && disabled || key == "dangerouslyAllowAllBuilds" && enabled
@@ -330,6 +344,6 @@ func (s *scanner) projectSetting(name, section, line string, n int) {
 		override = (section == "[install]" && key == "minimumReleaseAge" || section == "" && key == "install.minimumReleaseAge") && v == "0"
 	}
 	if override {
-		s.add(Review, "policy-override", name, n, "A project setting may allow install scripts or remove a release-age delay. Check the effective manager configuration.")
+		report("policy-override", n)
 	}
 }

@@ -1,0 +1,156 @@
+//go:build linux || darwin
+
+package projectscan
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func put(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, data := range files {
+		file := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func inspectDir(t *testing.T, dir string, opt Options) Report {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("local traversal is tested on the unprivileged pass")
+	}
+	return InspectContext(context.Background(), dir, opt)
+}
+
+func TestParentProject(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	put(t, home, map[string]string{
+		"package.json": "{}", ".npmrc": "",
+		"alone/src/a.js":        "",
+		"repo/package.json":     `{"scripts":{"dev":"node a.woff2"}}`,
+		"repo/src/deep/a.js":    "",
+		"repo/app/package.json": "{}",
+		"rust/.cargo/config":    "",
+		"rust/app/main.rs":      "",
+	})
+	if err := os.Symlink(filepath.Join(home, "repo/src"), filepath.Join(home, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string]struct {
+		rule, path string
+		code       int
+	}{
+		"alone/src":     {"", "", 0},
+		"repo/src/deep": {"unread", "../../package.json", 2},
+		"link/deep":     {"unread", "../../package.json", 2},
+		"repo/app":      {"parent-project", "../package.json", 0},
+		"rust/app":      {"parent-project", "../.cargo/config", 0},
+	} {
+		r := inspectDir(t, filepath.Join(home, dir), Options{})
+		if code := r.ExitCode(false); code != want.code {
+			t.Errorf("%s: exit %d, want %d", dir, code, want.code)
+		}
+		if want.rule == "" && len(r.Findings) != 0 || want.rule != "" && (len(r.Findings) != 1 || r.Findings[0].Rule != want.rule || r.Findings[0].Path != want.path) {
+			t.Errorf("%s: %+v", dir, r.Findings)
+		}
+	}
+	// A relative folder has the same parents.
+	t.Chdir(filepath.Join(home, "repo/src"))
+	if r := inspectDir(t, ".", Options{}); r.ExitCode(false) != 2 {
+		t.Errorf("relative folder: %+v", r.Findings)
+	}
+}
+
+func TestAcceptUnread(t *testing.T) {
+	root := t.TempDir()
+	put(t, root, map[string]string{"a/package.json": `{"scripts":`, "b/package.json": `{"scripts":`, "c/package.json": `{"scripts":{"x":"node a.woff2"}}`})
+	for _, c := range []struct {
+		accept       []string
+		code, strict int
+	}{
+		{nil, 2, 2},
+		{[]string{"a/package.json"}, 2, 2},
+		{[]string{"a/package.json", "b/package.json"}, 1, 1},
+		{[]string{"a/package.json", "b/package.json", "c/package.json"}, 1, 1},
+	} {
+		r := inspectDir(t, root, Options{AcceptUnread: c.accept})
+		if r.ExitCode(false) != c.code || r.ExitCode(true) != c.strict || len(r.Findings) != 3 {
+			t.Errorf("%v: %d %d %+v", c.accept, r.ExitCode(false), r.ExitCode(true), r.Findings)
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(root, "c")); err != nil {
+		t.Fatal(err)
+	}
+	if r := inspectDir(t, root, Options{AcceptUnread: []string{"a/package.json", "b/package.json"}}); r.ExitCode(true) != 0 || len(r.Findings) != 2 {
+		t.Errorf("accepted files: %+v", r)
+	}
+}
+
+func commit(t *testing.T, root string) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	// Plumbing stores the bytes as they are, whatever the attributes say.
+	for _, command := range []string{
+		"git init -q",
+		`git ls-files -oz | while IFS= read -r -d "" f; do git update-index --add --cacheinfo "100644,$(git hash-object -w --no-filters -- "$f"),$f" || exit 1; done`,
+		"git -c user.name=t -c user.email=t@example.invalid commit -qm x",
+	} {
+		c := exec.Command("bash", "-c", command)
+		c.Dir = root
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v: %s", command, err, out)
+		}
+	}
+}
+
+func TestWorkingTreeEncoding(t *testing.T) {
+	for _, c := range []struct {
+		name, attributes, rule string
+	}{
+		{"all files", "*.js working-tree-encoding=UTF-16\n", "unread"},
+		{"one file", "/vite.config.js text working-tree-encoding=UTF-7\n", "unread"},
+		{"any case", "VITE.CONFIG.JS working-tree-encoding=UTF-16LE\n", "unread"},
+		{"a macro", "[attr]x working-tree-encoding=UTF-16\n", "unread"},
+		{"other files", "*.ps1 working-tree-encoding=UTF-16\n*.js text eol=lf\n", ""},
+		{"the normal one", "*.js working-tree-encoding=UTF-8\n", ""},
+	} {
+		root := t.TempDir()
+		put(t, root, map[string]string{".gitattributes": c.attributes, "vite.config.js": "export default {}\n"})
+		commit(t, root)
+		r := inspectDir(t, root, Options{Branches: true})
+		got := ""
+		if len(r.Findings) > 0 {
+			got = r.Findings[0].Rule + r.Findings[0].Path
+		}
+		if c.rule == "" && got != "" || c.rule != "" && got != c.rule+".gitattributes" {
+			t.Errorf("%s: %+v", c.name, r.Findings)
+		}
+	}
+}
+
+func TestLargeFilePointer(t *testing.T) {
+	const text = "version https://git-lfs.github.com/spec/v1\noid sha256:aa\nsize 3\n"
+	root := t.TempDir()
+	put(t, root, map[string]string{"a.woff2": text, "bin/a.exe": text, "vite.config.js": text, "README.md": text})
+	commit(t, root)
+	r := inspectDir(t, root, Options{Branches: true, Extended: true})
+	got := make(map[string]string)
+	for _, f := range r.Findings {
+		if f.Ref != "worktree" {
+			got[f.Path] = f.Rule
+		}
+	}
+	if len(got) != 2 || got["bin/a.exe"] != "native-helper" || got["vite.config.js"] != "unread" {
+		t.Errorf("%+v", r.Findings)
+	}
+}

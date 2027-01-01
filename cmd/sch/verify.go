@@ -46,6 +46,8 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	)
 	fs.BoolVar(&project, "project", false, "also scan the current project")
 	fs.BoolVar(&extended, "extended", false, "include extended rules with --project")
+	var acceptUnread unreadFiles
+	fs.Var(&acceptUnread, "accept-unread", "with --project, accept that this `file` of the project stays unread (repeatable)")
 	fs.BoolVar(&strict, "strict", false, "also exit 1 on any WEAK row or project review item")
 	fs.BoolVar(&verbose, "verbose", false, "print full rationale for every row")
 	fs.BoolVar(&verbose, "v", false, "shorthand for --verbose")
@@ -67,6 +69,10 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	}
 	if extended && !project {
 		fmt.Fprintln(stderr, "sch verify: --extended requires --project")
+		return 2
+	}
+	if len(acceptUnread) > 0 && !project {
+		fmt.Fprintln(stderr, "sch verify: --accept-unread requires --project")
 		return 2
 	}
 	if project && (!projectscan.UserAllowed() || homeOnly) {
@@ -158,7 +164,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 
 		rep = verify.Run(opts)
 		if project {
-			scan := projectscan.Inspect(".", projectscan.Options{Extended: extended})
+			scan := projectscan.Inspect(".", projectscan.Options{Extended: extended, AcceptUnread: acceptUnread})
 			rep.ProjectScan = &scan
 		}
 	}

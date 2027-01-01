@@ -11,10 +11,27 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path"
+	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/echennells/supply-chain-hardening/internal/projectscan"
 )
+
+// unreadFiles collects paths as the report writes them. The project as a whole
+// cannot be accepted.
+type unreadFiles []string
+
+func (u *unreadFiles) String() string { return strings.Join(*u, ",") }
+func (u *unreadFiles) Set(v string) error {
+	name := path.Clean(filepath.ToSlash(v))
+	if v == "" || name == "." || path.IsAbs(name) {
+		return errors.New("expected the path of one file in the report")
+	}
+	*u = append(*u, name)
+	return nil
+}
 
 func cmdScan(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
@@ -25,10 +42,11 @@ func cmdScan(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.StringVar(&opt.Remote, "remote", "", "scan the default tip of an explicitly chosen HTTPS Git URL")
 	fs.StringVar(&opt.Baseline, "baseline", "", "compare with a reviewed, full local commit ID")
 	fs.BoolVar(&opt.Branches, "all-branches", false, "include all locally known tips, or all advertised branches with --remote")
+	fs.Var((*unreadFiles)(&opt.AcceptUnread), "accept-unread", "accept that this `file` of the report stays unread (repeatable)")
 	auth := fs.Bool("auth-stdin", false, "read username:token from standard input for this HTTPS remote only")
 	strict := fs.Bool("strict", false, "fail on review items as well as high findings")
 	asJSON := fs.Bool("json", false, "emit a machine-readable report")
-	const usage = "usage: sch scan [--extended] [--all-branches] [--strict] [--json] [--remote URL [--auth-stdin] | [--baseline COMMIT] [DIR]]"
+	const usage = "usage: sch scan [--extended] [--all-branches] [--strict] [--json] [--accept-unread FILE]... [--remote URL [--auth-stdin] | [--baseline COMMIT] [DIR]]"
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintln(stdout, usage)

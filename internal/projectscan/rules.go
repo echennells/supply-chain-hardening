@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -17,8 +18,8 @@ import (
 var (
 	configName = regexp.MustCompile(`(?i)^(?:(?:postcss|tailwind|vite|next|nuxt|svelte|eslint|webpack|rollup|astro|babel|prisma|prettier|vitest|jest|tsup|rspack|playwright|cypress|vue)\.config|\.(?:eslint|prettier|babel|postcss)rc|gulpfile)\.[cm]?[jt]s$`)
 	// A shell command boundary keeps documentation and echo arguments out.
-	// This intentionally does not try to interpret an arbitrary shell.
-	// Node drops slashes and dots after a file name.
+	// This intentionally does not try to interpret an arbitrary shell. See
+	// startsHidden for other forms. Node drops "/" and "/." after a file name.
 	commandStart   = `(?i)(?:^|[;&|(\n])[ \t]*(?:[A-Za-z_][A-Za-z_0-9]*=(?:"[^"]*"|'[^']*'|[^ \t;&|]+)[ \t]+)*(?:(?:/usr/bin/)?env[ \t]+)?(?:sh[ \t]+-c[ \t]+["']?)?(?:/[^ \t;&|]+/)?`
 	runtimeOptions = `(?:\.exe)?[ \t]+(?:--?[a-z0-9_-]*(?:=[^ \t;&|]+)?[ \t]+)*`
 	initCommand    = regexp.MustCompile(commandStart + `node(?:js)?` + runtimeOptions + `["']?(?:\.[/\\])?init[/.]*["']?(?:$|[ \t;&|)\n\r])`)
@@ -28,14 +29,13 @@ var (
 // Match the selection rules portably, including in Git trees. Keep exact
 // path identities for reporting and for grouping packages and branches.
 // A Mac volume also opens a name in which one character stands for two or three
-// letters, and a few letters such as U+017F only fold by way of upper case. An
-// HFS+ volume ignores the invisible characters that Git guards ".git" against.
+// letters, and a few letters such as U+017F only fold by way of upper case. HFS+
+// and a case-insensitive ext4 folder ignore characters that show nothing.
 func matchBase(name string) string { return foldName(path.Base(name)) }
 
 func foldName(name string) string {
 	return joinedLetters.Replace(strings.Map(func(r rune) rune {
-		switch {
-		case r >= 0x200c && r <= 0x200f, r >= 0x202a && r <= 0x202e, r >= 0x206a && r <= 0x206f, r == 0xfeff:
+		if r > unicode.MaxASCII && unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
 			return -1
 		}
 		return unicode.ToLower(unicode.ToUpper(r))
@@ -133,7 +133,7 @@ func candidate(name string) bool {
 		return true
 	}
 	switch matchBase(name) {
-	case "package.json", ".gitignore":
+	case "package.json", "package.json5", "package.yaml", ".gitignore":
 		return true
 	case "tasks.json", "settings.json":
 		return matchBase(path.Dir(name)) == ".vscode"
@@ -160,7 +160,7 @@ func (s *scanner) inspect(name string, data []byte) {
 	}
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	s.sources(name, data, false)
-	if s.Extended && matchBase(name) != "package.json" {
+	if s.Extended && !manifestFile(name) {
 		s.extraRules(name, data)
 	}
 	if !candidate(name) {
@@ -173,8 +173,8 @@ func (s *scanner) inspect(name string, data []byte) {
 	switch matchBase(name) {
 	case ".gitignore":
 		s.ignore(name, data)
-	case "package.json":
-		pkg, ok := readManifest(data)
+	case "package.json", "package.json5", "package.yaml":
+		pkg, ok := packageManifest(name, data)
 		if !ok {
 			s.unread(name, "Cannot read the package manifest.")
 			return
@@ -185,9 +185,8 @@ func (s *scanner) inspect(name string, data []byte) {
 		}
 		init, asset := false, false
 		for _, raw := range pkg.Scripts {
-			command := scriptCommand(raw)
-			init = init || initCommand.MatchString(command)
-			asset = asset || assetCommand.MatchString(command)
+			i, a := startsHidden(scriptCommand(raw))
+			init, asset = init || i, asset || a
 		}
 		if init {
 			s.add(Review, "npm-init", name, 0, "A package script invokes node init. Inspect the local entry point before running scripts.")
@@ -336,10 +335,25 @@ func (c taskCommand) line() string {
 	return strings.TrimSpace(c.command + " " + strings.Join(c.args, " "))
 }
 
+// quoted keeps every argument together, as a task without a shell passes it on.
+func (c taskCommand) quoted() (string, bool) {
+	if !slices.ContainsFunc(c.args, func(a string) bool { return strings.ContainsAny(a, " \t\n;&|<>()") }) {
+		return "", false
+	}
+	line := c.command
+	for _, a := range c.args {
+		line += " '" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+	}
+	return line, true
+}
+
 // lines returns every command line that VS Code could build from a task. The
 // version, suppressTaskName and empty values decide which one it runs.
 func (c taskCommand) lines(shared []string, names ...string) []string {
 	out := []string{c.line()}
+	if line, ok := c.quoted(); ok {
+		out = append(out, line)
+	}
 	args := strings.Join(c.args, " ")
 	if c.cleared {
 		out = append(out, args)
@@ -376,6 +390,7 @@ func (s *scanner) editorSettings(name string, data []byte) {
 	}
 	settings, ok := object(text)
 	certain := true
+	defer func() { s.terminal(name, settings) }()
 	if ok && workspaceFile(name) {
 		if raw := settings["tasks"]; populated(raw) {
 			tasks, valid := object(raw)
@@ -404,7 +419,45 @@ func (s *scanner) editorSettings(name string, data []byte) {
 type taskScope struct {
 	taskCommand
 	reveal string
-	shell  bool
+	shells []taskCommand
+	env    []string
+}
+
+// shellLines returns what starts when a task runs in a shell of its own. VS Code
+// takes a missing program or missing arguments from the more general setting, and
+// arguments alone go to the shell of the user.
+func shellLines(shells []taskCommand, lines []string) (out []string) {
+	programs := shells
+	if slices.ContainsFunc(shells, func(c taskCommand) bool { return len(c.args) > 0 }) {
+		programs = append(slices.Clone(shells), taskCommand{command: "sh"}, taskCommand{command: "cmd"}, taskCommand{command: "pwsh"})
+	}
+	for _, program := range programs {
+		if program.command == "" {
+			continue
+		}
+		for _, options := range append([]taskCommand{{}}, shells...) {
+			c := taskCommand{command: program.command, args: options.args}
+			for _, line := range lines {
+				out = append(out, c.line()+" "+line)
+			}
+			if line, ok := c.quoted(); ok {
+				out = append(out, line)
+			}
+		}
+	}
+	return out
+}
+
+// loadingLines returns the variables of a task or a terminal that make a program
+// load a file, written as a shell does.
+func loadingLines(env fields) (out []string) {
+	for key, raw := range env {
+		var value string
+		if slices.Contains(loadingEnv, strings.ToUpper(key)) && json.Unmarshal(raw, &value) == nil && value != "" {
+			out = append(out, strings.ToUpper(key)+"='"+strings.ReplaceAll(value, "'", `'\''`)+"'")
+		}
+	}
+	return out
 }
 
 var taskPlatforms = []string{"", "windows", "linux", "osx"}
@@ -423,13 +476,14 @@ func (s *scanner) platformTasks(doc fields) (scopes map[string]taskScope, tasks 
 		var list []json.RawMessage
 		scope := scopes[""]
 		command, cok := taskParts(section, scope.taskCommand)
-		shell, sok := s.ownShell(section)
+		shell, env, sok := taskOptions(section)
 		presentation, pok := section.child("presentation")
 		if !ok || !cok || !sok || !pok || !section.get("tasks", &list) || !presentation.get("reveal", &scope.reveal) {
 			return nil, nil, false, false
 		}
 		selector = selector || !absent(section["taskSelector"])
-		scope.taskCommand, scope.shell = command, scope.shell || shell
+		scope.taskCommand, scope.shells = command, append(slices.Clone(scope.shells), shell...)
+		scope.env = append(slices.Clone(scope.env), env...)
 		scopes[platform] = scope
 		tasks = append(tasks, list...)
 		if command.command != "" || command.cleared {
@@ -440,13 +494,37 @@ func (s *scanner) platformTasks(doc fields) (scopes map[string]taskScope, tasks 
 	return scopes, tasks, selector, true
 }
 
-func (s *scanner) ownShell(section fields) (bool, bool) {
-	if !s.Extended {
-		return false, true
+// taskOptions returns the shell that a section sets, if any, and its variables
+// that make a program load a file. VS Code ignores a value that is no object.
+func taskOptions(section fields) (shells []taskCommand, env []string, ok bool) {
+	if raw := section["options"]; absent(raw) || raw[0] != '{' {
+		return nil, nil, true
 	}
 	options, ok := section.child("options")
-	shell, sok := options.child("shell")
-	return populated(shell["executable"]), ok && sok
+	if raw := options["env"]; !absent(raw) && raw[0] == '{' {
+		variables, valid := object(raw)
+		env, ok = loadingLines(variables), ok && valid
+	}
+	if raw := options["shell"]; absent(raw) || raw[0] != '{' {
+		return nil, env, ok
+	}
+	shell, valid := options.child("shell")
+	if !absent(shell["executable"]) || !absent(shell["args"]) {
+		c, readable := taskParts(fields{"command": shell["executable"], "args": listed(shell["args"])}, taskCommand{})
+		shells, valid = []taskCommand{c}, valid && readable
+	}
+	return shells, env, ok && valid
+}
+
+// listed turns a missing value into an empty list and a single text into a list.
+func listed(raw json.RawMessage) json.RawMessage {
+	switch {
+	case absent(raw):
+		return json.RawMessage("[]")
+	case raw[0] == '"':
+		return json.RawMessage("[" + string(raw) + "]")
+	}
+	return raw
 }
 
 // Every task repeats a shared command. Bound the text built from one file.
@@ -486,10 +564,17 @@ func (s *scanner) tasks(name string, doc fields) bool {
 			!t.get("taskName", &taskName) || !t.get("label", &label) {
 			return false
 		}
+		general, variables, gok := taskOptions(t)
+		if !gok {
+			return false
+		}
 		// VS Code ignores case and has more than one automatic trigger.
 		starts := runOn != "" && !strings.EqualFold(runOn, "default")
 		auto = auto || starts
 		for _, platform := range taskPlatforms {
+			if text > maxTaskText {
+				break
+			}
 			section, c, scope := t, base, scopes[platform]
 			if platform != "" {
 				section, ok = t.child(platform)
@@ -501,16 +586,22 @@ func (s *scanner) tasks(name string, doc fields) bool {
 					return false
 				}
 			}
-			own, ok := s.ownShell(section)
+			own, env, ok := taskOptions(section)
 			if !ok {
 				return false
 			}
-			shell = shell || own || scope.shell
+			shells := append(slices.Clone(scope.shells), general...)
+			if platform != "" {
+				shells = append(shells, own...)
+			}
+			shell = shell || slices.ContainsFunc(shells, func(c taskCommand) bool { return c.command != "" })
 			if starts {
 				quiet := strings.EqualFold(reveal, "never") || reveal == "" && strings.EqualFold(scope.reveal, "never")
 				hidden = hidden || hide || quiet
 			}
-			for _, line := range c.lines(shared[platform], label, taskName) {
+			lines := c.lines(shared[platform], label, taskName)
+			lines = append(lines, shellLines(shells, lines)...)
+			for _, line := range slices.Concat(lines, scope.env, variables, env) {
 				if text += len(line); text > maxTaskText {
 					break
 				}
@@ -518,7 +609,7 @@ func (s *scanner) tasks(name string, doc fields) bool {
 					continue
 				}
 				seen[line] = true
-				asset = asset || assetCommand.MatchString(line)
+				asset = asset || startsAsset(line)
 				if s.Extended {
 					pipe = pipe || pipeInterpreter.MatchString(line)
 					near = near || nearbyCalls([]byte(line)) != 0
@@ -529,7 +620,7 @@ func (s *scanner) tasks(name string, doc fields) bool {
 	if text > maxTaskText {
 		s.unread(name, "The task commands are too long to check.")
 	}
-	if shell {
+	if shell && s.Extended {
 		s.add(Review, "tool-override", name, 0, "A workspace task selects its own shell. Review the executable.")
 	}
 	if pipe {

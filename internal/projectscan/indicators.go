@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/echennells/supply-chain-hardening/internal/sources"
 )
 
 // Font analysis is confined to a small prefix. Missing a file signature is
@@ -29,16 +31,36 @@ var scriptText = regexp.MustCompile(`(?m)(?:^|[;:{}(])[ \t]*(?:const[ \t]+[A-Za-
 
 func (s *scanner) font(name string, data []byte) {
 	prefix := data[:min(len(data), fontPrefix)]
-	// Printable signatures alone are not enough to establish a binary font.
-	// Real font headers contain binary fields. Require positive script evidence.
-	prefix = bytes.TrimPrefix(prefix, []byte{0xef, 0xbb, 0xbf})
-	if bytes.IndexByte(prefix, 0) < 0 && utf8.Valid(prefix) && scriptText.Match(prefix) {
+	if binaryFont(prefix) {
+		return
+	}
+	prefix = bytes.TrimLeft(bytes.TrimPrefix(prefix, []byte{0xef, 0xbb, 0xbf}), " \t\r\n")
+	// A long comment can keep the first statement out of the prefix.
+	comment := bytes.HasPrefix(prefix, []byte("//")) || bytes.HasPrefix(prefix, []byte("/*")) || bytes.HasPrefix(prefix, []byte("#!"))
+	if comment || scriptText.Match(prefix) {
 		s.add(Review, "script-font", name, 0, "A font file starts with script-like text instead of a binary font header. Check its origin and references.")
 	}
 }
 
+// binaryFont recognizes a font header. Its first letters can also start a script,
+// but the NUL that follows them cannot stand there.
+func binaryFont(data []byte) bool {
+	if len(data) < 12 {
+		return false
+	}
+	switch string(data[:4]) {
+	case "\x00\x01\x00\x00":
+		return true
+	case "OTTO", "true", "typ1", "ttcf":
+		return data[4] == 0
+	case "wOFF", "wOF2":
+		return data[4] == 0 || data[8] == 0
+	}
+	return false
+}
+
 func editorHelper(name string) bool {
-	if matchBase(path.Dir(name)) != ".vscode" || strings.HasPrefix(matchBase(name), ".") {
+	if matchBase(path.Dir(name)) != ".vscode" || strings.HasPrefix(path.Base(name), ".") {
 		return false
 	}
 	switch path.Ext(matchBase(name)) {
@@ -150,6 +172,33 @@ func readManifest(data []byte) (manifest, bool) {
 	return manifest{Scripts: scripts}, valid
 }
 
+// manifestFile says whether a name is that of a package manifest. pnpm also reads
+// the last two, in a folder without a package.json.
+func manifestFile(name string) bool {
+	switch matchBase(name) {
+	case "package.json", "package.json5", "package.yaml":
+		return true
+	}
+	return false
+}
+
+// packageManifest is readManifest for every kind of package manifest.
+func packageManifest(name string, data []byte) (manifest, bool) {
+	base := matchBase(name)
+	if base == "package.json" {
+		return readManifest(data)
+	}
+	body, err := sources.AsJSON(base, data)
+	if err != nil {
+		return manifest{}, !sources.MayHide(data, "scripts")
+	}
+	pkg, ok := readManifest(body)
+	for _, raw := range pkg.Scripts {
+		ok = ok && string(raw) != `"?"` // a text over several lines, which AsJSON leaves out
+	}
+	return pkg, ok
+}
+
 // manifestText replaces invalid UTF-8 in a package.json, as its readers do.
 func manifestText(name string, data []byte) []byte {
 	if matchBase(name) != "package.json" {
@@ -226,7 +275,7 @@ func (s *scanner) readBase(name string, data []byte) {
 		s.previous[name], _ = ignoreIndicators(data)
 		return
 	}
-	pkg, ok := readManifest(data)
+	pkg, ok := packageManifest(name, data)
 	if !ok {
 		s.unread(name, "Cannot compare an invalid baseline manifest.")
 		return

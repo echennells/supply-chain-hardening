@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ const (
 	High        = "high"
 	Review      = "review"
 	Incomplete  = "incomplete"
+	Accepted    = "accepted" // unread, and the caller said so in advance
 	maxFile     = 512 << 10
 	maxTotal    = 32 << 20
 	maxEntries  = 200000
@@ -63,7 +65,7 @@ func (r Report) ExitCode(strict bool) int {
 		return 2
 	}
 	for _, f := range r.Findings {
-		if f.Severity == High || strict {
+		if f.Severity == High || strict && f.Severity != Accepted {
 			return 1
 		}
 	}
@@ -105,7 +107,9 @@ func (r Report) Print(w io.Writer) {
 type Options struct {
 	Branches, Extended bool
 	Baseline, Remote   string
-	RemoteAuth         io.Reader // Explicit HTTPS Basic credentials, read once. Never inferred from the environment.
+	// AcceptUnread names files that may stay unread, by the path in the report.
+	AcceptUnread []string
+	RemoteAuth   io.Reader // Explicit HTTPS Basic credentials, read once. Never inferred from the environment.
 }
 
 // Inspect reads project files as data. Only explicit revision or remote checks use Git.
@@ -127,6 +131,7 @@ func InspectContext(parent context.Context, dir string, opt Options) Report {
 		return s.Report
 	}
 	s.Extended = opt.Extended
+	s.accepted = opt.AcceptUnread
 	s.Remote = opt.Remote != ""
 	if opt.RemoteAuth != nil && !s.Remote {
 		s.unread(".", "Remote authentication requires a remote URL.")
@@ -146,6 +151,7 @@ func InspectContext(parent context.Context, dir string, opt Options) Report {
 		return s.Report
 	}
 	defer root.Close()
+	s.parents(dir)
 	s.walk(root, "", 0)
 	s.correlate()
 	if (opt.Branches || opt.Baseline != "") && !s.done() {
@@ -186,6 +192,7 @@ type scanner struct {
 	ref, commit                             string
 	left, entries, start, gitBytes          int
 	initFiles                               map[string]bool
+	accepted                                []string
 	ignores, previous                       map[string]envRules
 	stopped, treeIncomplete, baseIncomplete bool
 }
@@ -239,7 +246,16 @@ func (s *scanner) add(severity, rule, name string, line int, detail string) {
 	})
 }
 
-func (s *scanner) unread(name, detail string) { s.add(Incomplete, "unread", name, 0, detail) }
+// unread makes the check incomplete, unless the caller accepted this file. Its
+// other findings stay, and so does a line in the report.
+func (s *scanner) unread(name, detail string) {
+	severity := Incomplete
+	if name != "." && slices.Contains(s.accepted, name) {
+		severity = Accepted
+	}
+	s.add(severity, "unread", name, 0, detail)
+}
+
 func (s *scanner) done() bool {
 	if !s.stopped && (s.ctx.Err() != nil || s.entries > maxEntries || s.left < 0) {
 		s.add(Incomplete, "limit", ".", 0, "Time, entry or byte budget reached.")

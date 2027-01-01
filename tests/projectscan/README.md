@@ -11,6 +11,7 @@ local TLS, verifies access control and checks the selected tips.
 make build
 go test -count=1 ./internal/projectscan
 go test -run '^$' -fuzz '^FuzzProjectFiles$' -fuzztime=100000x ./internal/projectscan
+go test -run '^$' -fuzz '^FuzzStartsHidden$' -fuzztime=100000x ./internal/projectscan
 go test -run '^$' -fuzz '^FuzzReviewChanges$' -fuzztime=100000x ./internal/projectscan
 go test -run '^$' -fuzz '^FuzzRemoteInputs$' -fuzztime=100000x ./internal/projectscan
 go test -run '^$' -fuzz '^FuzzGitRelay$' -fuzztime=100000x ./internal/projectscan
@@ -20,7 +21,7 @@ python3 -I -B tests/projectscan/extended.py ./sch
 python3 -I -B tests/projectscan/npm.py ./sch /path/to/installed/node-and-npm/bin
 ```
 
-The extended fixture compares 38 inert patterns with paired controls in four
+The extended fixture compares 56 inert patterns with paired controls in four
 directory layouts. It also checks two baseline views and six invalid inputs.
 The npm fixture runs a harmless generated script with an empty local entry
 point. It confirms that the real npm starts what the scan reports, and that
