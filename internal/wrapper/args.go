@@ -53,6 +53,7 @@ func (p Policy) arguments(name string, args []string, at place) ([]string, bool,
 		case "install", "i", "add", "a", "remove", "rm", "uninstall", "un", "update", "up", "upgrade", "link", "unlink", "pm", "outdated", "why", "audit", "publish", "patch", "patch-commit", "init", "create":
 			return args, false, nil
 		case "x":
+			at.bunTool(args[i+1:])
 			return insert(args, i+1, "--no-install"), false, nil
 		}
 		// Bun reads the bunfig.toml of the folder after the flags, and auto under
@@ -65,6 +66,7 @@ func (p Policy) arguments(name string, args []string, at place) ([]string, bool,
 		if len(args) == 1 && (args[0] == "--version" || args[0] == "-v") {
 			return args, false, nil
 		}
+		at.bunTool(args)
 		return insert(args, 0, "--no-install"), false, nil
 	case "composer":
 		return p.composerArgs(args, i, cmd, at)

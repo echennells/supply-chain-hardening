@@ -42,7 +42,7 @@ import (
 // a project or a CI job that turns one on keeps it.
 type Settings struct {
 	ReleaseAgeHours int  // release_age_hours (defaults/main.yml:4)
-	AgentHost       bool // agent_host (:34): the default of PythonSafePath and UVExcludeNewerEnv
+	AgentHost       bool // agent_host (:34): the default of UVExcludeNewerEnv
 
 	NpmIgnoreScripts  bool // npm_ignore_scripts (:177)
 	NpmAudit          bool // npm_audit (:186)
@@ -80,7 +80,7 @@ type Settings struct {
 	PipAgeGate              bool     // pip_age_gate (:256)
 	PipUploadedPriorTo      string   // pip_uploaded_prior_to (:257); "" is its default, uv_exclude_newer
 	PythonDontWriteBytecode bool     // python_dont_write_bytecode (:258)
-	PythonSafePath          *bool    // python_safe_path (:295); nil is its default, agent_host
+	PythonSafePath          *bool    // python_safe_path (:295); nil is off, also with agent_host
 	UVNoBuild               bool     // uv_no_build (:298)
 	UVExcludeNewer          string   // uv_exclude_newer (:121): policy.Rolling or a pin
 	UVExcludeNewerEnv       *bool    // uv_exclude_newer_env (:339); nil is its default, agent_host
@@ -201,12 +201,11 @@ func Defaults() Settings {
 	}
 }
 
-func (s Settings) pythonSafePath() bool {
-	if s.PythonSafePath != nil {
-		return *s.PythonSafePath
-	}
-	return s.AgentHost
-}
+// pythonSafePath: only where it is asked for. v2 turned it on with agent_host
+// too, but it stops a script from importing the file next to it, `python -m`
+// on a project's own package and Django's manage.py, with an error that names
+// neither sch nor the variable (decided 31 December 2026).
+func (s Settings) pythonSafePath() bool { return s.PythonSafePath != nil && *s.PythonSafePath }
 
 // UVCutoffInEnv reports whether the env layer exports UV_EXCLUDE_NEWER.
 func (s Settings) UVCutoffInEnv() bool {

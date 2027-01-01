@@ -25,7 +25,8 @@ scope and show the user the proposed changes. Wait for authorization before
 applying changes unless they have already authorized that scope. Do not
 upgrade package managers or change projects to silence verification results.
 A full application can affect every account. The optional agent profile
-changes Python and uv behavior across sessions that load the system profile.
+changes uv behavior across sessions that load the system profile, and gives
+the account that runs it wrappers for some tools.
 
 ## Verify in the target session
 

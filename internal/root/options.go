@@ -211,12 +211,12 @@ func (o Options) Validate() error {
 }
 
 // EnvOnlyVars names the variables that agent_host, python_safe_path and
-// uv_exclude_newer_env turn on (python_safe_path and uv_exclude_newer_env
-// default to agent_host; false turns either off). Only the env layer exports
-// them: no file sch writes holds them.
+// uv_exclude_newer_env turn on (uv_exclude_newer_env defaults to agent_host,
+// and false turns it off; python_safe_path is off unless it is asked for).
+// Only the env layer exports them: no file sch writes holds them.
 func (o Options) EnvOnlyVars() []string {
 	var v []string
-	if on(o.PythonSafePath, o.AgentHost) {
+	if on(o.PythonSafePath, false) {
 		v = append(v, "PYTHONSAFEPATH")
 	}
 	if on(o.UVExcludeNewerEnv, o.AgentHost) {

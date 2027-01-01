@@ -40,7 +40,8 @@ func TestDiscoveryDoesNotQueryPythonTools(t *testing.T) {
 		t.Errorf("unexpected launch during discovery %q (read error %v)", data, err)
 	}
 	s := render.Defaults()
-	s.AgentHost = true
+	on := true
+	s.AgentHost, s.PythonSafePath = true, &on
 	notes := strings.Join(SkippedProtections(s, res), "\n")
 	for _, want := range []string{"pip 26.0+", "Poetry 2.4.0+", "Python 3.11+"} {
 		if !strings.Contains(notes, want) {
@@ -72,6 +73,16 @@ func TestPythonRequirementNotes(t *testing.T) {
 	s.PythonSafePath = nil
 	if got := notes(Result{}); got != "" {
 		t.Errorf("discovery skipped, got %q", got)
+	}
+	s.AgentHost = true
+	if got := notes(Result{Probed: true}); strings.Contains(got, "PYTHONSAFEPATH") {
+		t.Errorf("an agent host does not set it, got %q", got)
+	}
+	s.AgentHost = false
+	enabled := true
+	s.PythonSafePath = &enabled
+	if got := notes(Result{Probed: true}); !strings.Contains(got, "PYTHONSAFEPATH requires Python 3.11+") {
+		t.Errorf("the setting is on, got %q", got)
 	}
 }
 

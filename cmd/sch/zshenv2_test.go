@@ -34,7 +34,8 @@ func TestZSH1_2EnvLayerDefaultFlags(t *testing.T) {
 		{[]string{"--agent-host"}, false},
 		{[]string{"--python-safe-path"}, false},
 		{[]string{"--uv-exclude-newer-env"}, false},
-		{[]string{"--agent-host", "--python-safe-path=false", "--uv-exclude-newer-env=false"}, true},
+		{[]string{"--agent-host", "--uv-exclude-newer-env=false"}, true},
+		{[]string{"--agent-host", "--python-safe-path", "--uv-exclude-newer-env=false"}, false},
 		{[]string{"--release-age-hours", "72", "--podman"}, true},
 	} {
 		for _, name := range []string{"apply", "preflight"} {

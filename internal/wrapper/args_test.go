@@ -297,3 +297,53 @@ func TestPolicy(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// Bun's own message, "Stopping because --no-install was passed", does not say
+// who passed it. The line comes only where the tool is not there.
+func TestBunSaysWhyAToolIsMissing(t *testing.T) {
+	files := map[string]string{
+		"/home/u/app/package.json":                         "{}",
+		"/home/u/app/node_modules/.bin/vite":               "x",
+		"/home/u/app/node_modules/typescript/package.json": "{}",
+		"/home/u/app/node_modules/@s/own/package.json":     "{}",
+		"/home/u/tools/cowsay":                             "x",
+	}
+	for _, tt := range []struct {
+		name, in string
+		want     bool
+	}{
+		{"bunx", "prettier .", true},
+		{"bunx", "prettier@3 .", true},
+		{"bunx", "@s/other@1.0.0", true},
+		{"bunx", "--bun prettier", true},
+		{"bunx", "-p prettier fmt", true},
+		{"bunx", "-p vite prettier", true},
+		{"bunx", "-p prettier vite", false},
+		{"bunx", "-p vite@6 vite", false},
+		{"bunx", "vite@6 build", true}, // Bun does not look in the project then
+		{"bunx", "cowsay@latest", true},
+		{"bun", "x @s/own@1.0.0", true},
+		{"bun", "x prettier", true},
+		{"bun", "--silent x prettier", true},
+		{"bunx", "vite build", false},
+		{"bunx", "typescript", false},
+		{"bunx", "@s/own", false},
+		{"bun", "x vite", false},
+		{"bunx", "cowsay hi", false}, // on PATH
+		{"bunx", "--version", false},
+		{"bunx", "--help prettier", false},
+		{"bunx", "", false},
+		{"bunx", "--no-install prettier", false}, // their own flag
+		{"bun", "run dev", false},
+		{"bun", "add prettier", false},
+		{"bun", "prettier.ts", false},
+	} {
+		at, said := around(t, "/home/u/app/src", files), ""
+		at.env["PATH"] = "bin:/home/u/tools:/usr/bin"
+		at.say = func(s string) { said += s }
+		got, _, err := (Policy{Hours: 48}).arguments(tt.name, strings.Fields(tt.in), at)
+		if err != nil || (said != "") != tt.want || tt.want && (!strings.Contains(said, "bun add --dev") || !slices.Contains(got, "--no-install")) {
+			t.Errorf("%s %s: %q %v, said %q, want a line: %t", tt.name, tt.in, got, err, said, tt.want)
+		}
+	}
+}

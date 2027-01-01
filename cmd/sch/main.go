@@ -245,9 +245,10 @@ apply and preflight take:
   --wrappers                    install personal PATH wrappers in ~/.sch/bin (Linux and macOS, non-root)
   --intel=sfw                   enable wrappers and route npm and Cargo fetches through an installed sfw
   --wrappers --intel=none       turn off Socket filtering while keeping personal wrappers
-  --agent-host                  system PYTHONSAFEPATH and UV_EXCLUDE_NEWER, plus personal wrappers for the caller
+  --agent-host                  system UV_EXCLUDE_NEWER, plus personal wrappers for the caller
   --wrappers=false              skip wrapper installation or refresh, including on an agent host
-  --python-safe-path            override PYTHONSAFEPATH=1 in the env layer (bool)
+  --python-safe-path            system PYTHONSAFEPATH=1: Python does not load modules from the current folder
+                                or from beside a script, so python -m APP and sibling imports fail (default: off)
   --uv-exclude-newer-env        override UV_EXCLUDE_NEWER in the env layer (bool)
   --fixed-cutoff                your uv.toml and pip.conf get the wait as a date, which only the next apply
                                 with this option moves (default: only where a uv or pip that sch finds needs one)
