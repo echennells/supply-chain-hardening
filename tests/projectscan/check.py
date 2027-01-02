@@ -311,6 +311,23 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
     cfg.symlink_to(target)
     check('linked agent settings',not scan(2,'--extended')['complete'])
     cfg.unlink()
+    (project/'broken').mkdir()
+    (project/'broken/package.json').write_text('{"scripts"')
+    check('a broken test file',not scan(2)['complete'])
+    left = scan(0,'--exclude','broken/')
+    check('left out on request',left['complete'] and left['excluded']==['broken'])
+    call(sch,'scan','--exclude','../other',expected=(2,))
+    (project/'broken/package.json').unlink()
+    (project/'broken').rmdir()
+    planted = project/'pip.py'
+    planted.write_text('raise SystemExit("planted")\n')
+    check('a pip that comes with the project',[(f['rule'],f['severity'],f['path']) for f in scan(1)['findings']]==[('python-shadow','high','pip.py')])
+    planted.unlink()
+    (project/'package-lock.json').write_text('{"packages":{"node_modules/bcrypt":{"hasInstallScript":true}}}')
+    told = scan(0,'--strict')
+    check('a note changes nothing',told['complete'] and not told['findings'] and told['notes'][0]['packages']==['bcrypt'])
+    check('a note is shown','bcrypt' in call(sch,'scan').stdout)
+    (project/'package-lock.json').unlink()
     link = project/'ordinary-link'
     link.symlink_to(target)
     linked = scan()
@@ -338,6 +355,14 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
     check('one physical scan per distinct commit',aliases['branch_tips_examined']==49 and
           aliases['files_examined']==tracked['files_examined'] and
           sum(f['ref'].startswith('refs/heads/same-') for f in aliases['findings'])==46)
+    for i in range(90):
+        git('update-ref','refs/heads/more-'+str(i),'HEAD')
+    many = scan(2,'--all-branches')
+    check('branches beyond the limit are counted',not many['complete'] and many['branch_tips_left_out']==139-many['branch_tips_examined']==11)
+    for i in range(90):
+        git('update-ref','-d','refs/heads/more-'+str(i))
+    for name in ('../x','.','..','/x',''):
+        check('no exclusion of '+repr(name),call(sch,'scan','--exclude',name,expected=(2,)).returncode==2)
     git('update-index','--add','--cacheinfo','160000,'+baseline+',.cursor')
     git('commit','-qm','unavailable settings')
     check('workspace submodule incomplete', any(f['rule']=='unread' and f['path']=='.cursor'

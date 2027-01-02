@@ -30,7 +30,8 @@ calls = 'requests.get(\nsubprocess.'
 meta = 'url = "https://example.invalid"\nsubprocess.'
 add('package.json', 'npm-init', script('node init'), script('echo node init'))
 add('init', 'padded-helper', 'x' + ' ' * 774 + 'x', 'x' + ' ' * 774)
-add('postcss.config.mjs', 'padded-config', 'x'+' '*7000+'x', 'x'*7050)
+add('postcss.config.mjs', 'padded-config', 'x'+' '*7000+'x', 'x'*2900)
+add('postcss.config.mjs', 'long-line', 'x'*7050, 'x'*2900)
 add('tailwind.config.ts', 'padded-config', 'x'+'\t'*266+'x', 'x'+'\t'*266)
 add('.vscode/tasks.json', 'folder-open',
     '{"tasks":[{"runOptions":{"runOn":"folderOpen"}}]}', '{"tasks":[]}')

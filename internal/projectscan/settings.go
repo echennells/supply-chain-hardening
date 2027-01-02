@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/sources"
 )
@@ -66,6 +67,12 @@ func (s *scanner) settings(name, kind string, data []byte) {
 	if err != nil && (kind != "rust-toolchain" || sources.MayHide(data, "path")) {
 		s.unread(name, "Cannot read all project settings exactly.")
 	}
+	if err == nil {
+		return
+	}
+	if kind == "rust-toolchain" && toolchainPath.Match(data) { // an older form, with nothing but the name
+		s.add(Review, "tool-override", name, 0, settingDetails["tool-override"])
+	}
 	// The line patterns also read a damaged file.
 	s.configLines(name, data, func(rule string, line int) {
 		if !found[rule] {
@@ -73,6 +80,8 @@ func (s *scanner) settings(name, kind string, data []byte) {
 		}
 	})
 }
+
+var toolchainPath = regexp.MustCompile(`^\s*(?:/|[A-Za-z]:\\)\S*\s*$`)
 
 // plainKey is a setting without the dashes and capitals in which npm, pnpm and
 // Yarn spell the same name differently.
@@ -83,7 +92,8 @@ func plainKey(key string) string {
 var (
 	programSettings = map[string][]string{
 		".npmrc": {"scriptshell", "shell", "nodeoptions", "git", "editor", "viewer", "browser", "init.module", "initmodule",
-			"pnpmfile", "globalpnpmfile", "userconfig", "globalconfig", "npmrcauthfile"},
+			"pnpmfile", "globalpnpmfile", "userconfig", "globalconfig", "npmrcauthfile",
+			"nodegyp", "python", "extensionfile", "prefix", "npmpath", "nodepath", "hooksdir", "usenodeversion", "nodemirror"},
 		".yarnrc":             {"yarnpath", "scriptshell"},
 		".yarnrc.yml":         {"yarnpath", "injectenvironmentfiles"},
 		"pnpm-workspace.yaml": {"scriptshell", "nodeoptions", "pnpmfile", "globalpnpmfile", "userconfig", "globalconfig", "npmrcauthfile"},
@@ -100,8 +110,8 @@ var (
 	// Settings that lead downloads through another host.
 	detours       = []string{"proxy", "httpproxy", "httpsproxy", "ca", "cafile", "cainfo", "httpscafilepath", "unsafehttpwhitelist"}
 	cargoPrograms = []string{"rustc", "rustdoc", "rustc-wrapper", "rustc-workspace-wrapper", "runner", "linker", "credential-provider",
-		"global-credential-providers", "credential-alias", "browser", "include"}
-	loadingEnv = []string{"PATH", "NODE_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "RUSTC", "RUSTC_WRAPPER", "BASH_ENV", "PYTHONSTARTUP", "BUN_OPTIONS"}
+		"global-credential-providers", "credential-alias", "credential-process", "browser", "include"}
+	loadingEnv = []string{"PATH", "NODE_OPTIONS", "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "RUSTC", "RUSTC_WRAPPER", "BASH_ENV", "PYTHONSTARTUP", "BUN_OPTIONS"}
 )
 
 func settingRules(kind string, v sources.Setting) (rules []string) {
@@ -120,14 +130,17 @@ func settingRules(kind string, v sources.Setting) (rules []string) {
 	}
 	if !unset && slices.Contains(detours, plainKey(last)) && !ownValue.MatchString(value) {
 		rules = append(rules, "source-transport")
-	} else if open := strings.TrimPrefix(low, "sparse+"); strings.HasPrefix(open, "http://") || strings.HasPrefix(open, "file:") || strings.HasPrefix(open, "ext::") {
+	} else if open := strings.TrimPrefix(low, "sparse+"); strings.HasPrefix(open, "http://") || strings.HasPrefix(open, "git://") || strings.HasPrefix(open, "file:") || strings.HasPrefix(open, "ext::") {
 		if k := plainKey(last); k == "registry" || strings.HasSuffix(k, ":registry") || k == "npmregistryserver" || k == "url" || k == "index" ||
 			kind == "bunfig.toml" && len(v.Keys) > 1 && v.Keys[1] == "scopes" || kind == "pnpm-workspace.yaml" && plainKey(first) == "registries" {
 			rules = append(rules, "source-transport")
 		}
 	}
 	if kind == ".cargo" {
-		flags := (last == "rustflags" || last == "rustdocflags") && cargoFlag.MatchString(value)
+		flags := (last == "rustflags" || last == "rustdocflags") && cargoFlag.MatchString(linkerMode.ReplaceAllString(value, ""))
+		if strings.Contains(last, "credential-provider") && cargoKeeper.MatchString(value) {
+			return rules
+		}
 		env := first == "env" && len(v.Keys) > 1 && slices.Contains(loadingEnv, strings.ToUpper(v.Keys[1]))
 		if !unset && (flags || env || slices.ContainsFunc(v.Keys, func(k string) bool { return slices.Contains(cargoPrograms, k) })) {
 			rules = append(rules, "tool-override")
@@ -139,7 +152,7 @@ func settingRules(kind string, v sources.Setting) (rules []string) {
 		key = plainKey(strings.Join(v.Keys, "."))
 	}
 	has := func(list []string) bool {
-		return slices.ContainsFunc(list, func(k string) bool { return key == k || strings.HasPrefix(key, k+".") })
+		return slices.ContainsFunc(list, func(k string) bool { return key == k || strings.HasPrefix(key, k+".") || strings.HasPrefix(key, k+":") })
 	}
 	if has(programSettings[kind]) && !unset {
 		rules = append(rules, "tool-override")
@@ -159,20 +172,62 @@ func settingRules(kind string, v sources.Setting) (rules []string) {
 // ownValue is a proxy from the environment of the user, or this computer.
 var ownValue = regexp.MustCompile(`^(?:\$\{[A-Za-z_]+(?::?-)?\}|localhost|127\.0\.0\.1)$`)
 
-// cargoFlag finds compiler flags that select a linker, a compiler back end or a plugin.
-var cargoFlag = regexp.MustCompile(`linker=|codegen-backend=|--ld-path|-fuse-ld=\S*/|(?:^|[ =,])-B|-specs|plugin`)
+var (
+	// cargoFlag finds compiler flags that select a linker, a compiler back end, a
+	// plugin or a file with more flags.
+	cargoFlag = regexp.MustCompile(`linker=|codegen-backend=|--ld-path|-fuse-ld=\S*[/\\]|(?:^|[ =,])-B|-specs|-wrapper|plugin|(?:^|[ =])@[\w./\\~-]`)
+	// What the linker knows by these names is no folder of programs.
+	linkerMode = regexp.MustCompile(`-B(?:static|dynamic|group|shareable|symbolic(?:-functions|-non-weak(?:-functions)?)?)\b`)
+	// The places for a password that are part of Cargo.
+	cargoKeeper = regexp.MustCompile(`^cargo:(?:token|libsecret|wincred|macos-keychain)$`)
+	waiting     = regexp.MustCompile(`^([0-9][0-9_]*(?:\.[0-9]+)?)\s*(ms|s|m|h|d|w)?$`)
+)
+
+// waits tells whether a waiting time is one day or longer. Hardly any bad
+// release is found within minutes.
+func waits(value string, unit time.Duration) bool {
+	part := waiting.FindStringSubmatch(value)
+	if part == nil {
+		return false
+	}
+	n, err := strconv.ParseFloat(strings.ReplaceAll(part[1], "_", ""), 64)
+	switch part[2] {
+	case "ms":
+		unit = time.Millisecond
+	case "s":
+		unit = time.Second
+	case "m":
+		unit = time.Minute
+	case "h":
+		unit = time.Hour
+	case "d":
+		unit = 24 * time.Hour
+	case "w":
+		unit = 7 * 24 * time.Hour
+	}
+	return err == nil && n*float64(unit) >= float64(24*time.Hour)
+}
 
 // loosens judges the settings for install scripts and the release age. A tool can
 // take a value that is neither true nor false for either of them.
 func loosens(key, last, value string, empty bool) bool {
 	on, off := value == "true" || value == "1", value == "false" || value == "0"
 	switch key {
-	case "ignorescripts", "strictdepbuilds", "minimumreleaseagestrict":
+	case "ignorescripts", "install.ignorescripts", "strictdepbuilds", "minimumreleaseagestrict", "strictallowscripts", "ignoreextension",
+		"enablehardenedmode", "blockexoticsubdeps":
 		return !on
 	case "noignorescripts", "enablescripts", "dangerouslyallowallscripts", "dangerouslyallowallbuilds":
 		return !off
-	case "minreleaseage", "minimumreleaseage", "install.minimumreleaseage", "npmminimalagegate":
-		return !positive(value)
+	case "minreleaseage": // npm counts days
+		return !waits(value, 24*time.Hour)
+	case "minimumreleaseage", "npmminimalagegate":
+		return !waits(value, time.Minute)
+	case "install.minimumreleaseage":
+		return !waits(value, time.Second)
+	case "allowgit", "allowremote", "allowfile":
+		return value != "none" && value != "root"
+	case "checksumbehavior":
+		return value != "throw"
 	case "before":
 		return true
 	case "neverbuiltdependencies":
@@ -184,13 +239,11 @@ func loosens(key, last, value string, empty bool) bool {
 	return false
 }
 
+// everyPackage finds a pattern for all packages or nearly all, such as "*",
+// "*e*" or "!x".
 func everyPackage(pattern string) bool {
-	return strings.Contains(pattern, "*") && strings.Trim(pattern, "*@/ ,") == ""
-}
-
-func positive(value string) bool {
-	n, err := strconv.ParseFloat(strings.TrimRight(value, "abcdefghijklmnopqrstuvwxyz "), 64)
-	return err == nil && n > 0
+	wild := strings.IndexAny(pattern, "*?{[!")
+	return wild >= 0 && wild < 3 && !(strings.HasPrefix(pattern, "@") && strings.Trim(pattern[:wild], "@/ ,") != "")
 }
 
 // miseProgram covers rustup and mise. Both can start a tool from the checkout.

@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"slices"
+	"strings"
 )
 
 // Security-relevant keys must use the consumer's exact spelling. Decoding
@@ -14,11 +16,11 @@ import (
 // after comment removal. Unknown values remain opaque.
 type fields map[string]json.RawMessage
 
-func object(data []byte) (fields, bool) { return objectFields(data, "") }
+func object(data []byte) (fields, bool) { return objectFields(data) }
 
-// objectFields keeps one field when only is set. The others then need valid
-// syntax but no unique names.
-func objectFields(data []byte, only string) (fields, bool) {
+// objectFields keeps these fields only, if any are given. The others then need
+// valid syntax but no unique names, and take no memory.
+func objectFields(data []byte, only ...string) (fields, bool) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if first, err := dec.Token(); err != nil || first != json.Delim('{') {
 		return nil, false
@@ -34,11 +36,12 @@ func objectFields(data []byte, only string) (fields, bool) {
 		if dec.Decode(&raw) != nil {
 			return nil, false
 		}
-		if only != "" && key != only {
+		if len(only) > 0 && !slices.Contains(only, key) {
 			continue
 		}
 		// JavaScript readers can take __proto__ for inherited properties.
-		if out[key] != nil || key == "__proto__" {
+		// Nothing reads the "//" keys that people write as comments.
+		if out[key] != nil && !strings.HasPrefix(key, "//") || key == "__proto__" {
 			return nil, false
 		}
 		out[key] = raw
@@ -77,4 +80,42 @@ func commandPart(raw json.RawMessage) (string, bool) {
 	}
 	err := json.Unmarshal(raw, &value)
 	return value, err == nil
+}
+
+// jsonValues hands over every text, number and truth value with the names that
+// lead to it. Unlike object it goes on at a repeated name, where tools differ
+// about the value that counts. It returns false if the text is no JSON.
+func jsonValues(data []byte, visit func(keys []string, value json.Token)) bool {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var keys []string // one for each open object or list
+	var named []bool  // the same: this is an object, and its next word is a name
+	var list []bool
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			return err == io.EOF && len(keys) == 0
+		}
+		top := len(keys) - 1
+		switch token {
+		case json.Delim('{'), json.Delim('['):
+			keys, named, list = append(keys, ""), append(named, token == json.Delim('{')), append(list, token == json.Delim('['))
+			continue
+		case json.Delim('}'), json.Delim(']'):
+			keys, named, list = keys[:top], named[:top], list[:top]
+			top--
+		default:
+			if top < 0 {
+				continue
+			}
+			if named[top] {
+				keys[top], named[top] = token.(string), false
+				continue
+			}
+			visit(keys, token)
+		}
+		if top >= 0 {
+			named[top] = !list[top]
+		}
+	}
 }

@@ -1,19 +1,24 @@
-name: Project scan on macOS
+name: Project scan
 
-# The qa/ ref allows isolated runs of the development commit without
-# invoking every v3 host and release test. No credentials go to the tests.
+# No credentials go to the tests.
 on:
   push:
-    branches: ['qa/project-scan-*', 'v3/**']
+    branches: ['v3/**']
     paths:
       - 'cmd/sch/scan.go'
+      - 'cmd/sch/verify.go'
+      - 'internal/verify/**'
       - 'internal/projectscan/**'
+      - 'internal/sources/**'
       - 'tests/projectscan/**'
       - '.github/workflows/project-scan.yml'
   pull_request:
     paths:
       - 'cmd/sch/scan.go'
+      - 'cmd/sch/verify.go'
+      - 'internal/verify/**'
       - 'internal/projectscan/**'
+      - 'internal/sources/**'
       - 'tests/projectscan/**'
       - '.github/workflows/project-scan.yml'
   workflow_dispatch:
@@ -27,6 +32,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {os: ubuntu-24.04, arch: x86_64}
           - {os: macos-15, arch: arm64}
           - {os: macos-15-intel, arch: x86_64}
     runs-on: ${{ matrix.os }}
@@ -46,7 +52,7 @@ jobs:
       - name: Confirm native platform and build
         run: |
           set -euo pipefail
-          sw_vers
+          command -v sw_vers >/dev/null && sw_vers
           uname -m
           test "$(uname -m)" = "${{ matrix.arch }}"
           test "$(id -u)" != 0
@@ -65,7 +71,7 @@ jobs:
         with:
           node-version: '24'
       - name: Case-insensitive files and live npm
-        if: success() || failure()
+        if: runner.os == 'macOS' && (success() || failure())
         run: python3 -I -B tests/projectscan/macos.py "$RUNNER_TEMP/sch"
       - name: CLI
         if: success() || failure()
@@ -73,3 +79,29 @@ jobs:
       - name: Extended patterns and controls
         if: success() || failure()
         run: python3 -I -B tests/projectscan/extended.py "$RUNNER_TEMP/sch"
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.25.14'
+          cache: false
+      - name: Scanner, CLI, junctions and names
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $d = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'scan')
+          go build -trimpath -o (Join-Path $d 'sch.exe') ./cmd/sch
+          go test -c -o (Join-Path $d 'projectscan.test.exe') ./internal/projectscan
+          Copy-Item tests/projectscan/windows.ps1 $d
+          powershell.exe -NoProfile -File (Join-Path $d 'windows.ps1')
+          Get-Content (Join-Path $d 'results.txt')

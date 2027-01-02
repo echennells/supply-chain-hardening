@@ -19,6 +19,12 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/projectscan"
 )
 
+// repeated is an option that can be given more than once.
+type repeated []string
+
+func (r *repeated) String() string     { return "" }
+func (r *repeated) Set(v string) error { *r = append(*r, v); return nil }
+
 // unreadFiles collects paths as the report writes them. The project as a whole
 // cannot be accepted.
 type unreadFiles []string
@@ -43,10 +49,12 @@ func cmdScan(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.StringVar(&opt.Baseline, "baseline", "", "compare with a reviewed, full local commit ID")
 	fs.BoolVar(&opt.Branches, "all-branches", false, "include all locally known tips, or all advertised branches with --remote")
 	fs.Var((*unreadFiles)(&opt.AcceptUnread), "accept-unread", "accept that this `file` of the report stays unread (repeatable)")
+	var exclude repeated
+	fs.Var(&exclude, "exclude", "leave out this file or folder of the project, for example broken test data (repeatable)")
 	auth := fs.Bool("auth-stdin", false, "read username:token from standard input for this HTTPS remote only")
 	strict := fs.Bool("strict", false, "fail on review items as well as high findings")
 	asJSON := fs.Bool("json", false, "emit a machine-readable report")
-	const usage = "usage: sch scan [--extended] [--all-branches] [--strict] [--json] [--accept-unread FILE]... [--remote URL [--auth-stdin] | [--baseline COMMIT] [DIR]]"
+	const usage = "usage: sch scan [--extended] [--all-branches] [--strict] [--json] [--exclude PATH]... [--accept-unread FILE]... [--remote URL [--auth-stdin] | [--baseline COMMIT] [DIR]]"
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintln(stdout, usage)
@@ -59,6 +67,11 @@ func cmdScan(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	invalid := false
+	for _, v := range exclude {
+		name := path.Clean(filepath.ToSlash(v))
+		invalid = invalid || v == "" || name == "." || path.IsAbs(name) || name == ".." || strings.HasPrefix(name, "../")
+		opt.Exclude = append(opt.Exclude, name)
+	}
 	fs.Visit(func(f *flag.Flag) {
 		if (f.Name == "baseline" && opt.Baseline == "") || (f.Name == "remote" && opt.Remote == "") {
 			invalid = true
@@ -81,6 +94,7 @@ func cmdScan(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	context.AfterFunc(ctx, stop) // a second Ctrl-C ends the program at once
 	rep := projectscan.InspectContext(ctx, dir, opt)
 	if *asJSON {
 		if err := json.NewEncoder(stdout).Encode(rep); err != nil {

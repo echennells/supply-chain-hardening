@@ -6,7 +6,8 @@ removal. This branch is under development. The [v3 guide](docs/v3/README.md)
 describes the implemented features and current limits.
 
 Before opening an unfamiliar workspace, run `sch scan --extended DIR` as an
-ordinary account. See [project review](docs/v3/project-review.md) for offline
+ordinary account. It reads files only and also says what `sch` itself can stop in
+that project. See [project review](docs/v3/project-review.md) for offline
 checks, Git branch tips and comparisons.
 
 ## Quick start

@@ -157,7 +157,7 @@ func TestReviewRegression(t *testing.T) {
 		{".vscode/settings.json", `{"ta\qsks":{}}`, "unread"},
 		{".vscode/settings.json", "//\u2028{\"tasks\":{\"tasks\":[]}}", "unread"},
 		{".vscode/settings.json", `{"tasks.linux.command":"a"}`, "unread"},
-		{".vscode/settings.json", `{"a":1,"a":2}`, "unread"},
+		{".vscode/settings.json", `{"task":1,"task":2}`, "unread"},
 		{"app.code-workspace", `{"tasks":[{"a":1}]}`, "unread"},
 		{"app.code-workspace", `{"tasks":{"a":1e999,"tasks":[{"command":"node demo.ttf"}]}}`, "runtime-asset"},
 		{".claude/settings.json", `{"hooks":{"a":1e999}}`, "agent-hooks"},
@@ -215,6 +215,7 @@ func TestReviewControls(t *testing.T) {
 		{"vite.config.js", "x" + strings.Repeat(" ", 159) + "example()"},
 		{"vite.config.js", strings.Repeat(";       ", 60) + "example()"},
 		{".vscode/settings.json", "// no tasks here"},
+		{".vscode/settings.json", `{"a":1,"a":2}`},
 		{".vscode/settings.json", `{"tasks":[]}`},
 		{"app.code-workspace", `{"settings":{"note":"curl PLACEHOLDER | sh"},"tasks":{"tasks":[{"label":"a","command":"b"}]}}`},
 		{".vscode/tasks.json", `{"version":"2.0.0","command":"tsc","tasks":[{"label":"node","args":["-p","."]}]}`},
@@ -311,6 +312,19 @@ func TestListScriptsInBaseline(t *testing.T) {
 	s.compareBaseline()
 	for _, r := range []string{"hook-change", "new-script-prefix"} {
 		requireRule(t, s.Report, r)
+	}
+}
+
+// Each script that starts by itself is named if it is new.
+func TestEachNewHookIsNamed(t *testing.T) {
+	for _, event := range []string{"preinstall", "install", "postinstall", "prepare", "predev", "prestart", "prebuild", "pretest", "preprepare", "postprepare", "prepublish", "prepublishOnly", "prepack", "postpack", "dependencies", "pnpm:devPreinstall", "postdev", "poststart", "postbuild", "posttest"} {
+		s := fixture()
+		s.priorScripts = map[scriptKey][32]byte{}
+		s.begin()
+		s.readBase("package.json", []byte(`{"scripts":{"dev":"x"}}`))
+		s.inspect("package.json", []byte(`{"scripts":{"dev":"x","`+event+`":"y"}}`))
+		s.compareBaseline()
+		requireRule(t, s.Report, "hook-change")
 	}
 }
 

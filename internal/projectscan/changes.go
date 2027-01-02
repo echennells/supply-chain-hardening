@@ -71,7 +71,7 @@ func (s *scanner) hooks(name string, pkg manifest, base bool) {
 	if !s.Extended || s.priorScripts == nil {
 		return
 	}
-	for _, event := range []string{"preinstall", "install", "postinstall", "prepare", "predev", "prestart", "prebuild", "pretest", "preprepare", "postprepare", "prepublishOnly", "prepack", "postpack", "dependencies", "postdev", "poststart", "postbuild", "posttest"} {
+	for _, event := range []string{"preinstall", "install", "postinstall", "prepare", "predev", "prestart", "prebuild", "pretest", "preprepare", "postprepare", "prepublish", "prepublishOnly", "prepack", "postpack", "dependencies", "pnpm:devPreinstall", "postdev", "poststart", "postbuild", "posttest"} {
 		if command := strings.TrimSpace(scriptCommand(pkg.Scripts[event])); command != "" {
 			s.change(name, event, sha256.Sum256([]byte(command)), base)
 		}

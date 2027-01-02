@@ -21,7 +21,7 @@ python3 -I -B tests/projectscan/extended.py ./sch
 python3 -I -B tests/projectscan/npm.py ./sch /path/to/installed/node-and-npm/bin
 ```
 
-The extended fixture compares 56 inert patterns with paired controls in four
+The extended fixture compares 57 inert patterns with paired controls in four
 directory layouts. It also checks two baseline views and six invalid inputs.
 The npm fixture runs a harmless generated script with an empty local entry
 point. It confirms that the real npm starts what the scan reports, and that
@@ -32,12 +32,14 @@ The CLI fixture includes 46 aliases of a commit with 5,000 extra entries,
 a tracked dependency, an oversized font and a workspace settings submodule.
 All these checks use disposable data.
 
-## Native macOS
+`repairs_test.go` lists forms that a real tool accepted while the scan reported
+nothing, each beside an ordinary file that must stay without a finding.
 
-`.github/workflows/project-scan.yml` runs the Go and CLI tests on native
-Apple Silicon and Intel runners. It checks a case-insensitive volume and
-uses real Git with the local TLS fixture. The npm checks use a private copy
-of a self-contained Node distribution.
+## Continuous integration
+
+`.github/workflows/project-scan.yml` runs the Go and CLI tests on Linux, on
+Apple Silicon and Intel Macs and on Windows. The Macs also check a
+case-insensitive volume and a private copy of Node.js with npm.
 
 ## Native Windows
 
