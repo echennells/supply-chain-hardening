@@ -64,7 +64,10 @@ func (s *scanner) note(rule, name, detail string, packages []string, total int) 
 		return
 	}
 	slices.Sort(packages)
-	packages = packages[:min(len(packages), maxNames)]
+	packages = slices.Clone(packages[:min(len(packages), maxNames)])
+	for i := range packages { // a folder can have any name
+		packages[i] = label(packages[i])
+	}
 	s.Notes = append(s.Notes, Note{Rule: rule, Path: label(name), Packages: packages, More: total - len(packages), Detail: detail})
 }
 
@@ -346,6 +349,9 @@ func (s *scanner) ownScripts(name string, in io.Reader) {
 			own = append(own, event)
 		}
 	}
+	if name == "package.json" && strings.TrimSpace(scriptCommand(pkg.Scripts["pnpm:devPreinstall"])) != "" {
+		own = append(own, "pnpm:devPreinstall")
+	}
 	if name != "package.json" {
 		if len(own) > 0 && len(s.members) >= maxMembers {
 			s.membersOver = true
@@ -361,11 +367,12 @@ func (s *scanner) ownScripts(name string, in io.Reader) {
 }
 
 // installEvents are the names that an install without arguments starts.
-// MEASURED: npm 11 and 12 start all of them, the other tools some.
+// MEASURED: npm 11 and 12 start all of them, the other tools some. pnpm also
+// starts pnpm:devPreinstall at the top.
 var installEvents = []string{"preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare", "dependencies"}
 
 // MEASURED, see "What a setting can stop" in docs/v3/project-review.md.
-const scriptsRun = "With the settings of sch, npm 11 and older leave them out. npm 12 and pnpm 11 and newer run them all the same. So do Yarn with preinstall, install and postinstall, and Bun and pnpm 10 if npm 12 is on the machine. " +
+const scriptsRun = "With the settings of sch, npm 11 and older leave them out. npm 12 and pnpm 11 and newer run them all the same. So do Yarn 4 with preinstall, install and postinstall, Yarn 1 also with prepublish and prepare, and Bun and pnpm 10 if npm 12 is on the machine. " +
 	"Read them first, or install with --ignore-scripts (Yarn 4: --mode=skip-build)."
 
 // noteMembers names the other packages of the project that have such scripts. Which

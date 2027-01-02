@@ -239,12 +239,12 @@ such as [GuardDog](https://github.com/DataDog/guarddog).
 | Rule | Evidence | Severity |
 |---|---|---|
 | `hidden-text` | 32 or more characters in a row that no editor shows | High |
-| `padded-source` | Code after a gap of 200 columns or more, also at the start of a line. Looked for in source files, hooks, a `Makefile` or `Dockerfile`, GitHub workflows, files without an ending that start with `#!`, and the commands in `package.json` and VS Code tasks. Review if the text behind the gap is only words and simple signs, as in a table or a picture, if the line starts with `*` as in a long comment, or if the lines before it go in step by step, as in deeply nested code | High |
+| `padded-source` | Code after a gap of 200 columns or more, also at the start of a line. Looked for in source files, hooks, a `Makefile` or `Dockerfile`, GitHub workflows, files without an ending that start with `#!`, and the commands in `package.json` and VS Code tasks. Review if the text behind the gap is only words and simple signs without brackets, as in a table or a picture, if the line starts with `*` as in a long comment, or if the lines before it go in step by step, as in deeply nested code | High |
 | `hidden-loader` | `require` stored under a short global name, or names as a code mangler writes them | High in a build configuration, an `init` file or a helper in `.vscode`, otherwise review |
 | `download-pipeline` | A VS Code task that starts when the folder is opened, or that such a task names in `dependsOn`, and gets something with `curl`, `wget`, `Invoke-WebRequest`, `Invoke-RestMethod`, `Start-BitsTransfer`, `DownloadFile`, `bitsadmin`, `certutil`, `msiexec`, `mshta` or `regsvr32`. What it does with it is not looked at. Your own machine and your own network do not count. An address in a variable does, because the scan cannot tell where it leads. An encoded text that such a task decodes and runs in one command counts too, with a shell or with `node -e`, `python -c` and the like | High |
 | `long-line` | A line of more than 3,000 characters in a build configuration | Review |
-| `decoded-code` | Code that decodes a text and runs it at once, or runs a text with `require` at hand. In a build configuration, any text that is run as code | Review |
-| `environment-upload` | All environment variables are turned into a text, gone through one by one or given to a call near a network call, or sent with `curl` in one command. Handing them to a program that the project starts does not count. Code that goes through a file or a function of its own is missed | Review |
+| `decoded-code` | Code that decodes a text and runs it at once, also as `node -e`, `python -c` and the like in a shell script, a hook, a `Makefile`, a `Dockerfile` or a workflow. Code that runs a text with `require` at hand. In a build configuration, any text that is run as code | Review |
+| `environment-upload` | Code takes all environment variables at once near a network call, and sends them, makes a text of them or goes through them one by one. Up to four variables in between are followed. Sending them with `curl` in one command counts too. Handing them to a program that the project starts does not count, and neither does taking single ones. Code that goes through a file or a function of its own is missed | Review |
 | `encoded-address` | A web address in base64 in a `.env` file | Review |
 | `unsafe-yaml` | A YAML file that asks Python to build an object | Review |
 | `python-startup` | A `.pth` file with an `import` line, outside of a Python environment | Review |
@@ -254,8 +254,8 @@ such as [GuardDog](https://github.com/DataDog/guarddog).
 | `skill-modules` | A skill for an AI agent that brings its own packages | Review |
 | `editor-trust` | Project settings that ask the editor to start tasks or trust every folder | Review |
 
-On 284 public projects, one had high findings: it carries known malware. Six of
-these rules also marked ordinary code, in nine projects, all as review.
+On 284 public projects, one had high findings: it carries known malware. Seven
+of these rules also marked ordinary code, in eleven projects, all as review.
 
 Limits:
 
@@ -309,7 +309,8 @@ that also installs a package, in the project itself:
 | Tool | Scripts that it starts |
 |---|---|
 | npm 11 and 12 | `preinstall`, `install`, `postinstall`, `prepublish`, `preprepare`, `prepare`, `postprepare`, `dependencies` |
-| pnpm 10 to 12, Bun | `preinstall`, `install`, `postinstall`, `preprepare`, `prepare`, `postprepare` |
+| pnpm 10 to 12 | `pnpm:devPreinstall`, `preinstall`, `install`, `postinstall`, `preprepare`, `prepare`, `postprepare` |
+| Bun | `preinstall`, `install`, `postinstall`, `preprepare`, `prepare`, `postprepare` |
 | Yarn 1 | `preinstall`, `install`, `postinstall`, `prepublish`, `prepare` |
 | Yarn 4 | `preinstall`, `install`, `postinstall` |
 

@@ -123,7 +123,10 @@ func plainText(data []byte) []byte {
 }
 
 // decoding is a command that turns a harmless looking text into something else.
-const decoding = `(?:\bbase(?:64|32)\s+(?:-{1,2}[\w=-]+(?:\s+\d+)?\s+)*(?:-\w*d\w*|--decode)\b|\bopenssl\s[^\n|;&]*\s-d\b|\bxxd\s+(?:-\w+\s+)*-\w*r)`
+const decoding = `(?:\bbase(?:64|32)\s+(?:-{1,2}[\w=-]+(?:\s+\d+)?\s+)*(?:-\w*d\w*|--d\w*)\b|\bopenssl\s[^\n|;&]*\s-d\b|\bxxd\s+(?:-\w+\s+)*-\w*r)`
+
+// interpreter is a program that runs a text in its own language.
+const interpreter = `\b(?:node|nodejs|deno|bun|tsx|python[\d.]*|pypy[\d.]*|py|php|ruby|perl)`
 
 var (
 	loaderName = regexp.MustCompile(`\bglobal(?:This)?\s*(?:\[\s*['"\x60][^'"\x60]{1,12}['"\x60]\s*\]|\.[A-Za-z_$][\w$]?)\s*=\s*\(?\s*(?:require|module)\b\s*\)?\s*(?:[;,}&|\r\n]|$)|(?:^|[^\w$])_\$_[0-9a-f]{4}\b`)
@@ -146,12 +149,12 @@ var (
 	}
 	// env | curl, and curl -d "$(env)".
 	sentEnv    = regexp.MustCompile(`(?:^|[\s;&|("'\x60])(?:env|printenv|export -p)\s*\|(?:[^\n;&|]*\|)*\s*(?:(?:sudo|xargs|timeout|nohup)\s(?:[^\n;&|]*\s)?)?(?:/\S*/)?(?:curl|wget|nc)\b|\b(?:curl|wget)\b[^\n]*(?:\$\(|\x60|<\()\s*(?:env|printenv)\s*[)|\x60]`)
-	decodePipe = regexp.MustCompile(`(?i)` + decoding + `[^\n]*(?:` + toShell + `|\|\s*xargs\s[^\n]*\b(?:ba|z|da|k)?sh\b)|(?:^|[;&|]\s*)\$\((?:[^()\n]|\([^()\n]*\))*` + decoding + `|(?:\beval|\b(?:ba|z|da|k)?sh\s+(?:-\w*c|<<<)|(?:^|[\s;&|({"'])(?:source|\.|(?:ba|z|da|k)?sh))\s+["']?(?:\$\(|<\(|\x60)[^\n]*` + decoding +
-		`|\b(?:powershell|pwsh)(?:\.exe)?["']?\s[^\n]*[-/]e(?:c|nc?|nco[a-z]*)?\s+['"]?[A-Za-z0-9+/=]{16,}`)
+	decodePipe = regexp.MustCompile(`(?i)` + decoding + `[^\n]*(?:` + toShell + `|\|\s*xargs\s[^\n]*\b(?:ba|z|da|k)?sh\b)|(?:^|[;&|]\s*)\$\((?:[^()\n]|\([^()\n]*\))*` + decoding + `|(?:(?:\beval|\b(?:ba|z|da|k)?sh\s+(?:-{1,2}[\w=-]+\s+)*-\w*c|(?:^|[\s;&|({"'])(?:source|\.|(?:ba|z|da|k)?sh)|` + interpreter + `(?:\s+-{1,2}[\w=]+|\s+eval)*)\s+|(?:\b(?:ba|z|da|k)?sh|/dev/stdin)\s*<<<\s*)["']?(?:\$\(|<\(|\x60)[^\n]*` + decoding +
+		`|\b(?:powershell|pwsh)(?:\.exe)?["']?\s[^\n]*[-/]e(?:c|nc?|nco[a-z]*)?[\s:]+['"]?[A-Za-z0-9+/=]{16,}`)
 	// The program of node -e, python -c, php -r and the like.
-	inlineProgram = regexp.MustCompile(`(?i)\b(?:node|nodejs|deno|bun|tsx|python[\d.]*|pypy[\d.]*|py|php|ruby|perl|powershell|pwsh)(?:\.exe)?["']?\s(?:[^\n]*\s)?(?:-{1,2}\w*(?:[ecpr]|eval|print|command)|eval)["'= \t]`)
-	inlineDecoder = regexp.MustCompile(`(?i)\batob\s*\(|\bBuffer\b[^\n]*\b(?:base64|hex)\b|b(?:16|32|64|85)decode|a85decode|\ba2b_|\bcodecs\.decode|base64_decode|decode_?base64|decode64|FromBase64String|hex2bin|fromhex|unhexlify|\bunpack1?\b|\.pack\(|fromCharCode|str_rot13`)
-	inlineRunner  = regexp.MustCompile(`(?i)\b(?:eval|exec\w*|spawn\w*|fork|system|popen\w*|subprocess|passthru|shell_exec|proc_open|assert|iex|invoke-expression|runIn\w+|scriptblock|start-process)\b|\bFunction\s*\(`)
+	inlineProgram = regexp.MustCompile(`(?i)(?:` + interpreter + `|\b(?:powershell|pwsh))(?:\.exe)?["']?\s(?:[^\n]*\s)?(?:-{1,2}\w*(?:[ecpr]|eval|print|command)|eval)["'= \t]`)
+	inlineDecoder = regexp.MustCompile(`(?i)\batob\s*\(|\bBuffer\b[^\n]*\b(?:base64|hex)\b|b(?:16|32|64|85)decode|a85decode|\ba2b_|\bcodecs\.decode|base64_decode|decode_?base64|decode64|FromBase64String|hex2bin|fromhex|unhexlify|\bunpack1?\b|\.pack\(|\bpack\s*\(?\s*['"][A-Za-z]\*|fromCharCode|str_rot13`)
+	inlineRunner  = regexp.MustCompile(`(?i)\b(?:eval|exec\w*|spawn\w*|system|popen\w*|passthru|shell_exec|proc_open|assert|runIn\w+)(?:\s*[('"\x60\\]|\s+(?:decode|pack|unpack|MIME|Base64|Zlib))|\b(?:subprocess|fork|iex|invoke-expression|scriptblock|start-process)\b|\bFunction\s*\(|[^|]\|\s*(?:\S*/)?(?:ba|z|da|k)?sh\b`)
 	yamlObject    = regexp.MustCompile(`(?:!!|tag:yaml\.org,2002:)python/(?:object|module)\b|^%TAG\b[^\n]*python/|\n%TAG\b[^\n]*python/`)
 	allSecrets    = regexp.MustCompile(`(?i)\btoJSON\(\s*secrets\s*\)`)
 	sentSecret    = regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^\n]*(?:\s-d|\s-F|\s-T|--data[a-z-]*|--form|--upload-file|--post-data)[ =][ ]*(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s"'\n])*(?:"(?:[^"\\\n]|\\.)*|'[^'\n]*)?\$\{\{\s*secrets\.`)
@@ -227,7 +230,7 @@ func lowered(data []byte) []byte {
 
 // onLine is for a pattern that can begin far before the word, such as behind a
 // long encoded text. It looks at each byte about once.
-func (s *scanner) onLine(name, rule string, data, text []byte, re *regexp.Regexp, detail string, words ...string) {
+func (s *scanner) onLine(name, rule string, data, text []byte, re interface{ FindIndex([]byte) []int }, detail string, words ...string) {
 	next := 0
 	for line := range bytes.Lines(data) {
 		start := next
@@ -314,7 +317,7 @@ func (s *scanner) sourceRules(name string, data []byte) {
 	if ext == ".ps1" || ext == ".bat" || ext == ".cmd" {
 		plain = lowered(commands) // capitals make no difference there
 	}
-	s.onLine(name, "download-pipeline", plain, data, decodePipe, "An encoded text is decoded and started as a command. Decode it and read it first.", "base64 ", "base32 ", "openssl ", "xxd ", "owershell", "OWERSHELL", "owerShell", "pwsh")
+	s.onLine(name, "download-pipeline", plain, data, decodePipe, "An encoded text is decoded and started as a command. Decode it and read it first.", "base64 ", "base64\t", "base32 ", "openssl ", "xxd ", "owershell", "OWERSHELL", "owerShell", "pwsh")
 	if re := decodedOther[ext]; re != nil {
 		const detail = "This code decodes a text and runs the result. Find out what it runs."
 		found := len(s.Findings)
@@ -325,6 +328,10 @@ func (s *scanner) sourceRules(name string, data []byte) {
 		if len(s.Findings) == found {
 			s.onLine(name, "decoded-code", plain, data, re, detail, "eval", "assert", "frombase64string")
 		}
+	}
+	switch ext {
+	case ".sh", ".bash", ".zsh", ".bat", ".cmd", ".yml", ".yaml", ".mk", "":
+		s.onLine(name, "decoded-code", plain, data, inlineCode{}, "A command decodes a text and runs the result. Find out what it runs.", "decode", "ase64", "b64", "a2b", "atob", "uffer", "pack", "harcode", "harCode", "rot13", "hex")
 	}
 	switch ext {
 	case ".sh", ".bash", ".zsh", ".yml", ".yaml", ".json", "":
@@ -440,7 +447,7 @@ func (s *scanner) longLines(name string, data []byte, config bool) {
 			// A table in a test or a picture in a comment holds no command, and
 			// deeply nested code has such a gap before every line.
 			_, n := utf8.DecodeLastRune(data[:at])
-			note = note || calls && harmless(line[max(0, at-n-start):]) || steps.reach(start)
+			note = note || calls && (harmless(line[max(0, at-n-start):]) || importing.Match(line)) || steps.reach(start)
 		}
 		if note { // look further
 			if comment < 0 {
@@ -464,7 +471,10 @@ func harmless(text []byte) bool {
 }
 
 var (
-	plainSigns    = regexp.MustCompile(`^[\pL\pN\s.,:%^~|/+*<>#'"_-]*$`)
+	// An import whose package stands in a column of its own, as some formatters
+	// write it. An address is none.
+	importing     = regexp.MustCompile(`^(?:import|export)\b[^'"\x60;]*\sfrom\s*(?:'(?:node:)?[\w@./-]+'|"(?:node:)?[\w@./-]+")\s*;?\s*$`)
+	plainSigns    = regexp.MustCompile(`^[\pL\pN\s.,:%^~|/+*<>#'"_\x{2500}-\x{257F}-]*$`) // and the signs for boxes
 	startingWords = regexp.MustCompile(`(?i)\b(?:curl|wget|node|python3?|ruby|perl|php|deno|bun|npx|sh|bash|zsh|powershell|pwsh|cmd|import|export|from|require|require_once|include|include_once|load|system|spawn|source|eval|exec|new|await|delete|throw|yield|raise|print|echo|debugger)\b`)
 )
 
@@ -585,14 +595,20 @@ func continued(data []byte, comment string, mark byte) []byte {
 
 // decodesInline tells a command that decodes a program and runs it at once.
 func decodesInline(line string) bool {
-	if decodePipe.MatchString(line) || decodedJS.MatchString(line) || decodedPy.MatchString(line) ||
-		inlineProgram.MatchString(line) && inlineDecoder.MatchString(line) && inlineRunner.MatchString(line) {
-		return true
-	}
-	for _, re := range decodedOther {
-		if re.MatchString(line) {
-			return true
+	return decodePipe.MatchString(line) || inlineCode{}.FindIndex([]byte(line)) != nil
+}
+
+// inlineCode finds such a command in another language than that of the shell.
+type inlineCode struct{}
+
+func (inlineCode) FindIndex(line []byte) []int {
+	for _, re := range []*regexp.Regexp{decodedJS, decodedPy, decodedOther[".php"], decodedOther[".rb"], decodedOther[".pl"], decodedOther[".ps1"]} {
+		if at := re.FindIndex(line); at != nil {
+			return at
 		}
 	}
-	return false
+	if inlineDecoder.Match(line) && inlineRunner.Match(line) {
+		return inlineProgram.FindIndex(line)
+	}
+	return nil
 }

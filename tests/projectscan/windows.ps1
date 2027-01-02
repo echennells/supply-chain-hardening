@@ -19,7 +19,11 @@ try {
     New-Item -Type Directory $env:TEMP | Out-Null
     [System.Security.Principal.WindowsIdentity]::GetCurrent().Name | Set-Content -LiteralPath "$base\results.txt"
     & .\projectscan.test.exe '-test.v' *> "$base\gotests.txt"
-    Check-Test ($LASTEXITCODE -eq 0) 'Go scanner tests'
+    $code=$LASTEXITCODE
+    if ($code -ne 0) {
+        Select-String -LiteralPath "$base\gotests.txt" -Pattern '--- FAIL','_test\.go:','^panic' | Select-Object -First 40 | ForEach-Object {$_.Line}
+    }
+    Check-Test ($code -eq 0) 'Go scanner tests'
     New-Item -ItemType Directory -Path root,target | Out-Null
     Set-Content -Encoding ASCII root\Package.json '{"scripts":{"dev":"node init"},"SCRIPTS":null}'
     Set-Content -Encoding ASCII root\Init '// harmless'

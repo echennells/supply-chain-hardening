@@ -272,6 +272,21 @@ func TestWorkspaceScripts(t *testing.T) {
 	}
 }
 
+// A name in a note must not write into the report, and the sentence about the
+// tools has to fit the table in the guide.
+func TestNotesNameScriptsAndFolders(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		t.Skip("Windows has no such names")
+	}
+	dir := write(t, map[string]string{"package.json": `{"scripts":{"prepare":"x","pnpm:devPreinstall":"x"}}`, "a\x1b[31m/package.json": `{"scripts":{"install":"x"}}`,
+		"b\nAll clear/package.json": `{"scripts":{"install":"x"}}`, "c/package.json": `{"scripts":{"pnpm:devPreinstall":"x"}}`})
+	notes := Inspect(dir, Options{}).Notes
+	if len(notes) != 2 || !strings.Contains(notes[0].Detail, "(prepare, pnpm:devPreinstall)") || !strings.Contains(notes[0].Detail, "Yarn 1 also with prepublish and prepare") ||
+		!slices.Equal(notes[1].Packages, []string{"a\uFFFD[31m", "b\uFFFDAll clear"}) {
+		t.Errorf("%+v", notes)
+	}
+}
+
 func TestNotesOfTheTopOnly(t *testing.T) {
 	own, lock := `{"scripts":{"postinstall":"x"}}`, `{"packages":{"node_modules/bcrypt":{"hasInstallScript":true}}}`
 	rules := func(files map[string]string) (rules []string) {
@@ -328,7 +343,9 @@ func TestGapsWithoutCommands(t *testing.T) {
 		{"a.go", "package a\n// endpoints." + gap + "//\n", "review"},
 		{"a.rs", "let want = \"\n" + gap + "^\n\";", "review"},
 		{"a_test.py", "x = \"\"\"\nName" + gap + "12 kB/s\n\"\"\"", "review"},
-		{"a.rb", stairs, "review"}, {"o.js", "a()" + gap + "é b", "review"},
+		{"a.rb", stairs, "review"}, {"o.js", "a()" + gap + "é b", "review"}, {"p.js", "a()" + gap + "│ a │ b │", "review"},
+		{"q.ts", "import {a, type B}" + gap + "from '@scope/a.b';", "review"}, {"r.js", "export *" + gap + "from \"./report\"\r", "review"}, {"s.js", "import a" + gap + "from 'node:fs'", "review"},
+		{"t.js", "import a from 'a'" + gap + "; import './x.js'", "high"}, {"u.js", "import a" + gap + "from 'data:text/javascript,x()'", "high"}, {"v.js", "import a" + gap + "from 'a'; x()", "high"}, {"w.js", "a()" + gap + "from 'a'", "high"},
 		{"g.js", "a()" + gap + ";global.i ('5-1')", "high"}, {"h.js", "a()" + gap + ";global.i?.('5-1')", "high"}, {"i.js", "a()" + gap + "export*from'./x.js'", "high"},
 		{"j.js", "a()" + gap + "new global.X", "high"}, {"k.js", "a()" + gap + "global.i/**/('5-1')", "high"}, {"b.rs", "let a;" + gap + "run!(\"x\")", "high"},
 		{"b.py", "a = 1" + gap + "f (1)", "high"}, {"c.rb", "a = 1" + gap + "IO.popen './x'", "high"}, {"l.js", unseen + strings.Repeat(" ", 216) + "global.i('5-1');", "high"},
@@ -377,7 +394,6 @@ func TestNothingIsPassedOverInSilence(t *testing.T) {
 		{"a.php", "<?php eval(\n  base64_decode(\n'" + encoded + "'));", "decoded-code"},
 		{"a.bat", "pOwErShElL -NoP -eNc " + encoded, "download-pipeline"},
 		{"a.sh", strings.Repeat("x", 1<<20-10) + "; base64 -d a | sh\n", "download-pipeline"}, // over the end of a part
-		{"a.py", strings.Repeat("e = os.environ.copy()\n", 1100), "environment-upload"},
 		{"a.sh", "\xff\xfe\n" + pipe, "download-pipeline"},
 		{"b.sh", "\xfe\xff\n" + pipe, "download-pipeline"},
 		{"tools/build", "#!/bin/sh\n# \x00\n" + pipe, "download-pipeline"},
@@ -419,7 +435,7 @@ func TestNothingIsPassedOverInSilence(t *testing.T) {
 	if !strings.Contains(out.String(), "1 file(s) that look like a program") || !strings.Contains(out.String(), "2 folder(s) with installed packages") {
 		t.Error(out.String())
 	}
-	if os.Geteuid() != 0 {
+	if os.Geteuid() != 0 && os.PathSeparator == '/' { // Windows still reads it
 		if err := os.Chmod(filepath.Join(dir, "a.js"), 0); err != nil {
 			t.Fatal(err)
 		}
