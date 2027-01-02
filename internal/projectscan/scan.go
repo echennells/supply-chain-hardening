@@ -283,7 +283,7 @@ type scanner struct {
 	ctx                                     context.Context
 	ref, commit                             string
 	left, entries, start, gitBytes          int
-	noteBytes, memberBytes, kept            int
+	noteBytes, memberBytes, kept, envWork   int
 	members                                 []string
 	sourceBytes                             int64
 	sourceOver, membersOver, notesOver      bool

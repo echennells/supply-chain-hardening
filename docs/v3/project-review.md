@@ -239,12 +239,12 @@ such as [GuardDog](https://github.com/DataDog/guarddog).
 | Rule | Evidence | Severity |
 |---|---|---|
 | `hidden-text` | 32 or more characters in a row that no editor shows | High |
-| `padded-source` | Code after a gap of 200 columns or more, also at the start of a line. Looked for in source files, hooks, a `Makefile` or `Dockerfile`, GitHub workflows, files without an ending that start with `#!`, and the commands in `package.json` and VS Code tasks. Review if the text behind the gap is only words and simple signs without brackets, as in a table or a picture, if the line starts with `*` as in a long comment, or if the lines before it go in step by step, as in deeply nested code | High |
+| `padded-source` | Code after a gap of 200 columns or more, also at the start of a line. Looked for in source files, hooks, a `Makefile` or `Dockerfile`, GitHub workflows, files without an ending that start with `#!`, and the commands in `package.json` and VS Code tasks. Review if the text behind the gap is only words and simple signs without brackets, as in a table or a picture, if it is only the end of an import (`from "NAME"`) in a column of its own, if the line starts with `*` as in a long comment, or if the lines before it go in step by step, as in deeply nested code | High |
 | `hidden-loader` | `require` stored under a short global name, or names as a code mangler writes them | High in a build configuration, an `init` file or a helper in `.vscode`, otherwise review |
 | `download-pipeline` | A VS Code task that starts when the folder is opened, or that such a task names in `dependsOn`, and gets something with `curl`, `wget`, `Invoke-WebRequest`, `Invoke-RestMethod`, `Start-BitsTransfer`, `DownloadFile`, `bitsadmin`, `certutil`, `msiexec`, `mshta` or `regsvr32`. What it does with it is not looked at. Your own machine and your own network do not count. An address in a variable does, because the scan cannot tell where it leads. An encoded text that such a task decodes and runs in one command counts too, with a shell or with `node -e`, `python -c` and the like | High |
 | `long-line` | A line of more than 3,000 characters in a build configuration | Review |
 | `decoded-code` | Code that decodes a text and runs it at once, also as `node -e`, `python -c` and the like in a shell script, a hook, a `Makefile`, a `Dockerfile` or a workflow. Code that runs a text with `require` at hand. In a build configuration, any text that is run as code | Review |
-| `environment-upload` | Code takes all environment variables at once near a network call, and sends them, makes a text of them or goes through them one by one. Up to four variables in between are followed. Sending them with `curl` in one command counts too. Handing them to a program that the project starts does not count, and neither does taking single ones. Code that goes through a file or a function of its own is missed | Review |
+| `environment-upload` | Code takes all environment variables at once near a network call, and sends them, makes a text of them or goes through them one by one. Up to four variables in between are followed, and a function that returns them counts as one. Sending them with `curl` in one command counts too. Handing them to a program as its environment does not count, and neither does taking single ones. Code that goes through a file, or hands them to a function of its own, is missed | Review |
 | `encoded-address` | A web address in base64 in a `.env` file | Review |
 | `unsafe-yaml` | A YAML file that asks Python to build an object | Review |
 | `python-startup` | A `.pth` file with an `import` line, outside of a Python environment | Review |
@@ -268,6 +268,8 @@ Limits:
 - Some rules know only some languages. `hidden-loader` looks at JavaScript and
   TypeScript. `decoded-code` also knows Python, PHP, Ruby, Perl and PowerShell.
   `environment-upload` knows JavaScript, TypeScript, Python, Go, Rust and shell commands.
+  It knows the usual network calls by name, such as `fetch`, `requests` and every
+  `.post(`. Code that sends the variables with a call of another name is missed.
 - It does not read `node_modules`. It does read a Python environment that lies in the
   project.
 - The report counts the programs and the `node_modules` folders that it did not read.

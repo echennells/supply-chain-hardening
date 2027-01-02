@@ -315,6 +315,19 @@ func TestListScriptsInBaseline(t *testing.T) {
 	}
 }
 
+// Each script that starts by itself is named if it is new.
+func TestEachNewHookIsNamed(t *testing.T) {
+	for _, event := range []string{"preinstall", "install", "postinstall", "prepare", "predev", "prestart", "prebuild", "pretest", "preprepare", "postprepare", "prepublish", "prepublishOnly", "prepack", "postpack", "dependencies", "pnpm:devPreinstall", "postdev", "poststart", "postbuild", "posttest"} {
+		s := fixture()
+		s.priorScripts = map[scriptKey][32]byte{}
+		s.begin()
+		s.readBase("package.json", []byte(`{"scripts":{"dev":"x"}}`))
+		s.inspect("package.json", []byte(`{"scripts":{"dev":"x","`+event+`":"y"}}`))
+		s.compareBaseline()
+		requireRule(t, s.Report, "hook-change")
+	}
+}
+
 func FuzzReviewChanges(f *testing.F) {
 	files := []string{"package.json", ".npmrc", "go.mod", ".gitignore", ".cargo/config.toml", ".yarnrc.yml", ".vscode/help.js", "main.go", "scripts/helper.exe", "requirements.txt", ".vscode/tasks.json", "composer.json", "pnpm-workspace.yaml", "bunfig.toml", ".vscode/settings.json", "app.code-workspace"}
 	for i := range files {
