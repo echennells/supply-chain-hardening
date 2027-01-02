@@ -477,7 +477,7 @@ func harmless(text []byte) bool {
 var (
 	// The end of an import whose package stands in a column of its own, as some
 	// formatters write it. An address is none.
-	importing     = regexp.MustCompile(`^\s*from\s*(?:'(?:node:)?[\w@~#./-]+'|"(?:node:)?[\w@~#./-]+")\s*;?\s*$`)
+	importing     = regexp.MustCompile(`^\s*from\s*(?:'(?:(?:node|npm|jsr|bun|virtual|astro):)?[\w@~#$./?=&-]+'|"(?:(?:node|npm|jsr|bun|virtual|astro):)?[\w@~#$./?=&-]+")\s*;?\s*$`)
 	plainSigns    = regexp.MustCompile(`^[\pL\pN\s.,:%^~|/+*<>#'"_\x{2500}-\x{257F}-]*$`) // and the signs for boxes
 	startingWords = regexp.MustCompile(`(?i)\b(?:curl|wget|node|python3?|ruby|perl|php|deno|bun|npx|sh|bash|zsh|powershell|pwsh|cmd|import|export|from|require|require_once|include|include_once|load|system|spawn|source|eval|exec|new|await|delete|throw|yield|raise|print|echo|debugger)\b`)
 )
