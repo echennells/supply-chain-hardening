@@ -5,13 +5,14 @@ package projectscan
 import (
 	"bytes"
 	"regexp"
-	"strings"
+	"slices"
 )
 
 // A list of the ways to send all environment variables away always misses some.
-// So the rule starts from every place that takes all of them near a network call,
-// and lets it go only if the code takes single values, hands them to a program
-// that it starts, or to a function that the scan does not follow.
+// So each place that takes all of them near a network call is named, unless it
+// shows what it does with them: it gives them to a program that it starts, prints
+// them, hands them to a function of its own, or uses single ones. Code that the
+// scan does not understand is named too.
 
 const (
 	envReach = 1500     // bytes that belong to one piece of code
@@ -20,50 +21,50 @@ const (
 )
 
 var (
-	allEnv = regexp.MustCompile(`\bprocess(?:\.env\b|\[['"]env['"]\])|\b(?:os\.)?environ\b|\bos\.Environ\(\)|\b(?:std::)?env::vars(?:_os)?\(\)`)
-	barePy = regexp.MustCompile(`(?m)^[ \t]*from os import [^\n]*\benviron\b`)
-	// const { env } = process, and the same as an import, also with a name of its own.
-	bareJS = regexp.MustCompile(`[{,]\s*env\s*(?:(?::|as\s)\s*([A-Za-z_$][\w$]*)\s*)?(?:,[^{}]*)?\}\s*(?:=\s*(?:process\b|require\(\s*['"](?:node:)?process['"])|from\s*['"](?:node:)?process['"])`)
+	allEnv = regexp.MustCompile(`\bprocess(?:\.env\b|\[['"]env['"]\])|\bos(?:['"]\))?\.environ\b|\bos\.Environ\(\)|\b(?:std::)?env::vars(?:_os)?\(\)`)
+	// The same under a name of its own: const { env } = process.
+	bareJS = regexp.MustCompile(`[{,]\s*(env)\s*(?:(?::|as\s)\s*([A-Za-z_$][\w$]*)\s*)?(?:,[^{}]*)?\}\s*(?:=\s*(?:process\b|require\(\s*['"](?:node:)?process['"])|from\s*['"](?:node:)?process['"])`)
+	barePy = regexp.MustCompile(`(?m)^[ \t]*from os import [^\n]*\b(environ)\b(?:[ \t]+as[ \t]+(\w+))?`)
 	// Behind the variables: one of them is taken, or they are set.
 	oneJS  = regexp.MustCompile(`^\s*!?\s*(?:\[|\?[^?]|\.[^.]|=[^=>]|&&)`)
 	castJS = regexp.MustCompile(`^\s+as\s+[^\n()]{1,80}\)`) // (process.env as any).X
-	onePy  = regexp.MustCompile(`^\s*(?:\[|=[^=]|\.)`)
-	allPy  = regexp.MustCompile(`^\s*\.(?:items|copy|values|keys)\(`)
+	onePy  = regexp.MustCompile(`^\s*(?:\[|=[^=]|\.)|^/`)   // os.environ/NAME is a text
+	allPy  = regexp.MustCompile(`^\s*\.(?:items|copy|values|keys|__\w+__)\(`)
 	// Before them: they are changed or only looked at.
-	untaken = regexp.MustCompile(`(?:\bObject\.assign\(|\bpatch\.dict\(|\b(?:set|del)attr\(|\blen\(|\btypeof\s|(?:\b(?:const|let|var)\s*|[(;\n]\s*)\{[^{}]*\}\s*=|!)\s*$`)
-	restOf  = regexp.MustCompile(`\{[^{}]*\.\.\.([A-Za-z_$][\w$.]*)\s*\}\s*=\s*$`) // const { A, ...rest } =
-	loops   = regexp.MustCompile(`\bfor\b[^\n;]{1,200}\b(?:in|of)\s*$|\brange\s*$`)
+	untaken = regexp.MustCompile(`(?:\bObject\.assign\(|\bpatch\.dict\(|\b(?:set|del)attr\(|\blen\(|\b_\.get\(|\btypeof\s|(?:\b(?:const|let|var)\s*|[(;\n]\s*)\{[^{}]*\}\s*=|!)\s*$`)
+	restOf  = regexp.MustCompile(`\.\.\.([\w$.]+)\s*\}\s*=\s*$`) // const { A, ...rest } =
+	loops   = regexp.MustCompile(`\bfor\b[^\n;]{1,200}\b(?:in|of)\s*(?:[\w.]+\(\s*)*$|\brange\s*$`)
+	// In code, only these words can stand right before a value. Others are prose.
+	wordy   = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z]+) $`)
+	keyword = regexp.MustCompile(`^(?:return|of|in|await|yield|new|else|elif|case|do|void|throw|and|or|not|if|is|while|for|lambda|assert|from|print|exec|with|raise|range|go|defer|match|mut|ref|move|as|default|extends|instanceof|typeof|delete|del|echo)$`)
 	member  = regexp.MustCompile(`\bin\s*$`)
 
 	sending = regexp.MustCompile(`(?i)\bpost\s*\(|\bhttp\.(?:post|get|NewRequest|client)|\bfetch\s*\(|\b(?:requests|httpx|axios|got|needle|superagent|request|undici)\.(?:get|post|put|patch|request|session|client)|\b(?:axios|got|request)\s*\(|urlopen\s*\(|https?['"]?\s*\)?\.(?:request|get)\s*\(|` +
 		`\bHTTPS?Connection\b|\bClientSession\b|\b_?(?:client|session|conn|agent|api|http|s|c)\.(?:post|put|patch|request|send)\w*\s*\(|\bsendBeacon\b|\bXMLHttpRequest\b|\bWebSocket\s*\(|\bnet(?:['"]\))?\.(?:Dial|connect|createConnection|Socket)|\bsocket\.(?:socket|create_connection)|\bdns\.(?:resolve|lookup)|\$\.(?:post|ajax)|reqwest|\bureq::|\bcurl\b`)
-	assigned = regexp.MustCompile(`(?:^|[^\w$.)\]])([A-Za-z_$][\w$.]*)(?:\[[^\[\]\n]*\])*(?:\s*,\s*(?:_|err|ok))?\s*(?::(?:[\w. \t|&{}:?'"]|<[^=;\n]*>|\[[^=;\n]*\])+)?\s*[:+]?=\s*(?:[^=>\s;(){}\[\]'"\x60]|'[^'\n]*'|"[^"\n]*"|[ \t])*$`)
+	assigned   = regexp.MustCompile(`(?:^|[^\w$.)\]])([A-Za-z_$][\w$.]*)(?:\[[^\[\]\n]*\])*(?:\s*,\s*(?:_|err|ok))?\s*(?::(?:[\w. \t|&{}:?'"]|<[^=;\n]*>|\[[^=;\n]*\])+)?\s*[:+]?=\s*(?:[^=>\s;(){}\[\]'"\x60]|'[^'\n]*'|"[^"\n]*"|[ \t])*$`)
+	collector  = regexp.MustCompile(`([A-Za-z_$][\w$.]*)\.(?:append|update|extend|insert|push|unshift|[sS]et|[aA]dd)\s*$`)
+	lambda     = regexp.MustCompile(`\blambda\b[^:\n]*$`)
+	definition = regexp.MustCompile(`\bdef\s+\w+\s*$`)
 
-	programs    = regexp.MustCompile(`(?i)^(?:\w*spawn\w*|exec\w*|fork\w*|run\w*|popen\w*|call|check_call|check_output|getoutput|create_subprocess\w*|command\w*|cmd|envs?|start\w*|launch\w*|system|shell|\$)$`)
-	senders     = regexp.MustCompile(`(?i)^(?:post\w*|put|patch|get|request\w*|fetch\w*|axios|got|needle|superagent|urlopen|NewRequest\w*|send\w*|write|end|json|form|body|query|ajax|publish)$`)
-	serializers = regexp.MustCompile(`^(?:stringify|dumps|str|repr|String|Sprint\w*|Join|format!?|urlencode|Marshal\w*|Encode|WriteString|URLSearchParams|btoa|b64encode|encodeURIComponent)$`)
-	keepers     = regexp.MustCompile(`(?i)^(?:log|f?print\w*|info|debug|warn|warning|error|writeFile\w*|if|while|switch|expect|assert\w*)$`)
-	blocks      = regexp.MustCompile(`(?:=>|[);}]|\b(?:else|try|do|finally|loop|unsafe|async|move))\s*$|^\s*$`)
-	headed      = regexp.MustCompile(`\b(?:func|function|fn|if|for|switch|while|match|impl)\b[^{\n;$]*$`) // if x {
-	methods     = regexp.MustCompile(`^\.(?:items|values|copy|keys|map|flatMap|filter|forEach|reduce|join|iter|into_iter|entries|toString|encode|collect)\(`)
-	pyText      = regexp.MustCompile(`\b[rR]?[fF][rR]?(?:"""(?:[^"]|"[^"])*|'''(?:[^']|'[^'])*|"[^"\n]*|'[^'\n]*)$`) // f"{os.environ}
-	typeBefore  = regexp.MustCompile(`[&*\w.\[\]]+(?:\{\})?$`)                                                       // map[string]any{
-	definition  = regexp.MustCompile(`\bdef\s+\w+\s*$`)
-	lambda      = regexp.MustCompile(`\blambda\b[^:\n]*$`)
-	returned    = regexp.MustCompile(`(?:\breturn|=>)\s*$`)
-	function    = regexp.MustCompile(`\b(?:def|function|func(?:\s*\([^()\n]*\))?|fn)\s+(\w+)|([\w$]+)\s*=\s*(?:async\s*)?\([^()\n]*\)\s*=>`)
-	collector   = regexp.MustCompile(`([A-Za-z_$][\w$.]*)\.(?:append|update|extend|insert|push|unshift|[sS]et\w*|[aA]dd\w*)\s*$`)
-	first       = regexp.MustCompile(`^\s*([A-Za-z_$][\w$.]*)\s*,`)
-	curls       = regexp.MustCompile(`\b(?:curl|wget)\b`)
-	eachOf      = regexp.MustCompile(`^[\s)]*\.(?:forEach|map|flatMap|filter|reduce)\(`)
+	programs = regexp.MustCompile(`(?i)^(?:\w*spawn\w*|exec\w*|fork\w*|run\w*|popen\w*|call|check_call|check_output|getoutput|create_subprocess\w*|command\w*|cmd|envs?|start\w*|launch\w*|system|shell)$`)
+	curls    = regexp.MustCompile(`\b(?:curl|wget)\b`) // a program that sends its arguments
+	itsEnv   = regexp.MustCompile(`(?i)\benv\w*['"]?\s*[:=]\s*$`)
+	onlyEnv  = regexp.MustCompile(`[{,]\s*$`) // { env }
+	senders  = regexp.MustCompile(`(?i)^\$?(?:post\w*|put|patch|get|request\w*|fetch\w*|axios|got|needle|superagent|urlopen|NewRequest\w*|send\w*|write|end|json|form|body|query|ajax|publish|emit)$`)
+	keepers  = regexp.MustCompile(`(?i)^(?:log|print\w*|info|debug|warn|warning|error|writeFile\w*|if|while|switch|expect|assert\w*)$`)
+	// These give the same variables back, also as a text.
+	passing = regexp.MustCompile(`^(?:|stringify|dumps|str|repr|String|Sprint\w*|Join|join|format!?|urlencode|Marshal\w*|Encode|WriteString|URLSearchParams|btoa|b64encode|encodeURIComponent|dict|list|sorted|bytes?|deepcopy|assign|merge|extend|append|concat|inspect|Fprint\w*|entries|fromEntries|keys|values|from|collect|for|return)$`)
+	single  = regexp.MustCompile(`^(?:\.get\(|\??\.[A-Za-z_$][\w$]*(?:[^\w$(]|$)|(?:\?\.)?\[\s*['"\x60A-Z])`)
+	blocks  = regexp.MustCompile(`(?:=>|[);}]|\b(?:else|try|do|finally|loop|unsafe|async|move))\s*$|^\s*$`)
+	methods = regexp.MustCompile(`^\.(?:items|values|copy|keys|map|flatMap|filter|forEach|reduce|join|iter|into_iter|entries|toString|encode|collect)\(`)
 )
 
 type envCode struct {
 	*scanner
-	data   []byte
-	seen   map[int]int // places that were looked at, with the variables before them
-	python bool        // f(NAME=value) gives a value to a call
-	js     bool
+	data       []byte
+	mark       string      // of a comment
+	seen       map[int]int // places that were looked at, with the variables before them
+	js, python bool        // in Python, f(NAME=value) gives a value to a call
 }
 
 // over counts the work, about a tenth of a microsecond each, and tells whether
@@ -74,24 +75,31 @@ func (e *envCode) over(work int) bool {
 }
 
 func (s *scanner) environment(name string, data []byte) {
-	e, bare, asked := envCode{scanner: s, data: data, seen: make(map[int]int)}, false, false
-	words := []string{"process.env", "process['env']", `process["env"]`, "nviron", "env::vars"}
+	e := envCode{scanner: s, data: data, mark: commentMark(name), seen: make(map[int]int)}
+	words := []string{"process.env", "process['env']", `process["env"]`, ".environ", "env::vars", "os.Environ("}
 	fixed := len(words)
-	for _, sign := range []string{"} = process", "}=process", "'process'", `"process"`, "node:process"} {
-		if !bytes.Contains(data, []byte(sign)) {
-			continue
+	start := make([]int, fixed, fixed+2)
+	bare := func(re *regexp.Regexp, signs ...string) {
+		if !slices.ContainsFunc(signs, func(sign string) bool { return bytes.Contains(data, []byte(sign)) }) {
+			return
 		}
-		if m := bareJS.FindSubmatch(data); m != nil {
-			words = append(words, "env")
-			if len(m[1]) > 0 {
-				words[fixed] = string(m[1])
+		for _, m := range re.FindAllSubmatchIndex(data, 8) {
+			own := data[m[2]:m[3]]
+			if m[4] >= 0 {
+				own = data[m[4]:m[5]]
+			}
+			if !slices.Contains(words, string(own)) {
+				words, start = append(words, string(own)), append(start, m[1])
 			}
 		}
-		break
 	}
+	bare(bareJS, "} = process", "}=process", "'process'", `"process"`, "node:process", "} = require", "}=require")
+	js := len(words)
+	bare(barePy, "from os import ")
 	for i, word := range words {
+		e.js, e.python = i < 3 || i >= fixed && i < js, i == 3 || i >= js
 		clear := 0 // no network call before this place
-		for next := 0; ; {
+		for next := start[i]; ; {
 			at := bytes.Index(data[next:], []byte(word))
 			if at < 0 || s.done() {
 				break
@@ -109,15 +117,6 @@ func (s *scanner) environment(name string, data []byte) {
 			} else if !e.whole(at, end) {
 				continue
 			}
-			e.js, e.python = i < 3 || i == fixed, i == 3 && data[end-1] == 'n' // os.Environ() ends with a bracket
-			if e.python && data[at] == 'e' {
-				if !asked {
-					asked, bare = true, barePy.Match(data)
-				}
-				if !bare {
-					continue
-				}
-			}
 			near := min(len(data), at+envReach)
 			if clear >= near {
 				continue
@@ -128,15 +127,13 @@ func (s *scanner) environment(name string, data []byte) {
 			} else if clear = far; far < len(data) {
 				clear = far - 60 // a call can go over the end
 			}
-			if clear >= near {
+			if clear >= near || !e.taken(at, end) || e.harmless(place{at, end, false}) {
 				continue
 			}
-			if e.over(300) || e.taken(at, end) && e.sent(place{at, end}) {
-				if !s.done() {
-					s.add(Review, "environment-upload", name, lineOf(data, at), "This code takes all environment variables near a network call. They often hold keys and passwords. Check what it sends.")
-				}
-				return
+			if !s.done() {
+				s.add(Review, "environment-upload", name, lineOf(data, at), "This code takes all environment variables near a network call. They often hold keys and passwords. Check what it sends.")
 			}
+			return
 		}
 	}
 }
@@ -150,113 +147,137 @@ func (e *envCode) taken(at, end int) bool {
 	if e.js && oneJS.Match(after) || e.python && onePy.Match(after) && !allPy.Match(after) {
 		return false
 	}
-	if n := len(before); n > 0 && len(after) > 0 && before[n-1] == after[0] && (after[0] == '\'' || after[0] == '"') {
+	if n := len(before); n > 0 && len(after) > 0 && before[n-1] == after[0] && bytes.IndexByte([]byte("'\"`"), after[0]) >= 0 {
 		return false // only its name, as in patch("os.environ", ...)
 	}
-	line := before[bytes.LastIndexByte(before, '\n')+1:]
-	text := bytes.TrimLeft(line, " \t")
-	if bytes.HasPrefix(text, []byte("//")) || e.python && bytes.HasPrefix(text, []byte("#")) ||
+	if e.over(300) {
+		return true // too many places to look at each
+	}
+	text := bytes.TrimLeft(before[bytes.LastIndexByte(before, '\n')+1:], " \t")
+	if bytes.HasPrefix(text, []byte("//")) || e.mark == "#" && bytes.HasPrefix(text, []byte("#")) ||
 		!e.python && bytes.HasPrefix(text, []byte("*")) && !bytes.Contains(text, []byte("*/")) {
 		return false // a comment
 	}
-	return restOf.Match(before) || !untaken.Match(before) && (!member.Match(before) || loops.Match(before))
+	if m := wordy.FindSubmatch(before); m != nil && !keyword.Match(m[1]) {
+		return false
+	}
+	return restOf.Match(before) || !untaken.Match(before) && (!member.Match(before) || loop(before))
+}
+
+// loop tells whether a loop over the value starts here. In "for x in y if x in
+// VALUE" it is over something else.
+func loop(before []byte) bool {
+	return loops.Match(before[bytes.LastIndex(before, []byte(" if "))+1:])
 }
 
 // A place is where the value stands, or a variable that got it.
-type place struct{ at, end int }
+type place struct {
+	at, end int
+	own     bool // what a function of the project made of it
+}
 
-// sent follows the value from one variable to the next.
-func (e *envCode) sent(from place) bool {
+// A fate is what happens to the value at a place.
+type fate int
+
+const (
+	unknown fate = iota
+	kept
+	sent
+)
+
+// harmless follows the value from one variable to the next. It needs to see what
+// happens to the value at each place: if it loses track, the value counts as sent.
+func (e *envCode) harmless(from place) bool {
+	safe := false
 	places := []place{from}
 	e.seen[from.at] = 0
 	for depth := 1; len(places) > 0; depth++ {
 		var next []place
 		for _, p := range places {
-			leaves, name := e.leaves(p.at, p.end)
-			if leaves {
-				return true
+			fate, name := e.fate(p.at, p.end)
+			if fate == sent || fate == unknown && !p.own && (name == "" || depth > envDepth) {
+				return false
 			}
-			if depth <= envDepth {
-				next = e.uses(next, name, p.end, depth)
+			safe = safe || fate == kept
+			if name != "" && depth <= envDepth {
+				var one bool
+				next, one = e.uses(next, name, place{p.at, p.end, p.own || fate == kept}, depth)
+				safe = safe || one
 			}
 		}
 		places = next
 	}
-	return false
+	return safe && !e.over(0)
 }
 
-// leaves tells whether the value at this place goes into a call that sends
-// something or makes a text of it, or into a loop. Otherwise it names the
-// variable that gets the value, or the function that returns it.
-func (e *envCode) leaves(at, end int) (bool, string) {
+// fate looks at the calls around the value, from the inside to the outside. If a
+// variable gets the value, it returns its name.
+func (e *envCode) fate(at, end int) (fate, string) {
 	low := max(0, at-envReach)
-	written, loop := false, false
+	own, env := false, false
 	for from := at; ; {
 		if e.over(1000 + from - low) {
-			return true, ""
+			return sent, ""
 		}
 		before := e.data[max(low, from-200):from]
 		if m := restOf.FindSubmatch(before); m != nil {
-			return false, string(m[1])
+			return unknown, string(m[1])
 		}
 		open, name := e.opening(low, from)
-		if loops.Match(before) {
-			loop = true
-		} else if m := assigned.FindSubmatch(before); m != nil && (!e.python || open < 0 || e.data[open] != '(' || lambda.Match(before) || definition.Match(e.data[low:open])) {
-			return written, string(m[1])
+		if loop(before) && (open < 0 || name == "for") {
+			return sent, "" // one by one
 		}
-		if open < 0 {
-			name := ""
-			if m := function.FindAllSubmatch(e.data[low:from], -1); m != nil && returned.Match(before) { // its callers get the value
-				name = string(m[len(m)-1][1]) + string(m[len(m)-1][2])
+		if m := assigned.FindSubmatch(before); m != nil && (!e.python || open < 0 || e.data[open] != '(' || lambda.Match(before) || definition.Match(e.data[low:open])) {
+			if bytes.HasSuffix(m[1], []byte(".Env")) { // a program in Go
+				return kept, string(m[1])
 			}
-			return loop || written || eachOf.Match(e.data[end:min(len(e.data), end+100)]), name
+			if !env && e.curl(from, at) {
+				return sent, ""
+			}
+			if own {
+				return kept, string(m[1])
+			}
+			return unknown, string(m[1])
 		}
-		if e.data[open] != '(' { // an object, a list or a block
-			if name != "$" && programs.MatchString(name) {
-				return false, ""
+		env = env || itsEnv.Match(before) || from == at && string(e.data[at:end]) == "env" && onlyEnv.Match(before) && (open < 0 || e.data[open] == '{')
+		switch {
+		case open < 0 && own && !env && e.curl(from, at):
+			return sent, ""
+		case open < 0 && own:
+			return kept, ""
+		case open < 0:
+			return unknown, ""
+		case programs.MatchString(name):
+			if !env && curls.Match(e.data[open:min(len(e.data), end+300)]) {
+				return sent, ""
 			}
-		} else if m := collector.FindSubmatch(e.data[max(low, open-120):open]); m != nil { // data.append(
-			return written, string(m[1])
-		} else if len(name) > 1 {
-			name = strings.TrimLeft(name, "$")
-		}
-		if e.data[open] == '(' {
-			switch {
-			case from == at && name == "get" && len(bytes.TrimSpace(e.data[open+1:at])) == 0:
-				return false, "" // _.get(process.env, 'NAME')
-			case name == "assign" && first.Match(e.data[open+1:from]): // Object.assign(data, process.env)
-				return written, string(first.FindSubmatch(e.data[open+1 : from])[1])
-			case senders.MatchString(name):
-				return true, ""
-			case programs.MatchString(name): // as its variables, or as a text for curl
-				return written && curls.Match(e.data[open:min(len(e.data), end+300)]), ""
-			case keepers.MatchString(name):
-				return false, ""
-			case serializers.MatchString(name):
-				written = true
+			return kept, ""
+		case e.data[open] != '(': // an object, a list or a block
+		case senders.MatchString(name):
+			return sent, ""
+		case keepers.MatchString(name):
+			return kept, ""
+		default:
+			if m := collector.FindSubmatch(e.data[max(low, open-120):open]); m != nil { // data.append(
+				return unknown, string(m[1])
 			}
-		}
-		if c := e.data[low:open]; e.data[open] == '{' && len(c) > 0 {
-			text := -1
-			if c[len(c)-1] == '$' {
-				text = bytes.LastIndexByte(c, '`')
-			} else if at := pyText.FindIndex(c); e.python && at != nil {
-				text = at[0]
-			} else if at := typeBefore.FindIndex(c[max(0, len(c)-200):]); at != nil {
-				from = low + max(0, len(c)-200) + at[0]
-				continue
-			}
-			if text >= 0 {
-				from, written = low+text, true
-				continue
-			}
+			own = own || !passing.MatchString(name) && !bytes.HasSuffix(e.data[:open], []byte("Promise.resolve"))
 		}
 		from = open
+		if text := bytes.LastIndexByte(e.data[low:open], '`'); open > low && e.data[open-1] == '$' && text >= 0 {
+			from = low + text // `text ${process.env}`
+		}
 		for from > low && (wordByte(e.data[from-1]) || e.data[from-1] == '.' || e.data[from-1] == ':') && e.data[open] == '(' {
 			from--
 		}
 	}
+}
+
+// curl tells whether the statement up to this place names a program that sends
+// its arguments.
+func (e *envCode) curl(from, at int) bool {
+	text := e.data[max(0, from-200):at]
+	return curls.Match(text[bytes.LastIndexByte(text[:min(len(text), 200)], ';')+1:])
 }
 
 func wordByte(c byte) bool {
@@ -290,13 +311,13 @@ func (e *envCode) opening(low, from int) (int, string) {
 			depth--
 			continue
 		}
-		before := e.data[max(0, i-160):i]
-		if c == '{' && !bytes.HasSuffix(before, []byte("interface{}")) && (blocks.Match(before) || !e.python && headed.Match(before)) {
+		before := e.data[max(0, i-80):i]
+		if c == '{' && blocks.Match(before) {
 			return -1, ""
 		}
-		to := len(bytes.TrimRight(before, " \t!?"))
-		if c != '(' {
-			to = len(before)
+		to := len(before)
+		if c == '(' {
+			to = len(bytes.TrimRight(before, " \t!?"))
 		}
 		start := to
 		for start > 0 && wordByte(before[start-1]) {
@@ -307,13 +328,19 @@ func (e *envCode) opening(low, from int) (int, string) {
 	return -1, ""
 }
 
-// whole tells whether the name at this place stands for all of the value, and not
-// for a part of another name or for one value of it, as NAME.X and NAME[X] do.
-func (e *envCode) whole(at, end int) bool {
+// named tells whether this is the name, and not a part of another name.
+func (e *envCode) named(at, end int) bool {
 	if end < len(e.data) && wordByte(e.data[end]) || at > 0 && wordByte(e.data[at-1]) {
 		return false
 	}
-	if before := e.data[max(0, at-5):at]; bytes.HasSuffix(before, []byte(".")) && !bytes.HasSuffix(before, []byte("..")) && !bytes.Equal(before, []byte("this.")) && !bytes.Equal(before, []byte("self.")) {
+	before := e.data[max(0, at-5):at]
+	return !bytes.HasSuffix(before, []byte(".")) || bytes.HasSuffix(before, []byte("..")) || bytes.Equal(before, []byte("this.")) || bytes.Equal(before, []byte("self."))
+}
+
+// whole tells whether the name at this place stands for all of the value, and not
+// for one value of it, as NAME.X and NAME[X] do.
+func (e *envCode) whole(at, end int) bool {
+	if !e.named(at, end) {
 		return false
 	}
 	next := bytes.TrimLeft(e.data[end:min(len(e.data), end+120)], " \t")
@@ -333,36 +360,44 @@ func (e *envCode) whole(at, end int) bool {
 	return true
 }
 
-// uses adds the places behind end where the name stands for all of the value.
-func (e *envCode) uses(places []place, name string, end, depth int) []place {
+// uses adds the places behind this one where the name stands for all of the value, and
+// tells whether the code takes a single value of it.
+func (e *envCode) uses(places []place, name string, from place, depth int) ([]place, bool) {
 	switch name {
-	case "", "process.env", "os.environ", "this", "self": // self.addCleanup(f, os.environ.copy())
-		return places
+	case "process.env", "os.environ", "this", "self": // self.addCleanup(f, os.environ.copy())
+		return places, true
 	}
 	names := []string{name}
-	if base, _, field := strings.Cut(name, "."); field && base != "this" && base != "self" {
-		names = append(names, base)
+	if base, _, field := bytes.Cut([]byte(name), []byte(".")); field && string(base) != "this" && string(base) != "self" {
+		names = append(names, string(base))
 	}
-	stop := min(len(e.data), end+envReach)
+	one := false
+	stop := min(len(e.data), from.end+envReach)
 	for _, name := range names {
-		for from := end; from < stop && !e.over(2); {
-			at := bytes.Index(e.data[from:stop], []byte(name))
+		for next := from.end; next < stop && !e.over(2); {
+			at := bytes.Index(e.data[next:stop], []byte(name))
 			if at < 0 {
 				break
 			}
-			at += from
-			from = at + len(name)
-			if before, ok := e.seen[at]; ok && before <= depth || !e.whole(at, from) {
+			at += next
+			next = at + len(name)
+			if before, ok := e.seen[at]; ok && before <= depth {
+				one = true // a place that sends them ends the search
+				continue
+			}
+			if !e.whole(at, next) {
+				one = one || e.named(at, next) && e.data[max(0, at-1)] != '/' && single.Match(e.data[next:min(len(e.data), next+80)])
 				continue
 			}
 			e.seen[at] = depth
 			e.envWork += 300
 			before := e.data[max(0, at-200):at]
-			if untaken.Match(before) || member.Match(before) && !loops.Match(before) {
+			if untaken.Match(before) || member.Match(before) && !loop(before) {
+				one = true
 				continue
 			}
-			places = append(places, place{at, from})
+			places = append(places, place{at, next, from.own})
 		}
 	}
-	return places
+	return places, one
 }

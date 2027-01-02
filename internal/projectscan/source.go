@@ -154,7 +154,7 @@ var (
 	// The program of node -e, python -c, php -r and the like.
 	inlineProgram = regexp.MustCompile(`(?i)(?:` + interpreter + `|\b(?:powershell|pwsh))(?:\.exe)?["']?\s(?:[^\n]*\s)?(?:-{1,2}\w*(?:[ecpr]|eval|print|command)|eval)["'= \t]`)
 	inlineDecoder = regexp.MustCompile(`(?i)\batob\s*\(|\bBuffer\b[^\n]*\b(?:base64|hex)\b|b(?:16|32|64|85)decode|a85decode|\ba2b_|\bcodecs\.decode|base64_decode|decode_?base64|decode64|FromBase64String|hex2bin|fromhex|unhexlify|\bunpack1?\b|\.pack\(|\bpack\s*\(?\s*['"][A-Za-z]\*|fromCharCode|str_rot13`)
-	inlineRunner  = regexp.MustCompile(`(?i)\b(?:eval|exec\w*|spawn\w*|system|popen\w*|passthru|shell_exec|proc_open|assert|runIn\w+)(?:\s*[(\['"\x60\\]|\s+(?:decode|pack|unpack|MIME|Base64|Zlib))|\b(?:subprocess|fork|iex|invoke-expression|scriptblock|start-process)\b|\bFunction\s*\(|[^|]\|\s*(?:\S*/)?(?:ba|z|da|k)?sh\b`)
+	inlineRunner  = regexp.MustCompile(`(?i)\b(?:eval|exec\w*|spawn\w*|system|popen\w*|passthru|shell_exec|proc_open|assert|runIn\w+)(?:\s*\)?\s*[(\['"\x60\\]|\s+(?:decode|pack|unpack|MIME|Base64|Zlib))|\b(?:subprocess|fork|iex|invoke-expression|scriptblock|start-process)\b|\bFunction\s*\(|[^|]\|\s*(?:\S*/)?(?:ba|z|da|k)?sh\b`)
 	yamlObject    = regexp.MustCompile(`(?:!!|tag:yaml\.org,2002:)python/(?:object|module)\b|^%TAG\b[^\n]*python/|\n%TAG\b[^\n]*python/`)
 	allSecrets    = regexp.MustCompile(`(?i)\btoJSON\(\s*secrets\s*\)`)
 	sentSecret    = regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^\n]*(?:\s-d|\s-F|\s-T|--data[a-z-]*|--form|--upload-file|--post-data)[ =][ ]*(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s"'\n])*(?:"(?:[^"\\\n]|\\.)*|'[^'\n]*)?\$\{\{\s*secrets\.`)
@@ -477,7 +477,7 @@ func harmless(text []byte) bool {
 var (
 	// The end of an import whose package stands in a column of its own, as some
 	// formatters write it. An address is none.
-	importing     = regexp.MustCompile(`^\s*from\s*(?:'(?:node:)?[\w@./-]+'|"(?:node:)?[\w@./-]+")\s*;?\s*$`)
+	importing     = regexp.MustCompile(`^\s*from\s*(?:'(?:node:)?[\w@~#./-]+'|"(?:node:)?[\w@~#./-]+")\s*;?\s*$`)
 	plainSigns    = regexp.MustCompile(`^[\pL\pN\s.,:%^~|/+*<>#'"_\x{2500}-\x{257F}-]*$`) // and the signs for boxes
 	startingWords = regexp.MustCompile(`(?i)\b(?:curl|wget|node|python3?|ruby|perl|php|deno|bun|npx|sh|bash|zsh|powershell|pwsh|cmd|import|export|from|require|require_once|include|include_once|load|system|spawn|source|eval|exec|new|await|delete|throw|yield|raise|print|echo|debugger)\b`)
 )

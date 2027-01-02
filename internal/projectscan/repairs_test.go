@@ -346,7 +346,7 @@ func TestGapsWithoutCommands(t *testing.T) {
 		{"a.rb", stairs, "review"}, {"o.js", "a()" + gap + "é b", "review"}, {"p.js", "a()" + gap + "│ a │ b │", "review"},
 		{"q.ts", "import {a, type B}" + gap + "from '@scope/a.b';", "review"}, {"r.js", "export *" + gap + "from \"./report\"\r", "review"}, {"s.js", "import a" + gap + "from 'node:fs'", "review"},
 		{"t.js", "import a from 'a'" + gap + "; import './x.js'", "high"}, {"u.js", "import a" + gap + "from 'data:text/javascript,x()'", "high"}, {"v.js", "import a" + gap + "from 'a'; x()", "high"}, {"w.js", "a()" + gap + "from 'a'", "review"},
-		{"x.js", "}" + gap + "from './x'", "review"}, {"y.js", "export const a = 1" + gap + ", b = run(c) // from 'y'", "high"}, {"z.js", "export function a() {}" + gap + "run(c) // from 'y'", "high"}, {"z1.js", "import(a)" + gap + ", run(c) // from 'y'", "high"},
+		{"x.js", "}" + gap + "from './x'", "review"}, {"x1.ts", "import { a }" + gap + "from '~/a'", "review"}, {"x2.ts", "import { a }" + gap + "from \"#a\";", "review"}, {"y.js", "export const a = 1" + gap + ", b = run(c) // from 'y'", "high"}, {"z.js", "export function a() {}" + gap + "run(c) // from 'y'", "high"}, {"z1.js", "import(a)" + gap + ", run(c) // from 'y'", "high"},
 		{"g.js", "a()" + gap + ";global.i ('5-1')", "high"}, {"h.js", "a()" + gap + ";global.i?.('5-1')", "high"}, {"i.js", "a()" + gap + "export*from'./x.js'", "high"},
 		{"j.js", "a()" + gap + "new global.X", "high"}, {"k.js", "a()" + gap + "global.i/**/('5-1')", "high"}, {"b.rs", "let a;" + gap + "run!(\"x\")", "high"},
 		{"b.py", "a = 1" + gap + "f (1)", "high"}, {"c.rb", "a = 1" + gap + "IO.popen './x'", "high"}, {"l.js", unseen + strings.Repeat(" ", 216) + "global.i('5-1');", "high"},

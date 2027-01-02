@@ -244,7 +244,7 @@ such as [GuardDog](https://github.com/DataDog/guarddog).
 | `download-pipeline` | A VS Code task that starts when the folder is opened, or that such a task names in `dependsOn`, and gets something with `curl`, `wget`, `Invoke-WebRequest`, `Invoke-RestMethod`, `Start-BitsTransfer`, `DownloadFile`, `bitsadmin`, `certutil`, `msiexec`, `mshta` or `regsvr32`. What it does with it is not looked at. Your own machine and your own network do not count. An address in a variable does, because the scan cannot tell where it leads. An encoded text that such a task decodes and runs in one command counts too, with a shell or with `node -e`, `python -c` and the like | High |
 | `long-line` | A line of more than 3,000 characters in a build configuration | Review |
 | `decoded-code` | Code that decodes a text and runs it at once, also as `node -e`, `python -c` and the like in a shell script, a hook, a `Makefile`, a `Dockerfile` or a workflow. Code that runs a text with `require` at hand. In a build configuration, any text that is run as code | Review |
-| `environment-upload` | Code takes all environment variables at once near a network call, and sends them, makes a text of them or goes through them one by one. Up to four variables in between are followed, and a function that returns them counts as one. Sending them with `curl` in one command counts too. Handing them to a program as its environment does not count, and neither does taking single ones. Code that goes through a file, or hands them to a function of its own, is missed | Review |
+| `environment-upload` | Code takes all environment variables at once near a network call, and the scan does not see that they stay on the machine. They stay there if the code only uses single ones, prints them, gives them to a program that it starts, or hands them to a function of its own. The scan does not look into that function. Programs that send their arguments, such as `curl`, count as a network call | Review |
 | `encoded-address` | A web address in base64 in a `.env` file | Review |
 | `unsafe-yaml` | A YAML file that asks Python to build an object | Review |
 | `python-startup` | A `.pth` file with an `import` line, outside of a Python environment | Review |
@@ -255,7 +255,7 @@ such as [GuardDog](https://github.com/DataDog/guarddog).
 | `editor-trust` | Project settings that ask the editor to start tasks or trust every folder | Review |
 
 On 284 public projects, one had high findings: it carries known malware. Seven
-of these rules also marked ordinary code, in eleven projects, all as review.
+of these rules also marked ordinary code, in thirteen projects, all as review.
 
 Limits:
 
@@ -267,9 +267,11 @@ Limits:
   `README.md` it looks for hidden text only.
 - Some rules know only some languages. `hidden-loader` looks at JavaScript and
   TypeScript. `decoded-code` also knows Python, PHP, Ruby, Perl and PowerShell.
-  `environment-upload` knows JavaScript, TypeScript, Python, Go, Rust and shell commands.
-  It knows the usual network calls by name, such as `fetch`, `requests` and every
-  `.post(`. Code that sends the variables with a call of another name is missed.
+  `environment-upload` knows JavaScript, TypeScript, Python, Go and Rust.
+  It knows all variables by their usual names, `process.env`, `os.environ`,
+  `os.Environ()` and `env::vars()`, and the usual network calls, such as `fetch`,
+  `requests` and every `.post(`. Code that uses other names is missed, and so is code
+  with the call far away from the variables or in another file.
 - It does not read `node_modules`. It does read a Python environment that lies in the
   project.
 - The report counts the programs and the `node_modules` folders that it did not read.
